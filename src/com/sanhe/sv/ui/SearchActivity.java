@@ -446,13 +446,22 @@ public class SearchActivity extends Activity implements FeedPage.Host {
     private void openBvCard(Item card) {
         if (bvList == null || card == null) return;
         List<Item> snapshot = new ArrayList<>(bvList.cards());
-        int start = snapshot.indexOf(card);
-        if (start < 0) start = 0;
+        // v5.0: bind the tapped row to its own bvid (not by list position / object identity alone), so the
+        // player always resolves and shows exactly this card even if the list changed in the meantime.
+        String tappedBv = card.id == null ? "" : card.id;
+        int start = -1;
+        for (int i = 0; i < snapshot.size(); i++) {
+            Item c = snapshot.get(i);
+            if (c != null && tappedBv.equals(c.id)) { start = i; break; }
+        }
+        if (start < 0) start = Math.max(0, snapshot.indexOf(card));
+        com.sanhe.sv.diag.Diag.log("bvplay", "tap bvid=" + tappedBv + " start=" + start + " of " + snapshot.size()
+                + (start < snapshot.size() && snapshot.get(start) != null && tappedBv.equals(snapshot.get(start).id) ? " ok" : " MISMATCH"));
         if (page != null) { page.animate().cancel(); root.removeView(page); page.destroy(); page = null; }
         closing = false;
         bvList.animate().cancel();
         bvList.setTranslationX(0f);
-        FeedManager.Source src = new BvCardSource(bvKeyword, bvList.isWorksView() ? bvUserMid : 0, snapshot, start);
+        FeedManager.Source src = new BvCardSource(tappedBv, bvKeyword, bvList.isWorksView() ? bvUserMid : 0, snapshot, start);
         page = new FeedPage(this, "bv", this, null, src, true, bvList.isWorksView()
                 ? ("sr_bvu_" + bvUserMid) : ("sr_bv_" + Integer.toHexString(bvKeyword.hashCode())));
         root.addView(page, 0, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
@@ -505,19 +514,23 @@ public class SearchActivity extends Activity implements FeedPage.Host {
      * resolved in parallel right when it is handed to the player (the list itself never waits for it).
      */
     private final class BvCardSource implements FeedManager.Source {
+        private final String tappedBv;    // v5.0: the bvid the viewer tapped — the very first clip of this page must be it
         private final String kw;
         private final long worksMid;      // v4.0: >0 = paging one UP主's videos instead of a keyword search
         private final List<Item> known;
         private final com.sanhe.sv.net.BiliApi api = new com.sanhe.sv.net.BiliApi();
         private int cursor;
+        private final int start0;
         private int nextPage = 1;
         private boolean exhausted = false;
 
-        BvCardSource(String kw, long worksMid, List<Item> known, int start) {
+        BvCardSource(String tappedBv, String kw, long worksMid, List<Item> known, int start) {
+            this.tappedBv = tappedBv == null ? "" : tappedBv;
             this.kw = kw;
             this.worksMid = worksMid;
             this.known = known;
             this.cursor = start;
+            this.start0 = start;
             this.nextPage = Math.max(1, known.size() / 20 + 1);
         }
 
@@ -536,6 +549,7 @@ public class SearchActivity extends Activity implements FeedPage.Host {
                     known.addAll(more);
                     continue;
                 }
+                final int from = cursor;
                 final List<Item> chunk = new ArrayList<>();
                 for (int i = cursor; i < known.size() && chunk.size() < 6 - out.size(); i++) chunk.add(known.get(i));
                 cursor += chunk.size();
@@ -546,12 +560,34 @@ public class SearchActivity extends Activity implements FeedPage.Host {
                 }));
                 ex.shutdown();
                 for (int i = 0; i < chunk.size(); i++) {
-                    try { if (Boolean.TRUE.equals(fs.get(i).get(12, java.util.concurrent.TimeUnit.SECONDS))) out.add(chunk.get(i)); }
+                    boolean ok = false;
+                    try { ok = Boolean.TRUE.equals(fs.get(i).get(12, java.util.concurrent.TimeUnit.SECONDS)); }
                     catch (Throwable ignored) {}
+                    // v5.0: the tapped clip is the head of the first batch. If its own link cannot be resolved,
+                    // stop with an error (tap to retry the same bvid) instead of silently playing the next clip.
+                    if (i == 0 && out.isEmpty() && from == start0 && (!ok || !tappedBv.isEmpty() && !tappedBv.equals(chunk.get(0).id))) {
+                        cursor = from;
+                        com.sanhe.sv.diag.Diag.log("bvplay", "tap bvid=" + tappedBv + " resolve failed, stay on it");
+                        throw new Exception("B站搜索解析失败，点这里重试");
+                    }
+                    if (!ok) continue;
+                    Item c = chunk.get(i);
+                    if (c == null || c.playUrl == null || c.playUrl.isEmpty()) continue;
+                    if (i == 0 && from == start0 && !tappedBv.isEmpty()) {
+                        com.sanhe.sv.diag.Diag.log("bvplay", "first clip bvid=" + c.id + " url=" + shortUrlSafe(c.playUrl));
+                    }
+                    out.add(c);
                 }
             }
             return out;
         }
+    }
+
+    private static String shortUrlSafe(String u) {
+        if (u == null) return "";
+        int q = u.indexOf('?');
+        String s = q > 0 ? u.substring(0, q) : u;
+        return s.length() > 90 ? s.substring(0, 90) + "…" : s;
     }
 
     @Override public void openMy() { closePage(); }

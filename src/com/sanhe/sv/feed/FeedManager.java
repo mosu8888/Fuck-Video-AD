@@ -49,6 +49,14 @@ public class FeedManager {
     public boolean aheadLookahead = false;
     /** v4.9: cellular-data gate shut — do not start / continue loading batches (no extra link parsing). */
     public volatile boolean hold = false;
+    /**
+     * v5.0: exact / list-order mode (search results, UP主 works, liked replay).
+     * Every clip handed in by the source is queued and shown in the source's own order:
+     * no "already watched" filtering, no blocked filtering, no score re-ordering. Without this,
+     * tapping a search result that had been watched before dropped it and played the next
+     * unwatched clip on the list instead ("点A播B").
+     */
+    public volatile boolean verbatim = false;
 
     public FeedManager(String platform, Source source, Callback cb) {
         this.platform = platform; this.source = source; this.cb = cb;
@@ -173,12 +181,15 @@ public class FeedManager {
 
     private void load(final int want) {
         loading = true; error = null; ended = false;
+        final int gen = ++loadGen;                 // v5.0: late answers from an older load are dropped
         notifyUpdate();
         com.sanhe.sv.diag.Diag.boot("load want=" + want + " platform=" + platform);
-        new Thread(new Runnable() { @Override public void run() { doLoad(want); } }, "feed-" + platform).start();
+        new Thread(new Runnable() { @Override public void run() { doLoad(want, gen); } }, "feed-" + platform).start();
     }
 
-    private void doLoad(int want) {
+    private volatile int loadGen = 0;
+
+    private void doLoad(int want, int gen) {
         String err = null;
         int added = 0;
         boolean timedOut = false;
@@ -193,10 +204,10 @@ public class FeedManager {
             // hard caps (18 rounds / 5 consecutive useless pages) stop a server that keeps repeating itself.
             while (added < want && guard++ < 18) {
                 if (hold) break;                       // v4.9: cellular gate shut mid-load
-                rankPool();
+                if (!verbatim) rankPool();
                 while (added < want && !pool.isEmpty()) {
                     Item p = pool.remove(0);
-                    if (isWatched(Store.get(), p)) continue;
+                    if (!verbatim && isWatched(Store.get(), p)) continue;
                     synchronized (FeedManager.this) { items.add(p); }
                     added++;
                     // v4.7: do not make the viewer wait for all 6 clips. A single 抖音 page often carries fewer
@@ -220,9 +231,9 @@ public class FeedManager {
                 Store st = Store.get();
                 for (Item it : raw) {
                     if (it == null || it.playUrl == null || it.playUrl.isEmpty()) continue;
-                    if (isWatched(st, it)) continue;            // already watched (this run or an earlier one)
+                    if (!verbatim && isWatched(st, it)) continue;   // already watched (this run or an earlier one) — never in exact/list-order mode
                     if (!seen.add(it.key())) continue;           // repeated inside this queue
-                    if (st != null && st.isBlocked(it)) continue;
+                    if (!verbatim && st != null && st.isBlocked(it)) continue;
                     pool.add(it); fresh++;
                 }
                 if (fresh == 0) { dry++; if (dry >= 5) break; }
@@ -238,7 +249,10 @@ public class FeedManager {
         final int fadded = added;
         final boolean fto = timedOut;
         com.sanhe.sv.diag.Diag.boot("doLoad done want=" + want + " added=" + added + " total=" + (android.os.SystemClock.elapsedRealtime() - t0) + "ms");
-        main.post(new Runnable() { @Override public void run() { onLoaded(want, fadded, ferr, fto); } });
+        main.post(new Runnable() { @Override public void run() {
+            if (gen != loadGen) return;               // v5.0: an older load's answer (page closed / reloaded) is ignored
+            onLoaded(want, fadded, ferr, fto);
+        } });
     }
 
     private void onLoaded(int want, int added, String err, boolean timedOut) {

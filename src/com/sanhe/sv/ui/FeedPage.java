@@ -342,6 +342,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         videoMgr = new FeedManager(platform, src, new FeedManager.Callback() {
             @Override public void onUpdate() { if (mgr == videoMgr) FeedPage.this.onUpdate(); }
         });
+        videoMgr.verbatim = profileMode;     // v5.0: search results / UP主作品 / 我的回放 —— 点哪条就播哪条，不按已看过过滤、不重排
         mgr = videoMgr;
         if (dyMain) {
             final com.sanhe.sv.net.DouyinLiveApi lapi = new com.sanhe.sv.net.DouyinLiveApi();
