@@ -12,6 +12,8 @@ import android.content.Context;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.ColorMatrix;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Handler;
@@ -418,18 +420,26 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         row.addView(line, new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(ISLAND_H_DP - 3)));
         // v3.5: playback progress line inside the capsule, hugging its bottom edge, exactly as wide as the name
         FrameLayout bar = new FrameLayout(c);
+        // v4.1: on bright / white frames the old white-on-white line vanished. The track is now a dark
+        // translucent rail (40 % black + a darker hairline rim) so the white played part reads on any picture;
+        // the capsule itself stays transparent with only its thin outline.
         GradientDrawable trackBg = new GradientDrawable();
-        trackBg.setColor(0x55FFFFFF); trackBg.setCornerRadius(dp(1.5f));
+        trackBg.setShape(GradientDrawable.RECTANGLE);
+        trackBg.setColor(0x66000000); trackBg.setCornerRadius(dp(1.6f));
+        trackBg.setStroke(Math.max(1, Math.round(dp(0.6f))), 0x99000000);
         bar.setBackground(trackBg);
-        bar.setClipToOutline(true);
+        bar.setClipToOutline(false);
+        bar.setLayerType(View.LAYER_TYPE_SOFTWARE, null);
+        bar.setOutlineProvider(android.view.ViewOutlineProvider.BACKGROUND);
         View fill = new View(c);
         GradientDrawable fillBg = new GradientDrawable();
-        fillBg.setColor(0xFFFFFFFF); fillBg.setCornerRadius(dp(1.5f));
+        fillBg.setShape(GradientDrawable.RECTANGLE);
+        fillBg.setColor(0xFFFFFFFF); fillBg.setCornerRadius(dp(1.6f));
         fill.setBackground(fillBg);
         LayoutParams flp = new LayoutParams(0, LayoutParams.MATCH_PARENT);
         flp.gravity = Gravity.START | Gravity.CENTER_VERTICAL;
         bar.addView(fill, flp);
-        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(dp(40), dp(2.5f));
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(dp(40), dp(3f));   // v4.1: a touch thicker (3dp)
         blp.leftMargin = dp(ISLAND_PAD_DP);     // v3.7: left edge aligned with the avatar (line padding 5dp)
         blp.bottomMargin = dp(0.5f);
         bar.setVisibility(INVISIBLE);
@@ -2231,24 +2241,61 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         applyChromeSwipe(ty, h);
     }
 
-    /** v4.0: keep the author capsule / title fixed on screen while content slides by ty, and fade the chrome. */
+    /** v4.1: keep the author capsule / title fixed on screen while content slides by ty, and DEEPEN the colour
+     *  of the chrome as the swipe progresses (white -> deeper grey, icons and labels together); no fading/alpha. */
     private void applyChromeSwipe(float ty, int h) {
         if (h <= 0) return;
         if (landscapeNow) { clearChromeSwipe(); return; }
         float f = Math.min(1f, Math.abs(ty) / h);
-        float a = 1f - (1f - CHROME_MIN_ALPHA) * f;
         chromeFading = true;
-        if (authorRow != null) { authorRow.setTranslationY(-ty); authorRow.setAlpha(a); }
-        if (titleView != null) { titleView.setTranslationY(-ty); titleView.setAlpha(a); }
-        if (likeBar != null) likeBar.setAlpha(a);
-        if (fixedBar != null) fixedBar.setAlpha(a);
-        if (leftBar != null) leftBar.setAlpha(a);
-        if (rightFrame != null) rightFrame.setAlpha(a);
-        if (liveCountView != null) liveCountView.setAlpha(a);
-        if (liveQualityView != null) liveQualityView.setAlpha(a);
+        if (authorRow != null) authorRow.setTranslationY(-ty);
+        if (titleView != null) titleView.setTranslationY(-ty);
         // the sliding preview no longer draws its own author / title (they are fixed above it)
         if (peekAuthorRow != null) peekAuthorRow.setAlpha(0f);
         if (peekTitle != null) peekTitle.setAlpha(0f);
+        // quantise so the colour filter is only rebuilt when it visibly changes
+        float q = Math.round(f * 40f) / 40f;
+        darkenChrome(q);
+    }
+
+    /** v4.1: amount of extra depth (0 = normal, 1 = full). 1 -> RGB scaled to 55 % = ~45 % deeper. */
+    private static final float CHROME_DEEPEN = 0.45f;
+    private Paint[] chromePaints;
+    private View[] chromeViews;
+
+    private void darkenChrome(float q) {
+        if (chromeViews == null) {
+            chromeViews = new View[] { authorRow, titleView, likeBar, fixedBar, leftBar, rightFrame, liveCountView, liveQualityView };
+            chromePaints = new Paint[chromeViews.length];
+            for (int i = 0; i < chromeViews.length; i++) chromePaints[i] = new Paint();
+        }
+        if (q <= 0.001f) {
+            for (int i = 0; i < chromeViews.length; i++) {
+                View v = chromeViews[i];
+                if (v == null) continue;
+                chromePaints[i].setColorFilter(null);
+                if (v.getLayerType() != View.LAYER_TYPE_NONE) v.setLayerType(View.LAYER_TYPE_NONE, null);
+            }
+            return;
+        }
+        float s = 1f - CHROME_DEEPEN * q;
+        ColorMatrix cm = new ColorMatrix();
+        cm.setScale(s, s, s, 1f);
+        android.graphics.ColorMatrixColorFilter cf = new android.graphics.ColorMatrixColorFilter(cm);
+        for (int i = 0; i < chromeViews.length; i++) {
+            View v = chromeViews[i];
+            if (v == null) continue;
+            Paint pt = chromePaints[i];
+            pt.setColorFilter(cf);
+            if (v.getLayerType() != View.LAYER_TYPE_HARDWARE) {
+                v.setLayerType(View.LAYER_TYPE_HARDWARE, pt);
+            } else if (android.os.Build.VERSION.SDK_INT >= 29) {
+                v.setLayerPaint(pt);               // refresh the layer paint without rebuilding the layer
+            } else {
+                v.setLayerType(View.LAYER_TYPE_HARDWARE, pt);
+            }
+            v.invalidate();
+        }
     }
 
     private void clearChromeSwipe() {
@@ -2264,6 +2311,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         if (liveQualityView != null) liveQualityView.setAlpha(1f);
         if (peekAuthorRow != null) peekAuthorRow.setAlpha(1f);
         if (peekTitle != null) peekTitle.setAlpha(1f);
+        darkenChrome(0f);
     }
 
     private void resetPosition() {
