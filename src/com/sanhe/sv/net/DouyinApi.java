@@ -119,7 +119,7 @@ public class DouyinApi {
         StringBuilder sb = new StringBuilder();
         if (!ttwid.isEmpty()) sb.append("ttwid=").append(ttwid).append("; ");
         if (!uifid.isEmpty()) sb.append("UIFID_TEMP=").append(uifid).append("; ");
-        // v4.8: fall back to the cookie captured by 我的 → 设置 → 抖音 when setCookie() was not called
+        // v4.8: fall back to the cookie captured by 我的 → Cookie → 抖音 when setCookie() was not called
         String uc = userCookie.isEmpty() ? com.sanhe.sv.auth.Cookies.header("dy") : userCookie;
         if (!uc.isEmpty()) sb.append(uc);
         String s = sb.toString().trim();

@@ -134,7 +134,7 @@ public class BiliApi {
     private static String guestCookie = "";
 
     /** Guest fingerprint cookie (buvid3/buvid4) handed out by /x/frontend/finger/spi — no login needed. */
-    /** v4.8: guest buvid cookie + the login cookie from 我的 → 设置 → B站 (SESSDATA, bili_jct ...). */
+    /** v4.8: guest buvid cookie + the login cookie from 我的 → Cookie → B站 (SESSDATA, bili_jct ...). */
     public static synchronized String fullCookie() {
         String g = guestCookie();
         String u = "";

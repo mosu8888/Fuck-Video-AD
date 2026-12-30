@@ -293,7 +293,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             src = new FeedManager.Source() { @Override public List<Item> rawBatch() throws Exception { return api.feed(); } };
         } else {
             src = new FeedManager.Source() { @Override public List<Item> rawBatch() throws Exception {
-                throw new Exception("小红书需登录：我的 → 设置 → 小红书 → 去登录");
+                throw new Exception("小红书需登录：我的 → Cookie → 小红书 → 去登录");
             } };
         }
         videoMgr = new FeedManager(platform, src, new FeedManager.Callback() {
@@ -1458,7 +1458,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         mgr.start();
         if (!profileMode) mgr.pruneWatchedAhead(store);
         mgr.ensurePrefetch();     // seeded replay (from 「我的」) has no batch yet: line up the next 3 right away
-        // v4.8: back from 我的 → 设置 → 小红书 登录 with a fresh cookie: drop the old error and ask again
+        // v4.8: back from 我的 → Cookie → 小红书 登录 with a fresh cookie: drop the old error and ask again
         if ("xhs".equals(platform) && !profileMode && mgr.error != null && !mgr.loading) {
             String ck = com.sanhe.sv.auth.Cookies.header("xhs");
             if (!ck.equals(xhsLastCookie)) { xhsLastCookie = ck; mgr.retry(); }

@@ -85,7 +85,7 @@ public class WebLoginActivity extends Activity {
 
         // tip strip
         hint = new TextView(this);
-        hint.setText("在下面这个网页里登录「" + label + "」。登录成功后会自动返回，并提示「已获取登录信息」。");
+        hint.setText("在下面这个网页里登录「" + label + "」。登录成功后会自动返回，并提示「已获取登录信息」。（检测字段：" + Cookies.primaryKey(platform) + "）");
         hint.setTextColor(0xFF444444);
         hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         hint.setBackgroundColor(0xFFF2F2F4);
@@ -113,13 +113,16 @@ public class WebLoginActivity extends Activity {
         ws.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
         ws.setCacheMode(WebSettings.LOAD_DEFAULT);
         // v4.8: "normal phone browser" user agent — plain WebView UA with "wv" removed
+        // v4.9: 抖音 / 快手 / 小红书 的登录页在手机 UA 下会跳下载页或 404 -> 这三个用电脑版 UA；B站继续手机 UA
         try {
             String ua = ws.getUserAgentString();
-            if (ua != null) {
+            if (Cookies.wantsDesktopUa(platform)) {
+                ua = Cookies.UA_DESKTOP;
+            } else if (ua != null) {
                 ua = ua.replace("; wv)", ")").replace(" wv", "");
                 if (!ua.contains("Mobile")) ua = ua + " Mobile";
-                ws.setUserAgentString(ua);
             }
+            ws.setUserAgentString(ua);
         } catch (Throwable ignored) {}
         try {
             CookieManager cm = CookieManager.getInstance();
@@ -203,15 +206,25 @@ public class WebLoginActivity extends Activity {
         } catch (Throwable t) { Diag.log("WebLogin", "check failed " + t); }
     }
 
+    /**
+     * v4.9: 手动点「已登录，保存并返回」时，必须真的已经有登录 cookie（如小红书的 web_session）才保存并返回；
+     * 还没检测到登录字段就只提示未登录，不保存、不关闭。自动轮询那条路本来就要求有登录字段。
+     */
     private void saveNow(boolean manual) {
         if (done) return;
         String header;
-        try { header = Cookies.saveFromWeb(this, platform); } catch (Throwable t) { header = ""; }
+        try { header = Cookies.join(Cookies.collectFromWeb(this, platform)); } catch (Throwable t) { header = ""; }
+        boolean logged = Cookies.loginKeyFoundPublic(platform, header) != null;
+        if (manual && !logged) {
+            Toast.makeText(this, "还没有登录：没检测到 " + Cookies.label(platform) + " 的 " + Cookies.primaryKey(platform) + "，请先在上面的页面完成登录", Toast.LENGTH_LONG).show();
+            return;
+        }
         if (TextUtils.isEmpty(header)) {
             if (manual) Toast.makeText(this, "还没有拿到任何 Cookie，请先在网页里完成登录", Toast.LENGTH_SHORT).show();
             return;
         }
-        boolean logged = Cookies.loginKeyFoundPublic(platform, header) != null;
+        // 真正保存（写本地 + sherror 日志）放在校验通过之后，避免未登录的游客 cookie 覆盖掉原来的登录态
+        try { header = Cookies.saveFromWeb(this, platform); } catch (Throwable t) { header = ""; }
         done = true;
         h.removeCallbacks(poll);
         try { CookieManager.getInstance().flush(); } catch (Throwable ignored) {}

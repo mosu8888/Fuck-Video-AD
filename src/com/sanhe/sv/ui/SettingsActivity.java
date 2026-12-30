@@ -22,7 +22,8 @@ import java.util.Date;
 import java.util.Locale;
 
 /**
- * v4.8: 「我的 → 设置」 — one login entry per platform (抖音 / 快手 / B站 / 小红书).
+ * v4.8: 「我的 → Cookie」 — one login entry per platform (抖音 / 快手 / B站 / 小红书).
+ * v4.9: 标题改为「Cookie 登录」（按钮文案同步改成 Cookie）。
  * Each row shows whether a login cookie is saved, how many cookies there are, the key fields,
  * when it was last refreshed and the sherror log file name; buttons: 登录 / 重新登录 and 清除.
  */
@@ -58,7 +59,7 @@ public class SettingsActivity extends Activity {
         blp.leftMargin = dp(4);
         head.addView(back, blp);
         TextView title = new TextView(this);
-        title.setText("设置");
+        title.setText("Cookie 登录");
         title.setTextColor(Color.WHITE);
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
         title.getPaint().setFakeBoldText(true);

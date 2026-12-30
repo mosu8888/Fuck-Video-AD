@@ -45,13 +45,33 @@ public final class Cookies {
         return "other";
     }
 
-    /** Where the login page opens in the WebView. */
+    /**
+     * Where the login page opens in the WebView.
+     * v4.9: fixed after real-device feedback —
+     *   抖音  www.douyin.com/ 只给电脑版下载宣传页 -> 改用 www.douyin.com/login_page（手机号/验证码/扫码登录页，登录完跳回 douyin.com）
+     *   小红书 www.xiaohongshu.com/login 在手机 UA 下是「你访问的页面不见了」-> 改用电脑 UA 打开 /explore（未登录会被带到 /login 登录框，登录后回到 explore）
+     *   快手  www.kuaishou.com 在手机 UA 下跳 m.kuaishou.com 下载落地页 -> 改用电脑 UA 打开 passport.kuaishou.com 登录页
+     *   B站   passport.bilibili.com/login（手机 UA）实测可以登录，保持不变
+     */
     public static String loginUrl(String p) {
-        if (DY.equals(p)) return "https://www.douyin.com/";
-        if (KS.equals(p)) return "https://www.kuaishou.com/";
+        if (DY.equals(p)) return "https://www.douyin.com/login_page";
+        if (KS.equals(p)) return "https://passport.kuaishou.com/pc/account/login/?sid=kuaishou.web.cp.api";
         if (BV.equals(p)) return "https://passport.bilibili.com/login";
-        if (XHS.equals(p)) return "https://www.xiaohongshu.com/login";
+        if (XHS.equals(p)) return "https://www.xiaohongshu.com/explore";
         return "about:blank";
+    }
+
+    /** v4.9: 电脑版 UA (抖音/快手/小红书 的登录页在手机上都能正常显示)；B站继续用手机版。 */
+    public static final String UA_DESKTOP = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
+
+    public static boolean wantsDesktopUa(String p) {
+        return DY.equals(p) || KS.equals(p) || XHS.equals(p);
+    }
+
+    /** The cookie name the manual "已登录，保存并返回" button requires before it will save. */
+    public static String primaryKey(String p) {
+        String[] k = loginKeys(p);
+        return k.length > 0 ? k[0] : "Cookie";
     }
 
     /** Home pages whose cookie jar holds this platform's login cookies. */

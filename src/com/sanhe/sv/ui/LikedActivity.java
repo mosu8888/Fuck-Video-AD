@@ -72,22 +72,28 @@ public class LikedActivity extends Activity {
         title.setGravity(Gravity.CENTER);
         head.addView(title, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, dp(52), Gravity.CENTER));
         // v4.8: 设置 entry (top right): login / cookies for 抖音 · 快手 · B站 · 小红书
+        // v4.9: 文案改成「Cookie」，按钮宽高随文字自适应 + 内边距留够，文字不再被圆角按钮裁切
         TextView settings = new TextView(this);
-        settings.setText("设置");
+        settings.setText("Cookie");
         settings.setTextColor(Color.WHITE);
-        settings.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        settings.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        settings.setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD);
         settings.setGravity(Gravity.CENTER);
-        settings.setPadding(dp(12), dp(8), dp(12), dp(8));
+        settings.setIncludeFontPadding(false);
+        settings.setSingleLine(true);
+        settings.setPadding(dp(14), 0, dp(14), 0);
+        settings.setMinHeight(dp(32));
+        settings.setMinimumHeight(dp(32));
         android.graphics.drawable.GradientDrawable sgbg = new android.graphics.drawable.GradientDrawable();
         sgbg.setCornerRadius(dp(16));
         sgbg.setColor(0xFF2E2E33);
         settings.setBackground(sgbg);
-        settings.setContentDescription("设置");
+        settings.setContentDescription("Cookie 登录");
         settings.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) {
             try { startActivity(new Intent(LikedActivity.this, SettingsActivity.class)); }
-            catch (Throwable t) { android.widget.Toast.makeText(LikedActivity.this, "打不开设置", android.widget.Toast.LENGTH_SHORT).show(); }
+            catch (Throwable t) { android.widget.Toast.makeText(LikedActivity.this, "打不开 Cookie 登录", android.widget.Toast.LENGTH_SHORT).show(); }
         }});
-        FrameLayout.LayoutParams stlp = new FrameLayout.LayoutParams(dp(60), dp(32), Gravity.END | Gravity.CENTER_VERTICAL);
+        FrameLayout.LayoutParams stlp = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, dp(32), Gravity.END | Gravity.CENTER_VERTICAL);
         stlp.rightMargin = dp(10);
         head.addView(settings, stlp);
         col.addView(head, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(52)));

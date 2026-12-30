@@ -57,6 +57,10 @@ public class SearchActivity extends Activity implements FeedPage.Host {
     private int insetTop = 0, insetBottom = 0, insetLeft = 0, insetRight = 0;
     // v4.4: floating platform icon metrics (dp) — the playing clip's title box is lifted above the icon
     private static final int BOTTOM_ICON_DP = 48, BOTTOM_ICON_GAP_DP = 22, TITLE_ICON_AIR_DP = 10;
+    // v4.9: slide transition between the search list and the player (list -> player: in from the right; back: out to the right)
+    private static final int SLIDE_MS = 270;
+    private static final float PARALLAX = 0.22f;
+    private boolean closing = false;
 
     private int dp(float v) { return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics()); }
 
@@ -237,6 +241,71 @@ public class SearchActivity extends Activity implements FeedPage.Host {
         super.onBackPressed();
     }
 
+    // ---------------- v4.9: list <-> player slide animation ----------------
+    private int stageW() {
+        int w = root == null ? 0 : root.getWidth();
+        return w > 0 ? w : getResources().getDisplayMetrics().widthPixels;
+    }
+
+    /** The screen sitting behind the player: the B站 result list, or (抖音) the search box. */
+    private View behindView() {
+        if (bvList != null) return bvList;
+        return topBar;
+    }
+
+    /** v4.9: the new player page comes in from the right edge (right -> left) while what is behind drifts a little left. */
+    private void slideIn(final FeedPage p) {
+        final int w = stageW();
+        final View behind = behindView();
+        p.animate().cancel();
+        p.setTranslationX(w);
+        p.setAlpha(1f);
+        if (behind != null) {
+            behind.animate().cancel();
+            behind.setTranslationX(0f);
+            behind.animate().translationX(-w * PARALLAX).setDuration(SLIDE_MS)
+                  .setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f)).start();
+        }
+        p.animate().translationX(0f).setDuration(SLIDE_MS)
+                .setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f))
+                .withEndAction(new Runnable() { @Override public void run() {
+                    if (page != p) return;
+                    if (behind != null) {
+                        behind.animate().cancel();
+                        behind.setTranslationX(0f);
+                        if (behind == bvList) bvList.setVisibility(View.GONE);   // the list hides only once the player fully covers it
+                    }
+                    p.setTranslationX(0f);
+                }}).start();
+    }
+
+    /** v4.9: the player slides out to the right (left -> right) and uncovers the list / search box underneath. */
+    private void slideOut(final FeedPage p, final Runnable done) {
+        if (closing) return;
+        closing = true;
+        final int w = stageW();
+        final View behind = behindView();
+        if (behind != null) {
+            if (behind == bvList) {
+                bvList.setVisibility(View.VISIBLE);       // revealed under the leaving page
+                bvAttached = true;
+            }
+            behind.animate().cancel();
+            behind.setTranslationX(-w * PARALLAX);
+            behind.animate().translationX(0f).setDuration(SLIDE_MS)
+                  .setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f)).start();
+        }
+        p.animate().cancel();
+        p.animate().translationX(w).setDuration(SLIDE_MS)
+                .setInterpolator(new android.view.animation.AccelerateInterpolator(1.4f))
+                .withEndAction(new Runnable() { @Override public void run() {
+                    closing = false;
+                    p.setTranslationX(0f);
+                    if (behind != null) { behind.animate().cancel(); behind.setTranslationX(0f); }
+                    if (done != null) done.run();
+                }}).start();
+    }
+
     private void doSearch() {
         if (input == null) return;
         String kw = input.getText() == null ? "" : input.getText().toString().trim();
@@ -246,10 +315,12 @@ public class SearchActivity extends Activity implements FeedPage.Host {
         }
         try { android.view.inputmethod.InputMethodManager im = (android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE); im.hideSoftInputFromWindow(input.getWindowToken(), 0); } catch (Throwable ignored) {}
         if (page != null) {
+            page.animate().cancel();
             root.removeView(page);
             page.destroy();
             page = null;
         }
+        closing = false;
         final String keyword = kw;
         final String pf = platform;
         if ("bv".equals(pf)) {
@@ -298,6 +369,7 @@ public class SearchActivity extends Activity implements FeedPage.Host {
         applyTitleLift(page);
         page.onShow();
         refreshChrome();
+        slideIn(page);                         // v4.9: comes in from the right, right -> left
     }
 
     /** v4.4: leave one UP主's works and show the user-search results again (scroll position kept). */
@@ -359,31 +431,47 @@ public class SearchActivity extends Activity implements FeedPage.Host {
         List<Item> snapshot = new ArrayList<>(bvList.cards());
         int start = snapshot.indexOf(card);
         if (start < 0) start = 0;
-        if (page != null) { root.removeView(page); page.destroy(); page = null; }
+        if (page != null) { page.animate().cancel(); root.removeView(page); page.destroy(); page = null; }
+        closing = false;
+        bvList.animate().cancel();
+        bvList.setTranslationX(0f);
         FeedManager.Source src = new BvCardSource(bvKeyword, bvList.isWorksView() ? bvUserMid : 0, snapshot, start);
         page = new FeedPage(this, "bv", this, null, src, true, bvList.isWorksView()
                 ? ("sr_bvu_" + bvUserMid) : ("sr_bv_" + Integer.toHexString(bvKeyword.hashCode())));
         root.addView(page, 0, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        root.bringChildToFront(page);             // v4.9: above the list so it slides IN OVER the list (bottom icon stays on top)
+        if (bottomIcon != null) root.bringChildToFront(bottomIcon);
         page.setInsets(insetTop, insetBottom, insetLeft, insetRight);
         applyTitleLift(page);
-        bvList.setVisibility(View.GONE);
-        bvAttached = false;
+        bvAttached = false;                       // v4.9: the list stays visible for now so the page slides in over it
         page.onShow();
         refreshChrome();                          // the player owns the full screen; the bottom icon goes back to the list
+        slideIn(page);                            // v4.9: right -> left; the list hides when the page has fully covered it
     }
 
     private void closePage() {
-        if (page != null) {
-            page.onHide();
-            root.removeView(page);
-            page.destroy();
-            page = null;
+        final FeedPage p = page;
+        if (p == null) {
+            if (bvList != null) { bvList.setVisibility(View.VISIBLE); bvAttached = true; }
+            refreshChrome();
+            return;
         }
-        if (bvList != null) {
-            bvList.setVisibility(View.VISIBLE);
-            bvAttached = true;
+        if (closing) return;
+        page = null;                              // no longer the current page: chrome switches back to the list right away
+        p.onHide();
+        refreshChrome();                          // search box / bottom icon follow the list state during the exit
+        final boolean fadeTop = topBar != null && topBar.getVisibility() == View.VISIBLE;
+        if (fadeTop) {
+            // the search box fades in while the player slides away (instead of popping over it)
+            topBar.animate().cancel();
+            topBar.setAlpha(0f);
+            topBar.animate().alpha(1f).setDuration(SLIDE_MS).start();
         }
-        refreshChrome();
+        slideOut(p, new Runnable() { @Override public void run() {
+            if (root != null) root.removeView(p);
+            p.destroy();
+            refreshChrome();
+        }});
     }
 
     private void onBottomIconClick() {

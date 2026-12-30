@@ -71,7 +71,7 @@ public class KsApi {
 
     private String cookieHeaderNow() {
         String all = guestCookie;
-        // v4.8: use the logged-in cookie from 我的 → 设置 → 快手 when available
+        // v4.8: use the logged-in cookie from 我的 → Cookie → 快手 when available
         String uc = userCookie.isEmpty() ? com.sanhe.sv.auth.Cookies.header("ks") : userCookie;
         if (!uc.isEmpty()) all = all.isEmpty() ? uc : all + "; " + uc;
         return all;

@@ -12,7 +12,7 @@ import java.util.Map;
 
 /**
  * v4.8: 小红书 (xiaohongshu.com) web API, used only when the viewer has signed in through
- * 我的 → 设置 → 小红书 (the cookie jar is read back from the WebView; see auth.Cookies).
+ * 我的 → Cookie → 小红书 (the cookie jar is read back from the WebView; see auth.Cookies).
  *
  * Reality check (measured 2026-12-30, no cookie):
  *   - edith.xiaohongshu.com/api/sns/web/v1/homefeed without the x-s / x-t headers answers 406 {"code":-1}
@@ -48,18 +48,18 @@ public class XhsApi {
     /** Throws the right, human-readable reason when the stored login is missing or half-baked. */
     private static void requireLogin() throws XhsError {
         String ck = cookie();
-        if (ck.isEmpty()) throw new XhsError("小红书需登录：我的 → 设置 → 小红书 → 去登录", true);
+        if (ck.isEmpty()) throw new XhsError("小红书需登录：我的 → Cookie → 小红书 → 去登录", true);
         if (Cookies.loginKeyFoundPublic(PLATFORM, ck) == null)
-            throw new XhsError("小红书需登录：我的 → 设置 → 小红书 → 去登录", true);
+            throw new XhsError("小红书需登录：我的 → Cookie → 小红书 → 去登录", true);
     }
 
     /** Maps an API error code onto the message shown on the page. */
     private static XhsError errorFor(int code, String msg) {
         String m = msg == null ? "" : msg;
         if (code == -100 || code == -101 || m.contains("登录") || m.toLowerCase().contains("login"))
-            return new XhsError("小红书登录已过期，请到 我的→设置 重新登录", true);
+            return new XhsError("小红书登录已过期，请到 我的→Cookie 重新登录", true);
         if (code == 300013 || code == 300015 || m.toLowerCase().contains("expired"))
-            return new XhsError("小红书登录已过期，请到 我的→设置 重新登录", true);
+            return new XhsError("小红书登录已过期，请到 我的→Cookie 重新登录", true);
         return new XhsError("小红书接口需要签名校验（x-s/x-t），当前版本暂不可用（code " + code + "）", false);
     }
 
