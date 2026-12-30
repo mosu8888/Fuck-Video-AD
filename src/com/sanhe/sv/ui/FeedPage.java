@@ -504,7 +504,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         peekTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
         peekTitle.setLineSpacing(dp(2), 1f);
         peekTitle.setPadding(dp(6), dp(5), dp(6), dp(5));   // v4.0: mirrors titleView
-        peekTitle.setGravity(Gravity.CENTER_HORIZONTAL);   // v3.5: mirrored with titleView
+        peekTitle.setGravity(Gravity.START | Gravity.TOP);  // v4.0: title text is left-aligned (mirrors titleView)
         peekTitle.setShadowLayer(dp(3f), 0f, dp(1), 0xF0000000);
         peekTitle.setBackground(frameBox(12));      // v3.2 hairline frame
         FrameLayout.LayoutParams ptl = new FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
@@ -548,6 +548,8 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         // ---------- current page (front) ----------
         content = new FrameLayout(c);
         content.setBackgroundColor(Color.BLACK);
+        content.setClipChildren(false);          // v4.0: author capsule / title are counter-translated to stay fixed while content slides
+        content.setClipToPadding(false);
         addView(content, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
 
         video = new CropVideoView(c);
@@ -680,7 +682,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         titleView.setEllipsize(android.text.TextUtils.TruncateAt.END);
         titleView.setLineSpacing(dp(2), 1f);
         titleView.setPadding(dp(6), dp(5), dp(6), dp(5));   // v4.0: tighter left/right padding (was 8dp); box width unchanged
-        titleView.setGravity(Gravity.CENTER_HORIZONTAL);   // v3.3: same padding left/right, text centred in its box
+        titleView.setGravity(Gravity.START | Gravity.TOP);   // v4.0: title text left-aligned, also when expanded
         titleView.setShadowLayer(dp(3f), 0f, dp(1), 0xF0000000);
         titleView.setBackground(frameBox(12));      // v3.2 hairline frame
         LayoutParams tlp = new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
@@ -939,6 +941,10 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     }
     private boolean framesFlush = false;
     private int leftFrameExtra = 0;
+    // v4.0: swipe chrome — the author capsule and title stay fixed at their place (they are counter-translated
+    // against the sliding content) and, with the right / left button columns, fade out as the swipe progresses.
+    private boolean chromeFading = false;
+    private static final float CHROME_MIN_ALPHA = 0.18f;
 
     public void setBottomReserve(int px) {
         bottomReserve = Math.max(0, px);
@@ -2222,9 +2228,46 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         if (ty > h) ty = h;
         content.setTranslationY(ty);
         peekLayer.setTranslationY(up ? ty + h : ty - h);
+        applyChromeSwipe(ty, h);
+    }
+
+    /** v4.0: keep the author capsule / title fixed on screen while content slides by ty, and fade the chrome. */
+    private void applyChromeSwipe(float ty, int h) {
+        if (h <= 0) return;
+        if (landscapeNow) { clearChromeSwipe(); return; }
+        float f = Math.min(1f, Math.abs(ty) / h);
+        float a = 1f - (1f - CHROME_MIN_ALPHA) * f;
+        chromeFading = true;
+        if (authorRow != null) { authorRow.setTranslationY(-ty); authorRow.setAlpha(a); }
+        if (titleView != null) { titleView.setTranslationY(-ty); titleView.setAlpha(a); }
+        if (likeBar != null) likeBar.setAlpha(a);
+        if (fixedBar != null) fixedBar.setAlpha(a);
+        if (leftBar != null) leftBar.setAlpha(a);
+        if (rightFrame != null) rightFrame.setAlpha(a);
+        if (liveCountView != null) liveCountView.setAlpha(a);
+        if (liveQualityView != null) liveQualityView.setAlpha(a);
+        // the sliding preview no longer draws its own author / title (they are fixed above it)
+        if (peekAuthorRow != null) peekAuthorRow.setAlpha(0f);
+        if (peekTitle != null) peekTitle.setAlpha(0f);
+    }
+
+    private void clearChromeSwipe() {
+        if (!chromeFading) return;
+        chromeFading = false;
+        if (authorRow != null) { authorRow.setTranslationY(0); authorRow.setAlpha(1f); }
+        if (titleView != null) { titleView.setTranslationY(0); titleView.setAlpha(1f); }
+        if (likeBar != null) likeBar.setAlpha(1f);
+        if (fixedBar != null) fixedBar.setAlpha(1f);
+        if (leftBar != null) leftBar.setAlpha(1f);
+        if (rightFrame != null) rightFrame.setAlpha(1f);
+        if (liveCountView != null) liveCountView.setAlpha(1f);
+        if (liveQualityView != null) liveQualityView.setAlpha(1f);
+        if (peekAuthorRow != null) peekAuthorRow.setAlpha(1f);
+        if (peekTitle != null) peekTitle.setAlpha(1f);
     }
 
     private void resetPosition() {
+        clearChromeSwipe();
         content.setTranslationY(0);
         peekLayer.setTranslationY(getHeight());
         peekPrepared = false;
@@ -2242,15 +2285,32 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         final int h = getHeight();
         if (h <= 0) { commitMove(dir); return; }
         animating = true;
-        DecelerateInterpolator dec = new DecelerateInterpolator(1.8f);
+        final DecelerateInterpolator dec = new DecelerateInterpolator(1.8f);
         content.animate().cancel();
         peekLayer.animate().cancel();
-        content.animate().translationY(dir < 0 ? -h : h).setDuration(240).setInterpolator(dec)
-                .withEndAction(new Runnable() { @Override public void run() {
-                    animating = false;
-                    commitMove(dir);
-                }}).start();
-        peekLayer.animate().translationY(0).setDuration(240).setInterpolator(dec).start();
+        final float from = content.getTranslationY();
+        final float to = dir < 0 ? -h : h;
+        final boolean up = dir < 0 || content.getTranslationY() < 0;
+        android.animation.ValueAnimator va = android.animation.ValueAnimator.ofFloat(0f, 1f);
+        va.setDuration(240);
+        va.setInterpolator(dec);
+        va.addUpdateListener(new android.animation.ValueAnimator.AnimatorUpdateListener() {
+            @Override public void onAnimationUpdate(android.animation.ValueAnimator an) {
+                float t = ((Float) an.getAnimatedValue()).floatValue();
+                float ty = from + (to - from) * t;
+                content.setTranslationY(ty);
+                peekLayer.setTranslationY(peekLayer.getTranslationY() + (0f - peekLayer.getTranslationY()) * 0f);
+                peekLayer.setTranslationY((up ? ty + h : ty - h) * (1f - t) + 0f * t);
+                applyChromeSwipe(ty, h);
+            }
+        });
+        va.addListener(new android.animation.AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(android.animation.Animator an) {
+                animating = false;
+                commitMove(dir);
+            }
+        });
+        va.start();
     }
 
     private void commitMove(int dir) {
@@ -2274,15 +2334,31 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         if (h <= 0) { resetPosition(); return; }
         animating = true;
         final float toPeek = peekUp ? h : -h;
-        OvershootInterpolator ov = new OvershootInterpolator(1.2f);
+        final OvershootInterpolator ov = new OvershootInterpolator(1.2f);
         content.animate().cancel();
         peekLayer.animate().cancel();
-        content.animate().translationY(0).setDuration(260).setInterpolator(ov)
-                .withEndAction(new Runnable() { @Override public void run() {
-                    animating = false;
-                    resetPosition();
-                }}).start();
-        peekLayer.animate().translationY(toPeek).setDuration(260).setInterpolator(ov).start();
+        final float from = content.getTranslationY();
+        final float peekFrom = peekLayer.getTranslationY();
+        final boolean up = from < 0;
+        android.animation.ValueAnimator va = android.animation.ValueAnimator.ofFloat(0f, 1f);
+        va.setDuration(260);
+        va.setInterpolator(ov);
+        va.addUpdateListener(new android.animation.ValueAnimator.AnimatorUpdateListener() {
+            @Override public void onAnimationUpdate(android.animation.ValueAnimator an) {
+                float t = ((Float) an.getAnimatedValue()).floatValue();
+                float ty = from + (0f - from) * t;
+                content.setTranslationY(ty);
+                peekLayer.setTranslationY(peekFrom + (toPeek - peekFrom) * t);
+                applyChromeSwipe(ty, h);
+            }
+        });
+        va.addListener(new android.animation.AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(android.animation.Animator an) {
+                animating = false;
+                resetPosition();
+            }
+        });
+        va.start();
     }
 
     private void settle(float vy) {
