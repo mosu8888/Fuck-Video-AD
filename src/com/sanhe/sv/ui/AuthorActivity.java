@@ -1,6 +1,9 @@
 package com.sanhe.sv.ui;
 
 import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.graphics.Color;
@@ -28,6 +31,7 @@ import com.sanhe.sv.net.XhsApi;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -57,6 +61,20 @@ public class AuthorActivity extends Activity implements FeedPage.Host, WorksList
     private LinearLayout topBar;
     private FrameLayout root;
     private TextView titleView;
+
+    // v6.7: author header (cover + avatar + nickname + account + stats card + signature + tags + 作品/喜欢 tabs)
+    private ImageView hCover, hAvatar;
+    private TextView hNick, hAccount, hAccountId, hCopy, hSign, hMore, hVerify, hStatLikes, hStatFollowing, hStatFollowers;
+    private TextView hStatLikesL, hStatFollowingL, hStatFollowersL;
+    private View hStatsCard, hStatsDiv1, hStatsDiv2, hTagsRow, hSignRow;
+    private LinearLayout hTags;
+    private TextView hTabWorks, hTabLikes;
+    private View hIndWorks, hIndLikes;
+    private View headerView;
+    private String avatarUrl = "";
+    private com.sanhe.sv.model.AuthorProfile profile;
+    private boolean likedTab = false;
+    private boolean headerIsWhite = false;
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private ExecutorService ex;
@@ -92,6 +110,8 @@ public class AuthorActivity extends Activity implements FeedPage.Host, WorksList
         platform = in == null ? "" : in.getStringExtra(EXTRA_PLATFORM);
         authorId = in == null ? "" : in.getStringExtra(EXTRA_AUTHOR_ID);
         authorName = in == null ? "" : in.getStringExtra(EXTRA_AUTHOR);
+        avatarUrl = in == null ? "" : in.getStringExtra(EXTRA_AVATAR);
+        if (avatarUrl == null) avatarUrl = "";
         if (!"dy".equals(platform) && !"ks".equals(platform) && !"bv".equals(platform) && !"xhs".equals(platform)) { finish(); return; }   // v6.2: 微博 / X 暂无博主主页（authorId 为空，进不到这里）
         if (authorId == null || authorId.isEmpty()) { finish(); return; }
         if (authorName == null || authorName.isEmpty()) authorName = "博主";
@@ -107,6 +127,9 @@ public class AuthorActivity extends Activity implements FeedPage.Host, WorksList
         root.setBackgroundColor(0xFF0E0E0E);
 
         list = new WorksList(this, platform, this);
+        list.setGrid3(true);                         // v6.7: 3-column author grid, white background
+        headerView = buildHeader();
+        list.setHeader(headerView);
         root.addView(list, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
         // floating header (under the status bar): back + author name
@@ -114,11 +137,8 @@ public class AuthorActivity extends Activity implements FeedPage.Host, WorksList
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
         topBar.setPadding(dp(2), dp(2), dp(12), dp(2));   // v5.7: left inset now comes from the icon's own touch box
-        GradientDrawable bg = new GradientDrawable();
-        bg.setShape(GradientDrawable.RECTANGLE);
-        bg.setColor(0x66000000);
-        bg.setCornerRadius(dp(20));
-        topBar.setBackground(bg);
+        // v6.7: the new header has its own cover; the floating bar is now a plain transparent back button
+        topBar.setBackgroundColor(0x00000000);
 
         // v5.7: text "返回" removed — only a chevron icon, sized to the same height as the title text
         // (15sp) and vertically centred on the same line; the 44dp square stays as the touch target.
@@ -139,14 +159,23 @@ public class AuthorActivity extends Activity implements FeedPage.Host, WorksList
         blpBack.gravity = Gravity.CENTER_VERTICAL;
         topBar.addView(back, blpBack);
 
+        back.setColorFilter(Color.WHITE);
+        try { back.setBackgroundResource(0); } catch (Throwable ignored) {}
+        {   // dark translucent circle so the white back arrow stays visible on any cover colour
+            GradientDrawable cbg = new GradientDrawable();
+            cbg.setShape(GradientDrawable.OVAL);
+            cbg.setColor(0x59000000);
+            back.setBackground(cbg);
+        }
         titleView = new TextView(this);
-        titleView.setText(authorName + " · 作品");
+        titleView.setText("");
         titleView.setTextColor(Color.WHITE);
         titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         titleView.setSingleLine(true);
         titleView.setEllipsize(TextUtils.TruncateAt.END);
         titleView.setIncludeFontPadding(false);                 // v5.7: glyphs centred on the bar's CENTER_VERTICAL axis
         titleView.setGravity(Gravity.CENTER_VERTICAL);
+        titleView.setShadowLayer(dp(3), 0, dp(1), 0x99000000);
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         tlp.gravity = Gravity.CENTER_VERTICAL;
         tlp.leftMargin = dp(2);
@@ -182,7 +211,397 @@ public class AuthorActivity extends Activity implements FeedPage.Host, WorksList
 
         setContentView(root);
         overridePendingTransition(com.sanhe.sv.R.anim.slide_in_right, com.sanhe.sv.R.anim.parallax_out);   // v5.9: same as the search page
+        initHeaderValues();
         loadMore();
+        loadProfile();
+    }
+
+    // ---------------- v6.7 author header ----------------
+    private static GradientDrawable roundBg(int color, float radiusPx) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(color);
+        g.setCornerRadius(radiusPx);
+        return g;
+    }
+
+    private final TextView[] statVals = new TextView[3];
+
+    /** 作者主页顶部：封面+渐变、白圈圆头像、昵称、账号+复制、数据卡（获赞/关注/粉丝）、签名+更多、标签、作品/喜欢 tab。 */
+    private View buildHeader() {
+        LinearLayout h = new LinearLayout(this);
+        h.setOrientation(LinearLayout.VERTICAL);
+        h.setBackgroundColor(Color.WHITE);
+
+        // ---- cover + dark bottom gradient + avatar + nickname ----
+        FrameLayout cover = new FrameLayout(this);
+        hCover = new ImageView(this);
+        hCover.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        hCover.setBackgroundColor(0xFF232327);
+        cover.addView(hCover, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        View grad = new View(this);
+        grad.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[] { 0x00000000, 0x33000000, 0xB0000000 }));
+        cover.addView(grad, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
+        int av = dp(74), ringPad = dp(3);
+        FrameLayout ring = new FrameLayout(this);
+        GradientDrawable ringBg = new GradientDrawable();
+        ringBg.setShape(GradientDrawable.OVAL);
+        ringBg.setColor(Color.WHITE);
+        ring.setBackground(ringBg);
+        ring.setPadding(ringPad, ringPad, ringPad, ringPad);
+        hAvatar = new CircleImageView(this);
+        hAvatar.setBackgroundColor(0xFF3A3A40);
+        ring.addView(hAvatar, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        FrameLayout.LayoutParams rlp = new FrameLayout.LayoutParams(av, av);
+        rlp.gravity = Gravity.BOTTOM | Gravity.START;
+        rlp.leftMargin = dp(14);
+        rlp.bottomMargin = dp(-12);                  // 头像略微压到下方白底上
+        cover.addView(ring, rlp);
+
+        LinearLayout nameCol = new LinearLayout(this);
+        nameCol.setOrientation(LinearLayout.VERTICAL);
+        hNick = new TextView(this);
+        hNick.setText(authorName);
+        hNick.setTextColor(Color.WHITE);
+        hNick.setTextSize(TypedValue.COMPLEX_UNIT_SP, 19);
+        hNick.getPaint().setFakeBoldText(true);
+        hNick.setSingleLine(true);
+        hNick.setEllipsize(TextUtils.TruncateAt.END);
+        hNick.setShadowLayer(dp(3), 0, dp(1), 0x99000000);
+        nameCol.addView(hNick, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        LinearLayout accRow = new LinearLayout(this);
+        accRow.setOrientation(LinearLayout.HORIZONTAL);
+        accRow.setGravity(Gravity.CENTER_VERTICAL);
+        hAccount = new TextView(this);
+        hAccount.setTextColor(0xE6FFFFFF);
+        hAccount.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        hAccount.setSingleLine(true);
+        hAccount.setEllipsize(TextUtils.TruncateAt.END);
+        hAccount.setShadowLayer(dp(2), 0, dp(1), 0x99000000);
+        hAccount.setVisibility(View.GONE);
+        accRow.addView(hAccount, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        hCopy = new TextView(this);
+        hCopy.setText("复制");
+        hCopy.setTextColor(0xEEFFFFFF);
+        hCopy.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        hCopy.setPadding(dp(7), dp(2), dp(7), dp(2));
+        hCopy.setBackground(roundBg(0x40FFFFFF, dp(9)));
+        hCopy.setVisibility(View.GONE);
+        hCopy.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { copyAccount(); } });
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        clp.leftMargin = dp(6);
+        accRow.addView(hCopy, clp);
+        nameCol.addView(accRow, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        FrameLayout.LayoutParams nlp = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT);
+        nlp.gravity = Gravity.BOTTOM | Gravity.START;
+        nlp.leftMargin = dp(14) + av + dp(10);
+        nlp.rightMargin = dp(14);
+        nlp.bottomMargin = dp(22);
+        cover.addView(nameCol, nlp);
+        h.addView(cover, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(200)));
+
+        // ---- white section ----
+        LinearLayout white = new LinearLayout(this);
+        white.setOrientation(LinearLayout.VERTICAL);
+        white.setBackgroundColor(Color.WHITE);
+        white.setPadding(dp(14), dp(20), dp(14), 0);
+        h.addView(white, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        // stats card: 获赞 / 关注 / 粉丝
+        LinearLayout stats = new LinearLayout(this);
+        stats.setOrientation(LinearLayout.HORIZONTAL);
+        stats.setBackground(roundBg(0xFFF6F6F8, dp(12)));
+        stats.setPadding(dp(6), dp(12), dp(6), dp(12));
+        stats.setVisibility(View.GONE);
+        hStatsCard = stats;
+        String[] labels = { "获赞", "关注", "粉丝" };
+        for (int i = 0; i < 3; i++) {
+            if (i > 0) {
+                View d = new View(this);
+                d.setBackgroundColor(0xFFE6E6EA);
+                LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(dp(1), dp(22));
+                dlp.gravity = Gravity.CENTER_VERTICAL;
+                stats.addView(d, dlp);
+                if (i == 1) hStatsDiv1 = d; else hStatsDiv2 = d;
+            }
+            LinearLayout col = new LinearLayout(this);
+            col.setOrientation(LinearLayout.VERTICAL);
+            col.setGravity(Gravity.CENTER_HORIZONTAL);
+            TextView v = new TextView(this);
+            v.setText("0");
+            v.setTextColor(0xFF111111);
+            v.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+            v.getPaint().setFakeBoldText(true);
+            v.setSingleLine(true);
+            col.addView(v, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+            TextView l = new TextView(this);
+            l.setText(labels[i]);
+            l.setTextColor(0xFF8A8A8E);
+            l.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+            l.setPadding(0, dp(2), 0, 0);
+            col.addView(l, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+            statVals[i] = v;
+            stats.addView(col, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        }
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        slp.topMargin = dp(2);
+        white.addView(stats, slp);
+
+        // signature + 更多 / 收起
+        LinearLayout signRow = new LinearLayout(this);
+        signRow.setOrientation(LinearLayout.HORIZONTAL);
+        signRow.setGravity(Gravity.TOP);
+        signRow.setVisibility(View.GONE);
+        hSignRow = signRow;
+        hSign = new TextView(this);
+        hSign.setTextColor(0xFF444448);
+        hSign.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        hSign.setLineSpacing(dp(3), 1f);
+        hSign.setMaxLines(2);
+        hSign.setEllipsize(TextUtils.TruncateAt.END);
+        signRow.addView(hSign, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        hMore = new TextView(this);
+        hMore.setText("更多");
+        hMore.setTextColor(0xFF8A8A8E);
+        hMore.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        hMore.setPadding(dp(8), 0, 0, 0);
+        hMore.setVisibility(View.GONE);
+        hMore.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { toggleSign(); } });
+        signRow.addView(hMore, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams sglp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        sglp.topMargin = dp(12);
+        white.addView(signRow, sglp);
+
+        // tags (IP / 性别·年龄 / 认证)
+        hTags = new LinearLayout(this);
+        hTags.setOrientation(LinearLayout.HORIZONTAL);
+        hTags.setVisibility(View.GONE);
+        hTagsRow = hTags;
+        LinearLayout.LayoutParams tglp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        tglp.topMargin = dp(10);
+        white.addView(hTags, tglp);
+
+        // tabs: 作品 / 喜欢 (with underline indicators)
+        LinearLayout tabs = new LinearLayout(this);
+        tabs.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        tlp.topMargin = dp(14);
+        white.addView(tabs, tlp);
+
+        LinearLayout wcol = tabColumn(false);
+        LinearLayout lcol = tabColumn(true);
+        hTabWorks = (TextView) wcol.getChildAt(0);
+        hIndWorks = wcol.getChildAt(1);
+        hTabLikes = (TextView) lcol.getChildAt(0);
+        hIndLikes = lcol.getChildAt(1);
+        tabs.addView(wcol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        tabs.addView(lcol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        hIndLikes.setVisibility(View.INVISIBLE);
+        return h;
+    }
+
+    private LinearLayout tabColumn(final boolean likes) {
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setGravity(Gravity.CENTER_HORIZONTAL);
+        col.setClickable(true);
+        col.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { selectTab(likes); } });
+        TextView tv = new TextView(this);
+        tv.setText(likes ? "喜欢" : "作品");
+        tv.setTextColor(likes ? 0xFF8A8A8E : 0xFF111111);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        tv.getPaint().setFakeBoldText(!likes);
+        tv.setSingleLine(true);
+        col.addView(tv, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        View ind = new View(this);
+        ind.setBackground(roundBg(0xFF111111, dp(1.5f)));
+        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(22), dp(3));
+        ilp.topMargin = dp(5);
+        col.addView(ind, ilp);
+        return col;
+    }
+
+    private String headerCookie(String p) {
+        try { return com.sanhe.sv.auth.Cookies.header(p); } catch (Throwable t) { return ""; }
+    }
+
+    private Map<String, String> imgHeaders(String url) {
+        String u = url == null ? "" : url;
+        if ("dy".equals(platform) || u.contains("douyin")) return com.sanhe.sv.net.Http.map("User-Agent", com.sanhe.sv.net.DouyinApi.UA, "Referer", "https://www.douyin.com/");
+        if ("bv".equals(platform) || u.contains("hdslb")) return com.sanhe.sv.net.Http.map("User-Agent", com.sanhe.sv.net.BiliApi.UA, "Referer", com.sanhe.sv.net.BiliApi.REFERER);
+        if ("xhs".equals(platform) || u.contains("xhscdn")) return com.sanhe.sv.net.Http.map("User-Agent", com.sanhe.sv.net.XhsApi.UA, "Referer", com.sanhe.sv.net.XhsApi.REFERER);
+        return com.sanhe.sv.net.Http.map("User-Agent", com.sanhe.sv.net.KsApi.UA, "Referer", "https://www.kuaishou.com/");
+    }
+
+    private void loadImg(String url, ImageView iv) {
+        if (url == null || url.isEmpty() || iv == null) return;
+        try { ImageLoader.load(url, iv, imgHeaders(url), null); } catch (Throwable ignored) {}
+    }
+
+    /** 先用 intent 带过来的昵称 + 头像把头部画出来（不等资料接口）。 */
+    private void initHeaderValues() {
+        hNick.setText(authorName);
+        if (!avatarUrl.isEmpty()) loadImg(avatarUrl, hAvatar);
+        hAccount.setVisibility(View.GONE); hCopy.setVisibility(View.GONE);
+        hStatsCard.setVisibility(View.GONE);
+        hSignRow.setVisibility(View.GONE);
+        hTags.setVisibility(View.GONE);
+    }
+
+    /** 后台拉作者资料（抖音 profile/other、B站 card+relation、快手 visionProfile）；拿不到就保持精简头部。 */
+    private void loadProfile() {
+        if ("xhs".equals(platform)) return;
+        try {
+            ex.submit(new Runnable() { @Override public void run() {
+                final com.sanhe.sv.model.AuthorProfile p;
+                try {
+                    if ("dy".equals(platform)) {
+                        DouyinApi api = new DouyinApi();
+                        api.setCookie(headerCookie("dy"));
+                        p = api.userProfile(authorId);
+                    } else if ("bv".equals(platform)) {
+                        long mid = Long.parseLong((authorId.startsWith("bvmid:") ? authorId.substring(6) : authorId).trim());
+                        p = new com.sanhe.sv.net.BiliApi().userProfile(mid);
+                    } else if ("ks".equals(platform)) {
+                        KsApi api = new KsApi();
+                        api.setCookie(headerCookie("ks"));
+                        p = api.userProfile(authorId);
+                    } else {
+                        p = null;
+                    }
+                } catch (Throwable t) {
+                    com.sanhe.sv.diag.Diag.log("author", "profile err " + t);
+                    return;
+                }
+                if (p == null) return;
+                main.post(new Runnable() { @Override public void run() {
+                    if (isFinishing() || isDestroyed()) return;
+                    applyProfile(p);
+                } });
+            } });
+        } catch (Throwable ignored) {}
+    }
+
+    private void applyProfile(com.sanhe.sv.model.AuthorProfile p) {
+        if (p == null) return;
+        profile = p;
+        if (p.nickname != null && !p.nickname.isEmpty()) { authorName = p.nickname; hNick.setText(p.nickname); }
+        if (p.avatar != null && !p.avatar.isEmpty()) loadImg(p.avatar, hAvatar);
+        if (p.cover != null && !p.cover.isEmpty()) { hCover.setBackgroundColor(0xFF232327); loadImg(p.cover, hCover); }
+        // account row
+        if (p.accountId != null && !p.accountId.isEmpty()) {
+            String label = p.accountLabel == null || p.accountLabel.isEmpty() ? "ID" : p.accountLabel;
+            hAccount.setText(label + "：" + p.accountId);
+            hAccount.setVisibility(View.VISIBLE);
+            hCopy.setVisibility(View.VISIBLE);
+        } else {
+            hAccount.setVisibility(View.GONE); hCopy.setVisibility(View.GONE);
+        }
+        // stats card
+        boolean anyStat = p.likes >= 0 || p.following >= 0 || p.followers >= 0;
+        if (anyStat) {
+            statVals[0].setText(p.likes >= 0 ? com.sanhe.sv.model.AuthorProfile.fmtCount(p.likes) : "-");
+            statVals[1].setText(p.following >= 0 ? com.sanhe.sv.model.AuthorProfile.fmtCount(p.following) : "-");
+            statVals[2].setText(p.followers >= 0 ? com.sanhe.sv.model.AuthorProfile.fmtCount(p.followers) : "-");
+            hStatsCard.setVisibility(View.VISIBLE);
+        } else {
+            hStatsCard.setVisibility(View.GONE);
+        }
+        // signature
+        String sig = p.signature == null ? "" : p.signature.trim();
+        if (!sig.isEmpty()) {
+            hSign.setText(sig);
+            hSign.setMaxLines(2);
+            hSign.setEllipsize(TextUtils.TruncateAt.END);
+            hMore.setText("更多");
+            hSignRow.setVisibility(View.VISIBLE);
+            hSign.post(new Runnable() { @Override public void run() {
+                try {
+                    android.text.Layout l = hSign.getLayout();
+                    boolean over = l != null && l.getLineCount() > 2;
+                    hMore.setVisibility(over ? View.VISIBLE : View.GONE);
+                } catch (Throwable ignored) {}
+            } });
+        } else {
+            hSignRow.setVisibility(View.GONE);
+        }
+        // tags
+        hTags.removeAllViews();
+        addTag(p.ipLocation == null ? "" : ("IP：" + p.ipLocation));
+        String g = p.gender == null ? "" : p.gender;
+        if (!g.isEmpty()) {
+            String ga = p.age > 0 ? (g + "·" + p.age + "岁") : g;
+            addTag(ga);
+        }
+        addTag(p.verify == null ? "" : p.verify);
+        hTags.setVisibility(hTags.getChildCount() > 0 ? View.VISIBLE : View.GONE);
+        // tab counts
+        hTabWorks.setText(p.works >= 0 ? ("作品 " + com.sanhe.sv.model.AuthorProfile.fmtCount(p.works)) : "作品");
+        hTabLikes.setText(p.likedCount >= 0 ? ("喜欢 " + com.sanhe.sv.model.AuthorProfile.fmtCount(p.likedCount)) : "喜欢");
+    }
+
+    private void addTag(String t) {
+        if (t == null) return;
+        String s = t.trim();
+        if (s.isEmpty()) return;
+        TextView tv = new TextView(this);
+        tv.setText(s);
+        tv.setTextColor(0xFF5A5A5E);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        tv.setSingleLine(true);
+        tv.setEllipsize(TextUtils.TruncateAt.END);
+        tv.setPadding(dp(8), dp(3), dp(8), dp(3));
+        tv.setBackground(roundBg(0xFFF1F1F4, dp(8)));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.rightMargin = dp(6);
+        lp.topMargin = dp(4);
+        hTags.addView(tv, lp);
+    }
+
+    private void toggleSign() {
+        boolean expanded = hSign.getMaxLines() != 2;
+        if (expanded) {
+            hSign.setMaxLines(2);
+            hSign.setEllipsize(TextUtils.TruncateAt.END);
+            hMore.setText("更多");
+        } else {
+            hSign.setMaxLines(60);
+            hSign.setEllipsize(null);
+            hMore.setText("收起");
+        }
+    }
+
+    private void copyAccount() {
+        try {
+            if (profile == null || profile.accountId == null || profile.accountId.isEmpty()) return;
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("id", profile.accountId));
+            android.widget.Toast.makeText(this, "已复制" + (profile.accountLabel == null || profile.accountLabel.isEmpty() ? "账号" : profile.accountLabel), android.widget.Toast.LENGTH_SHORT).show();
+        } catch (Throwable ignored) {}
+    }
+
+    /** 作品 / 喜欢 两个 tab 切换；喜欢列表各平台都不给第三方看，切过去显示说明（不编数据）。 */
+    private void selectTab(boolean likes) {
+        if (likedTab == likes) return;
+        likedTab = likes;
+        boolean white = true;
+        if (hTabWorks != null) {
+            hTabWorks.setTextColor(likes ? 0xFF8A8A8E : 0xFF111111);
+            hTabWorks.getPaint().setFakeBoldText(!likes);
+            hTabWorks.invalidate();
+        }
+        if (hTabLikes != null) {
+            hTabLikes.setTextColor(likes ? 0xFF111111 : 0xFF8A8A8E);
+            hTabLikes.getPaint().setFakeBoldText(likes);
+            hTabLikes.invalidate();
+        }
+        if (hIndWorks != null) hIndWorks.setVisibility(likes ? View.INVISIBLE : View.VISIBLE);
+        if (hIndLikes != null) hIndLikes.setVisibility(likes ? View.VISIBLE : View.INVISIBLE);
+        if (list != null) {
+            if (likes) list.setBlockedMessage("作者的「喜欢」列表不对外公开\n抖音 / 快手 / B站 / 小红书 都不给第三方看，这里只能显示「作品」");
+            else list.setBlockedMessage(null);
+            list.scrollToTop();
+        }
     }
 
     // ---------------- paging loader ----------------

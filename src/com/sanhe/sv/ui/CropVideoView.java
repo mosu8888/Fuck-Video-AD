@@ -50,6 +50,7 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
     private int audioGen = 0;            // bumped whenever the clip / player changes; stale probe results are dropped
     private int appliedBoostMb = 0;
     private float appliedVolume = 1f;
+    private String clipKey = "";         // v6.7: 响度归一的缓存键（视频 key），由 FeedPage 在 setSource 前设置
     private final Handler main = new Handler(Looper.getMainLooper());
     private Runnable progressTick;
     private Runnable frameTick;        // v5.6: called on the main thread for every frame the player paints
@@ -87,6 +88,9 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
 
     /** v3.5: start the next source at this position (ms) instead of 0 — used when resuming after a link refresh. */
     public void setStartPositionMs(int ms) { this.startPosMs = ms < 0 ? 0 : ms; }
+
+    /** v6.7: 当前视频的 key（缓存响度归一结果用）；在 setSource 之前调用。 */
+    public void setClipKey(String key) { clipKey = key == null ? "" : key; }
 
     public void setSource(String url, Map<String, String> headers) {
         this.url = url;
@@ -275,10 +279,11 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
     private void startLoudnessProbe(final MediaPlayer m, final String u, final Map<String, String> hd) {
         if (u == null || u.isEmpty()) return;
         final int gen = audioGen;
-        final com.sanhe.sv.media.LoudnessProbe.Result cached = com.sanhe.sv.media.LoudnessProbe.cacheGet(u);
+        final String ck = clipKey == null || clipKey.isEmpty() ? u : clipKey;   // v6.7: 按视频 key 缓存
+        final com.sanhe.sv.media.LoudnessProbe.Result cached = com.sanhe.sv.media.LoudnessProbe.cacheGet(ck);
         if (cached != null) { applyLoudness(m, gen, u, cached); return; }
         try {
-            com.sanhe.sv.media.LoudnessProbe.submit(getContext(), u, hd, new com.sanhe.sv.media.LoudnessProbe.Callback() {
+            com.sanhe.sv.media.LoudnessProbe.submit(getContext(), ck, u, hd, new com.sanhe.sv.media.LoudnessProbe.Callback() {
                 @Override public void done(final com.sanhe.sv.media.LoudnessProbe.Result r) {
                     main.post(new Runnable() { @Override public void run() {
                         if (gen != audioGen || player != m || !prepared) return;   // clip already changed -> discard
@@ -314,7 +319,7 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
             com.sanhe.sv.diag.Diag.dlog("audio", "loud", "url=" + com.sanhe.sv.diag.Diag.urlForLog(u)
                     + " before: rms=" + fmtDb(r.rmsDb) + "dB peak=" + fmtDb(r.peakDb) + "dB"
                     + " -> after: gain=" + fmtDb(r.gainDb) + "dB boost=" + appliedBoostMb + "mB volume=" + fmt2(appliedVolume)
-                    + " sampled=" + r.sampledMs + "ms took=" + r.tookMs + "ms" + (r.note.isEmpty() ? "" : " note=" + r.note));
+                    + " sampled=" + r.sampledMs + "ms segs=" + r.segments + " took=" + r.tookMs + "ms" + (r.note.isEmpty() ? "" : " note=" + r.note));
         } catch (Throwable ignored) {}
     }
 

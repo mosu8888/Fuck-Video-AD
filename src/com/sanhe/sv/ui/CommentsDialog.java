@@ -122,7 +122,27 @@ public class CommentsDialog {
         }
         d.setCanceledOnTouchOutside(true);
 
-        final CommentAdapter adapter = new CommentAdapter(ctx, platform);
+        // v6.7: 点评论者头像或名字 -> 该作者主页；返回时评论面板保持打开（Dialog 不关，滚动位置不变）
+        final Context ui = unwrap(ctx);
+        final OnUserClick openAuthor = new OnUserClick() { @Override public void onClick(Comment c) {
+            if (c == null) return;
+            String aid = c.authorId == null ? "" : c.authorId.trim();
+            if (aid.isEmpty() || aid.startsWith("uid:")) {
+                android.widget.Toast.makeText(ui, "这位评论者没有公开主页", android.widget.Toast.LENGTH_SHORT).show();
+                return;
+            }
+            try {
+                android.content.Intent in = new android.content.Intent(ui, AuthorActivity.class);
+                in.putExtra(AuthorActivity.EXTRA_PLATFORM, platform);
+                in.putExtra(AuthorActivity.EXTRA_AUTHOR_ID, aid);
+                in.putExtra(AuthorActivity.EXTRA_AUTHOR, c.author == null ? "" : c.author);
+                in.putExtra(AuthorActivity.EXTRA_AVATAR, c.avatarUrl == null ? "" : c.avatarUrl);
+                ui.startActivity(in);
+            } catch (Throwable t) {
+                android.widget.Toast.makeText(ui, "打不开这位评论者的主页", android.widget.Toast.LENGTH_SHORT).show();
+            }
+        } };
+        final CommentAdapter adapter = new CommentAdapter(ctx, platform, openAuthor);
         list.setAdapter(adapter);
 
         final int[] cursor = {0};
@@ -208,6 +228,19 @@ public class CommentsDialog {
         }}).start();
     }
 
+    public interface OnUserClick { void onClick(Comment c); }
+
+    private static Context unwrap(Context c) {
+        Context cur = c;
+        while (cur instanceof android.content.ContextWrapper) {
+            Context base = ((android.content.ContextWrapper) cur).getBaseContext();
+            if (base == null || base == cur) break;
+            if (base instanceof android.app.Activity) return base;
+            cur = base;
+        }
+        return cur;
+    }
+
     static class Holder {
         FrameLayout avatarBox;
         TextView initial;
@@ -222,7 +255,8 @@ public class CommentsDialog {
         private final String platform;
         private final List<Comment> data = new ArrayList<Comment>();
         private final float density;
-        CommentAdapter(Context c, String platform) { ctx = c; this.platform = platform; density = c.getResources().getDisplayMetrics().density; }
+        private final OnUserClick userClick;
+        CommentAdapter(Context c, String platform, OnUserClick click) { ctx = c; this.platform = platform; density = c.getResources().getDisplayMetrics().density; userClick = click; }
         void addAll(List<Comment> more) { data.addAll(more); notifyDataSetChanged(); }
         @Override public int getCount() { return data.size(); }
         @Override public Object getItem(int position) { return data.get(position); }
@@ -273,9 +307,13 @@ public class CommentsDialog {
                 r.setTag(h);
                 row = r;
             }
-            Comment c = data.get(position);
+            final Comment c = data.get(position);
             String name = (c.author == null || c.author.isEmpty()) ? "网友" : c.author;
-            h.sub.setText(name + (c.likes > 0 ? "　·　" + c.likes + " 赞" : ""));
+            // v6.7: avatar and name open the commenter's author page
+            View.OnClickListener oc = new View.OnClickListener() { @Override public void onClick(View v) { if (userClick != null) userClick.onClick(c); } };
+            h.avatarBox.setOnClickListener(oc);
+            h.sub.setOnClickListener(oc);
+            h.sub.setText(name + (c.likes > 0 ? "　⬇️　" + c.likes + " 赞" : ""));   // v6.7: 名称和赞之间改下箭头
             h.body.setText(c.text == null ? "" : c.text);
             // avatar: coloured circle + first character as the placeholder; the real picture covers it once loaded
             String first = name.substring(0, 1);

@@ -188,7 +188,9 @@ public class KsApi {
             if (c == null) continue;
             String av = c.optString("headurl", "");
             if (av.isEmpty()) av = c.optString("headUrl", "");
-            res.comments.add(new Comment(c.optString("authorName", ""), c.optString("content", ""), c.optLong("likedCount", 0), av));
+            Comment cm = new Comment(c.optString("authorName", ""), c.optString("content", ""), c.optLong("likedCount", 0), av);
+            cm.authorId = c.optString("authorId", "");
+            res.comments.add(cm);
         }
         return res;
     }
@@ -280,4 +282,47 @@ public class KsApi {
         out.hasMore = !out.pcursor.isEmpty() && !"no_more".equals(out.pcursor) && !out.items.isEmpty();
         return out;
     }
+
+    // ---------------- author profile (v6.7) ----------------
+    private static final String PROFILE_INFO_QUERY = "query visionProfile($userId: String) { visionProfile(userId: $userId) { result hostName userProfile { ownerCount { fan photo follow photo_public } profile { gender user_name user_id user_text user_pic } } } }";
+
+    /** 快手作者资料（网页版 visionProfile）。游客 / 接口不肯给时返回 loaded=false，由界面退回精简头部，不抛异常。 */
+    public com.sanhe.sv.model.AuthorProfile userProfile(String userId) {
+        com.sanhe.sv.model.AuthorProfile p = new com.sanhe.sv.model.AuthorProfile();
+        p.platform = "ks";
+        p.accountLabel = "快手号";
+        if (userId == null || userId.isEmpty()) return p;
+        try {
+            String body = gql("visionProfile", "{\"userId\":" + JSONObject.quote(userId) + "}", PROFILE_INFO_QUERY);
+            JSONObject d = new JSONObject(body);
+            JSONObject data = d.optJSONObject("data");
+            JSONObject vp = data == null ? null : data.optJSONObject("visionProfile");
+            JSONObject up = vp == null ? null : vp.optJSONObject("userProfile");
+            if (up == null) {
+                com.sanhe.sv.diag.Diag.log("author", "ks profile empty result=" + (vp == null ? "null" : vp.opt("result")));
+                return p;
+            }
+            JSONObject oc = up.optJSONObject("ownerCount");
+            if (oc != null) {
+                p.followers = oc.has("fan") ? oc.optLong("fan", -1) : -1;
+                p.following = oc.has("follow") ? oc.optLong("follow", -1) : -1;
+                p.works = oc.has("photo") ? oc.optLong("photo", -1) : -1;
+            }
+            JSONObject pr = up.optJSONObject("profile");
+            if (pr != null) {
+                p.nickname = pr.optString("user_name", "");
+                p.accountId = pr.optString("user_id", "");
+                p.signature = pr.optString("user_text", "");
+                p.avatar = pr.optString("user_pic", "");
+                String g = pr.optString("gender", "");
+                p.gender = "F".equalsIgnoreCase(g) ? "女" : ("M".equalsIgnoreCase(g) ? "男" : "");
+            }
+            p.loaded = !p.nickname.isEmpty() || p.followers >= 0;
+            return p;
+        } catch (Throwable t) {
+            com.sanhe.sv.diag.Diag.log("author", "ks profile err " + t);
+            return p;
+        }
+    }
+
 }

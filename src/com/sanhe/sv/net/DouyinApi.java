@@ -288,6 +288,8 @@ public class DouyinApi {
                 if (!h.isEmpty()) { if (tags.length() > 0) tags.append(','); tags.append(h); }
             }
             it.topics = tags.toString();
+            it.createTime = a.optLong("create_time", 0);           // v6.7: 作者主页宫格角标
+            it.isTop = a.optInt("is_top", 0) == 1;
             return it;
         }
     }
@@ -348,6 +350,91 @@ public class DouyinApi {
         res.maxCursor = d.optLong("max_cursor", 0);
         res.hasMore = d.optInt("has_more", 0) == 1;
         return res;
+    }
+
+    // ---------------- author profile (v6.7) ----------------
+    /**
+     * 抖音网页版用户资料：/aweme/v1/web/user/profile/other/（与作品列表同一套 a_bogus 签名）。
+     * 拿不到就抛异常，由界面退回「只有昵称+头像」的精简头部。
+     */
+    public com.sanhe.sv.model.AuthorProfile userProfile(String secUid) throws Exception {
+        com.sanhe.sv.model.AuthorProfile p = new com.sanhe.sv.model.AuthorProfile();
+        p.platform = "dy";
+        p.accountLabel = "抖音号";
+        if (secUid == null || secUid.isEmpty() || secUid.startsWith("uid:")) return p;
+        String extra = "sec_user_id=" + enc(secUid) + "&source=channel_pc_web&publish_video_strategy_type=2&with_installed=1&with_relation=1";
+        String body = null;
+        Exception last = null;
+        for (int attempt = 0; attempt < 2 && body == null; attempt++) {
+            try { body = get("/aweme/v1/web/user/profile/other/", extra); }
+            catch (Exception e) { last = e; if (attempt == 0) { try { Thread.sleep(500); } catch (InterruptedException ignored) { break; } } }
+        }
+        if (body == null) {
+            com.sanhe.sv.diag.Diag.error("dy-user", "network error: " + last, last);
+            throw new Exception("作者资料没加载出来");
+        }
+        JSONObject d = null;
+        try { d = new JSONObject(body); } catch (Exception e) { d = null; }
+        if (d == null) { com.sanhe.sv.diag.Diag.error("dy-user", "non-json len=" + body.length() + " head=" + body.substring(0, Math.min(120, body.length()))); throw new Exception("作者资料没加载出来"); }
+        JSONObject u = d.optJSONObject("user");
+        if (u == null) {
+            com.sanhe.sv.diag.Diag.error("dy-user", "no user status=" + d.optInt("status_code", -1) + " len=" + body.length());
+            throw new Exception("作者资料没加载出来");
+        }
+        p.nickname = u.optString("nickname", "");
+        p.signature = u.optString("signature", "");
+        String uid = u.optString("unique_id", "");
+        if (uid.isEmpty() || "0".equals(uid)) {
+            String sid = u.optString("short_id", "");
+            uid = (sid.isEmpty() || "0".equals(sid)) ? u.optString("uid", "") : sid;
+        }
+        p.accountId = uid;
+        p.ipLocation = u.optString("ip_location", "");
+        if (p.ipLocation.startsWith("IP")) p.ipLocation = p.ipLocation.substring(2).replace("：", "").replace(":", "").trim();
+        int g = u.optInt("gender", 0);
+        p.gender = g == 1 ? "男" : (g == 2 ? "女" : "");
+        p.age = u.has("age") ? u.optInt("age", -1) : -1;
+        p.followers = u.has("follower_count") ? u.optLong("follower_count", -1) : -1;
+        p.following = u.has("following_count") ? u.optLong("following_count", -1) : -1;
+        p.likes = parseLooseLong(u.opt("total_favorited"));
+        p.works = u.has("aweme_count") ? u.optLong("aweme_count", -1) : -1;
+        p.likedCount = u.has("favoriting_count") ? u.optLong("favoriting_count", -1) : -1;
+        p.avatar = urlOf(u.opt("avatar_larger"));
+        if (p.avatar.isEmpty()) p.avatar = urlOf(u.opt("avatar_medium"));
+        if (p.avatar.isEmpty()) p.avatar = urlOf(u.opt("avatar_thumb"));
+        p.cover = urlOf(u.opt("cover_url"));
+        if (p.cover.isEmpty()) p.cover = urlOf(u.opt("cover_and_avatar"));
+        String cv = u.optString("custom_verify", "");
+        String ev = u.optString("enterprise_verify_reason", "");
+        p.verify = !cv.isEmpty() ? cv : ev;
+        p.loaded = true;
+        return p;
+    }
+
+    private static long parseLooseLong(Object o) {
+        try {
+            if (o == null || o == JSONObject.NULL) return -1;
+            if (o instanceof Number) return ((Number) o).longValue();
+            String s = String.valueOf(o).trim();
+            return s.isEmpty() ? -1 : Long.parseLong(s);
+        } catch (Throwable t) { return -1; }
+    }
+
+    /** url_list / {url_list:[...]} / 字符串 三种形态都取第一个 http 地址。 */
+    static String urlOf(Object o) {
+        try {
+            if (o == null || o == JSONObject.NULL) return "";
+            if (o instanceof String) { String s = (String) o; return s.startsWith("http") ? s : ""; }
+            if (o instanceof JSONObject) return urlOf(((JSONObject) o).opt("url_list"));
+            if (o instanceof JSONArray) {
+                JSONArray a = (JSONArray) o;
+                for (int i = 0; i < a.length(); i++) {
+                    String s = urlOf(a.opt(i));
+                    if (!s.isEmpty()) return s;
+                }
+            }
+        } catch (Throwable t) {}
+        return "";
     }
 
     // ---------------- keyword search (v2.6) ----------------
@@ -517,7 +604,13 @@ public class DouyinApi {
                 if (av.isEmpty()) av = firstUrl(u.optJSONObject("avatar_medium"));
                 if (av.isEmpty()) av = firstUrl(u.optJSONObject("avatar_larger"));
             }
-            res.comments.add(new Comment(u == null ? "" : u.optString("nickname", ""), c.optString("text", ""), c.optLong("digg_count", 0), av));
+            Comment cm = new Comment(u == null ? "" : u.optString("nickname", ""), c.optString("text", ""), c.optLong("digg_count", 0), av);
+            if (u != null) {
+                String su = u.optString("sec_uid", "");
+                if (!su.isEmpty()) cm.authorId = su;
+                else { String uid = u.optString("uid", ""); if (!uid.isEmpty() && !"0".equals(uid)) cm.authorId = "uid:" + uid; }
+            }
+            res.comments.add(cm);
         }
         return res;
     }

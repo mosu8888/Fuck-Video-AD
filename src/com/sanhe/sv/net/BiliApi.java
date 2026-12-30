@@ -604,4 +604,42 @@ public class BiliApi {
             return data == null ? 0 : data.optLong("cid", 0);
         } catch (Throwable t) { return 0; }
     }
+
+    // ---------------- author profile (v6.7) ----------------
+    /** B站 UP 主资料：/x/web-interface/card + /x/relation/stat。失败返回 loaded=false，不抛异常。 */
+    public com.sanhe.sv.model.AuthorProfile userProfile(long mid) {
+        com.sanhe.sv.model.AuthorProfile p = new com.sanhe.sv.model.AuthorProfile();
+        p.platform = "bv";
+        p.accountLabel = "UID";
+        p.accountId = String.valueOf(mid);
+        try {
+            Http.Resp r = Http.get("https://api.bilibili.com/x/web-interface/card?mid=" + mid + "&photo=true", webHeaders());
+            JSONObject d = readJson("B站作者资料", r);
+            JSONObject data = d.optJSONObject("data");
+            JSONObject c = data == null ? null : data.optJSONObject("card");
+            if (c != null) {
+                p.nickname = c.optString("name", "");
+                p.avatar = c.optString("face", "");
+                p.signature = c.optString("sign", "");
+                p.followers = c.has("fans") ? c.optLong("fans", -1) : (data.has("follower") ? data.optLong("follower", -1) : -1);
+                String sx = c.optString("sex", "");
+                p.gender = "男".equals(sx) ? "男" : ("女".equals(sx) ? "女" : "");
+                JSONObject off = c.optJSONObject("Official");
+                if (off != null) p.verify = off.optString("title", "");
+                p.likes = data.has("like_num") ? data.optLong("like_num", -1) : -1;
+                p.works = data.has("archive_count") ? data.optLong("archive_count", -1) : -1;
+                p.loaded = !p.nickname.isEmpty();
+            }
+        } catch (Throwable t) {
+            com.sanhe.sv.diag.Diag.log("author", "bv card err " + t);
+        }
+        try {
+            Http.Resp r2 = Http.get("https://api.bilibili.com/x/relation/stat?vmid=" + mid, webHeaders());
+            JSONObject d2 = new JSONObject(r2.body == null ? "" : r2.body.trim());
+            JSONObject data2 = d2.optJSONObject("data");
+            if (data2 != null && data2.has("following")) p.following = data2.optLong("following", -1);
+        } catch (Throwable ignored) {}
+        return p;
+    }
+
 }

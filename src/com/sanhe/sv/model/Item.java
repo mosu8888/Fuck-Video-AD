@@ -28,6 +28,8 @@ public class Item {
     public String lines = "";       // v6.3: quality lines JSON (see net.Quality) — 多条播放线路，每线路内已按清晰度去重
     // v3.3: search-result card info (B站 search list; not persisted)
     public int durationSec = 0;
+    public long createTime = 0;     // v6.7: 发布时间（秒，0=未知），作者主页宫格角标用
+    public boolean isTop = false;   // v6.7: 作者置顶作品
     public long playCount = -1;
     public long danmakuCount = -1;
 

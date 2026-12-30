@@ -42,6 +42,7 @@ public class WorksList extends FrameLayout {
     private final String platform;
     private final ScrollView scroll;
     private final LinearLayout grid;
+    private final LinearLayout col;          // v6.7: kept as a field so a header view can be inserted above the grid
     private final TextView footer;
     private final TextView empty;
     private final List<Item> items = new ArrayList<>();
@@ -49,12 +50,18 @@ public class WorksList extends FrameLayout {
     private int inRow = 0;
     private boolean loading = false, done = false;
     private String error = null;
+    private View headerView;
+    private String blockedMsg = null;
     private int pad, cellW, cellH, topInset = 0;
     /** v5.9: search-result list mode — each cell also shows the author name and like count under the title. */
     public boolean showMeta = false;
     /** v5.9: texts for the empty / footer states (defaults are the author-works wording). */
     public String loadingHint = "正在加载作品…";
     public String doneHint = "这位作者还没有作品";
+    /** v6.7: author home grid — 3 columns, cover only, white background, time / 置顶 / like overlays. */
+    public boolean grid3 = false;
+    private boolean lightMode = false;
+    private int gap3 = 1;
 
     public WorksList(Context c, String platform, Listener l) {
         super(c);
@@ -79,7 +86,7 @@ public class WorksList extends FrameLayout {
         });
         addView(scroll, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
 
-        LinearLayout col = new LinearLayout(c);
+        col = new LinearLayout(c);
         col.setOrientation(LinearLayout.VERTICAL);
         scroll.addView(col, new ScrollView.LayoutParams(ScrollView.LayoutParams.MATCH_PARENT, ScrollView.LayoutParams.WRAP_CONTENT));
 
@@ -120,7 +127,46 @@ public class WorksList extends FrameLayout {
     }
 
     private void applyTop() {
-        grid.setPadding(pad, topInset + dp(52), pad, 0);
+        if (grid3) grid.setPadding(gap3, 0, gap3, 0);     // v6.7: header covers the top area itself
+        else grid.setPadding(pad, topInset + dp(52), pad, 0);
+    }
+
+    /**
+     * v6.7: switch to the 3-column author-home grid (white background, cover-only cells).
+     * Must be called before addItems().
+     */
+    public void setGrid3(boolean on) {
+        grid3 = on;
+        if (on) {
+            lightMode = true;
+            gap3 = Math.max(1, dp(1.5f));
+            int sw = getResources().getDisplayMetrics().widthPixels;
+            cellW = (sw - gap3 * 2) / 3;
+            cellH = (int) (cellW * 4f / 3f);
+            setBackgroundColor(Color.WHITE);
+            footer.setTextColor(0xFF999999);
+            empty.setTextColor(0xFF666666);
+            applyTop();
+        }
+    }
+
+    /** v6.7: put a view (author header) above the grid inside the same scroll container. */
+    public void setHeader(View v) {
+        if (v == null) return;
+        headerView = v;
+        col.addView(v, 0, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+    }
+
+    /** v6.7: hide the grid and show a centered notice (or null to show the grid again). */
+    public void setBlockedMessage(String msg) {
+        blockedMsg = msg;
+        if (msg == null) grid.setVisibility(VISIBLE); else grid.setVisibility(GONE);
+        refreshText();
+    }
+
+    /** v6.7: scrolls the list so the header is fully out of view (used when switching to the 喜欢 tab). */
+    public void scrollToHeaderBottom() {
+        if (headerView != null) scroll.scrollTo(0, headerView.getHeight());
     }
 
     public List<Item> items() { return items; }
@@ -163,6 +209,7 @@ public class WorksList extends FrameLayout {
     }
 
     private void addCell(final Item it) {
+        if (grid3) { addCell3(it); return; }              // v6.7
         if (row == null || inRow >= 2) {
             row = new LinearLayout(getContext());
             row.setOrientation(LinearLayout.HORIZONTAL);
@@ -238,6 +285,69 @@ public class WorksList extends FrameLayout {
         inRow++;
     }
 
+    /** v6.7: 3-column author-home cell — cover, 左上时间, 右上置顶, 左下 ♥ 数. */
+    private void addCell3(final Item it) {
+        if (row == null || inRow >= 3) {
+            row = new LinearLayout(getContext());
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setPadding(0, 0, 0, gap3);
+            grid.addView(row, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+            inRow = 0;
+        }
+        FrameLayout cover = new FrameLayout(getContext());
+        cover.setBackgroundColor(0xFFEDEDED);
+        cover.setClickable(true);
+        cover.setOnClickListener(new OnClickListener() { @Override public void onClick(View v) {
+            if (listener != null) listener.onOpen(it);
+        }});
+        ImageView iv = new ImageView(getContext());
+        iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        cover.addView(iv, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        String cu = it.coverUrl == null ? "" : it.coverUrl;
+        if (!cu.isEmpty()) {
+            try { ImageLoader.load(cu, iv, coverHeaders(cu), null); } catch (Throwable ignored) {}
+        }
+        String t = com.sanhe.sv.model.AuthorProfile.fmtTime(it.createTime);
+        if (!t.isEmpty()) {
+            TextView tv = new TextView(getContext());
+            tv.setText(t);
+            tv.setTextColor(Color.WHITE);
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+            tv.setShadowLayer(dp(2), 0, dp(1), 0xAA000000);
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
+            lp.gravity = Gravity.TOP | Gravity.START;
+            lp.leftMargin = dp(6); lp.topMargin = dp(5);
+            cover.addView(tv, lp);
+        }
+        if (it.isTop) {
+            TextView tv = new TextView(getContext());
+            tv.setText("置顶");
+            tv.setTextColor(Color.WHITE);
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+            tv.setBackgroundColor(0x99000000);
+            tv.setPadding(dp(4), dp(1), dp(4), dp(1));
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
+            lp.gravity = Gravity.TOP | Gravity.END;
+            lp.rightMargin = dp(4); lp.topMargin = dp(4);
+            cover.addView(tv, lp);
+        }
+        if (it.diggCount >= 0) {
+            TextView tv = new TextView(getContext());
+            tv.setText("♡ " + likeFmt(it.diggCount));
+            tv.setTextColor(Color.WHITE);
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+            tv.setShadowLayer(dp(2), 0, dp(1), 0xAA000000);
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
+            lp.gravity = Gravity.BOTTOM | Gravity.START;
+            lp.leftMargin = dp(6); lp.bottomMargin = dp(5);
+            cover.addView(tv, lp);
+        }
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(cellW, cellH);
+        if (inRow > 0) clp.leftMargin = gap3;
+        row.addView(cover, clp);
+        inRow++;
+    }
+
     /** v5.9: 12345 -> 1.2万, 987 -> 987 */
     private static String likeFmt(long n) {
         if (n >= 100000000L) return String.format(java.util.Locale.US, "%.1f亿", n / 100000000f);
@@ -251,6 +361,12 @@ public class WorksList extends FrameLayout {
     }
 
     private void refreshText() {
+        if (blockedMsg != null) {
+            empty.setText(blockedMsg);
+            empty.setVisibility(VISIBLE);
+            footer.setText("");
+            return;
+        }
         if (items.isEmpty()) {
             if (error != null) { empty.setText(error + "\n点这里重试"); empty.setVisibility(VISIBLE); }
             else if (done) { empty.setText(doneHint); empty.setVisibility(VISIBLE); }

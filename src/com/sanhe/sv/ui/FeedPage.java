@@ -260,6 +260,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     // v4.4: small caption directly under the top progress capsule (2.5x speed notice / drag-to-seek time)
     private TextView hintView;
     private boolean boosting = false;                 // long-press on the picture: 2.5x while the finger stays down
+    private boolean speedHolding = false;             // v6.7: 长按倍速期间忽略上下滑动（不拖动、不切换），松手才恢复
     private boolean downOnAuthor = false;             // this gesture started on the author capsule
     private boolean scrubActive = false;              // horizontal drag on the picture = drag the progress line
     private int scrubStartPct = 0, scrubPct = 0, scrubDurMs = 0;
@@ -3041,6 +3042,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         video.setLooping(!liveMode);                // v3.3: live rooms stop at the end instead of looping a stale buffer
         com.sanhe.sv.diag.Diag.log("Feed", "start " + it.platform + " key=" + showingKey + " cached=" + (cached != null) + " live=" + liveMode);
         lastHandedUrl = first;
+        video.setClipKey(it.key());                  // v6.7: 响度归一按视频 key 缓存（本地缓存文件 url 会变）
         video.setSource(first, playingCached ? null : vh);   // hides the old clip's frame until the new one renders (and resets zoom to 1x)
         com.sanhe.sv.diag.Diag.boot("setSource done cached=" + playingCached);
         updateZoomUi();
@@ -3073,6 +3075,8 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
                 + " label=" + (urlLabels.size() == urlCandidates.size() && urlIdx < urlLabels.size() ? urlLabels.get(urlIdx) : "-")
                 + " url=" + com.sanhe.sv.diag.Diag.urlForLog(url));
         lastHandedUrl = url == null ? "" : url;
+        Item cur = mgr == null ? null : mgr.current();
+        if (cur != null) video.setClipKey(cur.key());   // v6.7
         video.setSource(url, videoHeaders());
         if (visible && !userPaused && !blocked()) video.play();
         updateLoadingBadge();
@@ -3510,6 +3514,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             if (!lpFired && (Math.abs(e.getX() - lpX) > touchSlop || Math.abs(e.getY() - lpY) > touchSlop)) cancelLp();
         } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
             cancelLp();
+            speedHolding = false;                                   // v6.7
             if (boosting) stopBoost();                              // v4.4: finger lifted -> back to 1x from the current position
             if (lpFired) {
                 lpFired = false;
@@ -3517,6 +3522,8 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             }
         } else if (action == MotionEvent.ACTION_POINTER_DOWN) {
             cancelLp();                                            // second finger = pinch, not a copy
+            if (boosting) stopBoost();                             // v6.7: 第二根手指落下 = 不再算长按倍速
+            speedHolding = false;
         }
         return super.dispatchTouchEvent(e);
     }
@@ -3577,6 +3584,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             return true;
         }
         if (action == MotionEvent.ACTION_MOVE) {
+            if (speedHolding) return true;                  // v6.7: 长按倍速中 —— 手指上下滑不带动画面、不触发切换
             if (titleScrollDrag) {
                 float ny = e.getY();
                 titleView.scrollBy(0, Math.round(titleScrollLastY - ny));
@@ -3604,6 +3612,16 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             return true;
         }
         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            if (speedHolding) {                             // v6.7: 倍速松手 —— 不做位移结算、不切视频，直接回到普通状态
+                speedHolding = false;
+                dragging = false;
+                scrubActive = false;
+                downOnAuthor = false;
+                titleScrollDrag = false;
+                if (vt != null) { try { vt.recycle(); } catch (Throwable ignored) {} vt = null; }
+                hideHint();
+                return true;
+            }
             float dx = e.getX() - downX, dy = e.getY() - downY;
             long dt = System.currentTimeMillis() - downT;
             if (titleScrollDrag) {
@@ -3670,6 +3688,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     private void clearHintState() {
         if (boosting && video != null) { try { video.setSpeed(1f); } catch (Throwable ignored) {} }
         boosting = false;
+        speedHolding = false;                           // v6.7
         scrubActive = false;
         scrubPct = 0; scrubStartPct = 0; scrubDurMs = 0;   // v4.7: a drag-to-seek never carries over to the next clip
         hideHint();
@@ -3684,6 +3703,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     private void startBoost() {
         if (!canBoost()) return;
         boosting = true;
+        speedHolding = true;                            // v6.7: 从这一刻到松手，上下滑一律不响应
         video.setSpeed(BOOST_SPEED);
         showHint("2.5x 倍速播放中");
         try { performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS); } catch (Throwable ignored) {}
@@ -3691,6 +3711,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
 
     /** Finger lifted / gesture cancelled: back to 1x, playback continues from where it is. */
     private void stopBoost() {
+        speedHolding = false;                           // v6.7: 松手即恢复上下滑
         if (!boosting) return;
         boosting = false;
         if (video != null) video.setSpeed(1f);
@@ -3822,7 +3843,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         if (liked) {
             popIcon(likeIcon, likeIcon.getParent() instanceof View ? (View) likeIcon.getParent() : likeIcon, 1.45f);
             burstFrom(likeIcon, true);
-            toast("已赞，后面会多推类似的");
+            toast("赞啦");   // v6.7: 用户要求点赞提示统一为「赞啦」
         } else {
             View cell = likeIcon.getParent() instanceof View ? (View) likeIcon.getParent() : likeIcon;
             cell.animate().cancel(); cell.setScaleX(1f); cell.setScaleY(1f);
