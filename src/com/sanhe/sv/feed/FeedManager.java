@@ -156,6 +156,7 @@ public class FeedManager {
     private void load(final int want) {
         loading = true; error = null; ended = false;
         notifyUpdate();
+        com.sanhe.sv.diag.Diag.boot("load want=" + want + " platform=" + platform);
         new Thread(new Runnable() { @Override public void run() { doLoad(want); } }, "feed-" + platform).start();
     }
 
@@ -167,6 +168,7 @@ public class FeedManager {
         // forever. First batch gets ~15 s, later top-ups ~9 s; what did arrive is kept.
         final long t0 = android.os.SystemClock.elapsedRealtime();
         final long budget = want >= 6 ? 15000L : 9000L;
+        boolean published = false;      // v4.7: first clip of an empty queue is pushed to the screen the moment it lands
         try {
             int guard = 0, dry = 0;
             // v2.5: keep pulling further pages until enough fresh (never watched) clips are queued;
@@ -176,11 +178,23 @@ public class FeedManager {
                 while (added < want && !pool.isEmpty()) {
                     Item p = pool.remove(0);
                     if (isWatched(Store.get(), p)) continue;
-                    items.add(p); added++;
+                    synchronized (FeedManager.this) { items.add(p); }
+                    added++;
+                    // v4.7: do not make the viewer wait for all 6 clips. A single 抖音 page often carries fewer
+                    // than 6 usable videos, so waiting for the batch meant several extra round trips before the
+                    // first frame. As soon as the very first clip of an empty queue is in, tell the page to
+                    // bind and start playing it; the remaining slots keep filling in the background.
+                    if (!published && added == 1 && index == 0 && items.size() == 1) {
+                        published = true;
+                        com.sanhe.sv.diag.Diag.boot("first clip queued (+" + (android.os.SystemClock.elapsedRealtime() - t0) + "ms in load)");
+                        main.post(new Runnable() { @Override public void run() { cb.onUpdate(); } });
+                    }
                 }
                 if (added >= want) break;
                 if (android.os.SystemClock.elapsedRealtime() - t0 > budget) { timedOut = true; break; }
+                long rq = android.os.SystemClock.elapsedRealtime();
                 List<Item> raw = source.rawBatch();
+                com.sanhe.sv.diag.Diag.boot("rawBatch " + (raw == null ? 0 : raw.size()) + " items in " + (android.os.SystemClock.elapsedRealtime() - rq) + "ms");
                 if (raw == null || raw.isEmpty()) { dry++; if (dry >= 2) break; else continue; }
                 int fresh = 0;
                 Store st = Store.get();
@@ -203,6 +217,7 @@ public class FeedManager {
         final String ferr = err;
         final int fadded = added;
         final boolean fto = timedOut;
+        com.sanhe.sv.diag.Diag.boot("doLoad done want=" + want + " added=" + added + " total=" + (android.os.SystemClock.elapsedRealtime() - t0) + "ms");
         main.post(new Runnable() { @Override public void run() { onLoaded(want, fadded, ferr, fto); } });
     }
 

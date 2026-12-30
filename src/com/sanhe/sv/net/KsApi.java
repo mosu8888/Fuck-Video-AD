@@ -26,9 +26,20 @@ public class KsApi {
 
     public void setCookie(String c) { this.userCookie = c == null ? "" : c.trim(); }
 
+    /** v4.7: fetch the guest cookie ahead of time on a worker thread so the first feed call does not wait for it. */
+    public void warmUp() {
+        try { cookieHeader(); } catch (Throwable ignored) {}
+    }
+
     private synchronized String cookieHeader() {
         if (!warmed) {
             warmed = true;
+            // v4.7: the did/clientid pair is a device cookie and stays valid across launches; reuse the
+            // cached one so the first 快手 feed request leaves the phone without two extra page loads.
+            String cached = com.sanhe.sv.data.GuestCache.get("ks_guest", "");
+            if (!cached.isEmpty()) guestCookie = cached;
+            if (!guestCookie.isEmpty()) return cookieHeaderNow();
+            long gt = android.os.SystemClock.uptimeMillis();
             try {
                 // v3.5: the bare home page often answers from cache with no Set-Cookie at all (and then
                 // the short-video page carries no signed photoUrl); ?isHome=1 hands out did/clientid…
@@ -52,7 +63,13 @@ public class KsApi {
                     guestCookie = sb.toString();
                 }
             } catch (Exception ignored) {}
+            if (!guestCookie.isEmpty()) com.sanhe.sv.data.GuestCache.put("ks_guest", guestCookie);
+            com.sanhe.sv.diag.Diag.boot("ks guest cookie " + (guestCookie.isEmpty() ? "MISSING" : "fetched") + " in " + (android.os.SystemClock.uptimeMillis() - gt) + "ms");
         }
+        return cookieHeaderNow();
+    }
+
+    private String cookieHeaderNow() {
         String all = guestCookie;
         if (!userCookie.isEmpty()) all = all.isEmpty() ? userCookie : all + "; " + userCookie;
         return all;
@@ -200,6 +217,7 @@ public class KsApi {
             // the page sometimes answers without the signed url (guest cookie not settled / hiccup):
             // drop the warmed cookie so the next attempt fetches a fresh did, and try again
             synchronized (this) { warmed = false; guestCookie = ""; }
+            com.sanhe.sv.data.GuestCache.remove("ks_guest");
             if (attempt < 3) { try { Thread.sleep(attempt == 0 ? 250 : (attempt == 1 ? 700 : 1400)); } catch (InterruptedException ie) { break; } }
         }
         return "";

@@ -136,6 +136,9 @@ public class BiliApi {
     /** Guest fingerprint cookie (buvid3/buvid4) handed out by /x/frontend/finger/spi — no login needed. */
     public static synchronized String guestCookie() {
         if (!guestCookie.isEmpty()) return guestCookie;
+        // v4.7: buvid3/buvid4 is a device cookie — reuse the cached pair across launches
+        String cached = com.sanhe.sv.data.GuestCache.get("bv_guest", "");
+        if (!cached.isEmpty()) { guestCookie = cached; return guestCookie; }
         try {
             Http.Resp r = Http.get("https://api.bilibili.com/x/frontend/finger/spi",
                     Http.map("User-Agent", UA, "Referer", REFERER));
@@ -144,6 +147,7 @@ public class BiliApi {
             if (data != null) {
                 String b3 = data.optString("b_3", ""), b4 = data.optString("b_4", "");
                 if (!b3.isEmpty() || !b4.isEmpty()) guestCookie = "buvid3=" + b3 + "; buvid4=" + b4;
+                if (!guestCookie.isEmpty()) com.sanhe.sv.data.GuestCache.put("bv_guest", guestCookie);
             }
         } catch (Throwable ignored) {}
         return guestCookie;

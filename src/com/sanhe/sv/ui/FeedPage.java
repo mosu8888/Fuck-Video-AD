@@ -265,7 +265,11 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         liveTab = customSrc == null && !profileMode && seed == null && ("dy".equals(platform) || "ks".equals(platform) || "bv".equals(platform));
         setBackgroundColor(Color.BLACK);
         setClickable(true);
-        build();
+        {
+            long bt = SystemClock.uptimeMillis();
+            build();
+            com.sanhe.sv.diag.Diag.boot("page built " + platform + " in " + (SystemClock.uptimeMillis() - bt) + "ms");
+        }
         FeedManager.Source src;
         if (customSrc != null) {
             src = customSrc;
@@ -590,6 +594,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         content.addView(cover, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
         video.setListener(new CropVideoView.Listener() {
             @Override public void onReady() {
+                com.sanhe.sv.diag.Diag.boot("player onReady");
                 refreshMoreText();
                 updateLoadingBadge();
                 notifyOrientation();
@@ -654,6 +659,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
                 }});
             }
             @Override public void onFirstFrame() {
+                com.sanhe.sv.diag.Diag.boot("first frame");
                 frameShown = true; buffering = false; videoError = false;
                 resumeMs = 0;                                // v3.5: the resumed position has been reached
                 cancelWatchdog();
@@ -1379,7 +1385,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             refreshPrefetch();
         }};
         prefetchGateTask = r;
-        main.postDelayed(r, 3000L);
+        main.postDelayed(r, 200L);   // v4.7: was 3000 ms — a 3 s wait meant a quick swipe always landed on a clip that had not been prefetched yet
     }
 
     private void cancelPrefetchGate() {
@@ -1441,6 +1447,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     public void onShow() {
         visible = true; userPaused = false;
         setPausedUi(false);
+        com.sanhe.sv.diag.Diag.boot("onShow " + platform);
         mgr.start();
         if (!profileMode) mgr.pruneWatchedAhead(store);
         mgr.ensurePrefetch();     // seeded replay (from 「我的」) has no batch yet: line up the next 3 right away
@@ -1684,7 +1691,8 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         ArrayList<Item> ahead = new ArrayList<>();
         int idx = mgr.index;
         for (int i = idx + 1; i <= idx + Prefetcher.AHEAD && i < mgr.items.size(); i++) ahead.add(mgr.items.get(i));
-        prefetcher.setWindow(cur, ahead);
+        Item prev = (idx > 0 && idx - 1 < mgr.items.size()) ? mgr.items.get(idx - 1) : null;   // v4.7: keep the previous file for an instant swipe-back
+        prefetcher.setWindow(prev, cur, ahead);
     }
 
     // ---------------- FeedManager.Callback ----------------
@@ -1720,6 +1728,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             updatePauseUi();
             video.stop();
             video.resetZoom();
+            video.setStartPositionMs(0);              // v4.7: no leftover seek position
             videoError = false;
             frameMask.setVisibility(VISIBLE);
             cover.setVisibility(VISIBLE); cover.setImageDrawable(null);
@@ -1767,6 +1776,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             updatePauseUi();
             video.stop();
             video.resetZoom();
+            video.setStartPositionMs(0);              // v4.7: no leftover seek position
             frameMask.setVisibility(VISIBLE);
             cover.setVisibility(VISIBLE); cover.setImageDrawable(null);
             updateZoomUi();
@@ -2104,6 +2114,13 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     }
 
     private void bind(final Item it) {
+        com.sanhe.sv.diag.Diag.boot("bind " + it.platform);
+        // v4.7: every new clip starts from 0. A drag-to-seek earlier set CropVideoView.startPosMs (and the
+        // pending resume position); without clearing them the next clip's player seeked to the old spot
+        // and the bar kept the dragged percentage. Reset all of it here, before anything is handed to the player.
+        resumeMs = 0; lastPosMs = 0;
+        scrubActive = false; scrubPct = 0; scrubStartPct = 0; scrubDurMs = 0;
+        if (video != null) video.setStartPositionMs(0);
         // v2.5: whatever is actually put on screen goes into the persistent watched ledger
         // v3.2: live rooms never enter the watched ledger (they are ephemeral, not short videos)
         if (!liveMode) FeedManager.markWatched(store, it);
@@ -2175,6 +2192,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         video.setLooping(!liveMode);                // v3.3: live rooms stop at the end instead of looping a stale buffer
         com.sanhe.sv.diag.Diag.log("Feed", "start " + it.platform + " key=" + showingKey + " cached=" + (cached != null) + " live=" + liveMode);
         video.setSource(first, playingCached ? null : vh);   // hides the old clip's frame until the new one renders (and resets zoom to 1x)
+        com.sanhe.sv.diag.Diag.boot("setSource done cached=" + playingCached);
         updateZoomUi();
         if (visible && !userPaused && !blocked()) video.play();
         refreshPrefetch();                        // the window just moved: start pulling the next clips now
@@ -2325,7 +2343,9 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         float f = Math.min(1f, Math.abs(ty) / h);
         chromeFading = true;
         if (authorRow != null) authorRow.setTranslationY(-ty);
-        if (titleView != null) titleView.setTranslationY(-ty);
+        // v4.7: the title box stays exactly where it is (no slide) and only fades out with the swipe
+        // progress — colour thins to nothing (alpha -> 0), and comes back gradually when the drag returns.
+        if (titleView != null) { titleView.setTranslationY(0); titleView.setAlpha(1f - f); }
         // the sliding preview no longer draws its own author / title (they are fixed above it)
         if (peekAuthorRow != null) peekAuthorRow.setAlpha(0f);
         if (peekTitle != null) peekTitle.setAlpha(0f);
@@ -2341,7 +2361,8 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
 
     private void darkenChrome(float q) {
         if (chromeViews == null) {
-            chromeViews = new View[] { authorRow, titleView, likeBar, fixedBar, leftBar, rightFrame, liveCountView, liveQualityView };
+            // v4.7: the title box is not colour-deepened any more — it fades out by alpha instead
+            chromeViews = new View[] { authorRow, likeBar, fixedBar, leftBar, rightFrame, liveCountView, liveQualityView };
             chromePaints = new Paint[chromeViews.length];
             for (int i = 0; i < chromeViews.length; i++) chromePaints[i] = new Paint();
         }
@@ -2378,7 +2399,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         if (!chromeFading) return;
         chromeFading = false;
         if (authorRow != null) { authorRow.setTranslationY(0); authorRow.setAlpha(1f); }
-        if (titleView != null) { titleView.setTranslationY(0); titleView.setAlpha(1f); }
+        if (titleView != null) { titleView.setTranslationY(0); titleView.setAlpha(1f); }   // v4.7: back to full opacity, never displaced
         if (likeBar != null) likeBar.setAlpha(1f);
         if (fixedBar != null) fixedBar.setAlpha(1f);
         if (leftBar != null) leftBar.setAlpha(1f);
@@ -2759,6 +2780,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         if (boosting && video != null) { try { video.setSpeed(1f); } catch (Throwable ignored) {} }
         boosting = false;
         scrubActive = false;
+        scrubPct = 0; scrubStartPct = 0; scrubDurMs = 0;   // v4.7: a drag-to-seek never carries over to the next clip
         hideHint();
     }
 

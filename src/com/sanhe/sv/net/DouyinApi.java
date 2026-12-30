@@ -28,12 +28,26 @@ public class DouyinApi {
     private String uifid = "";      // v3.7: UIFID_TEMP — ArgusSecurityPlugin wants it on author-post calls
     private String msToken = "";
     private String verifyFp = "";
+    private boolean guestLoaded = false;      // v4.7: cached ttwid / UIFID already looked up this run
+    private boolean guestFromCache = false;   // v4.7: the current ttwid / UIFID came from the local cache
 
     public void setCookie(String c) { this.userCookie = c == null ? "" : c.trim(); }
 
     public synchronized void ensureGuest() {
+        // v4.7: ttwid + UIFID are device-registration cookies that stay valid across launches. They used to be
+        // fetched again on every cold start (two more round trips before the very first feed request could
+        // even leave the phone). Now they are kept locally and reused; a refused request clears them once.
+        if (!guestLoaded) {
+            guestLoaded = true;
+            String t = com.sanhe.sv.data.GuestCache.get("dy_ttwid", "");
+            String u = com.sanhe.sv.data.GuestCache.get("dy_uifid", "");
+            if (ttwid.isEmpty() && !t.isEmpty()) { ttwid = t; guestFromCache = true; }
+            if (uifid.isEmpty() && !u.isEmpty()) { uifid = u; guestFromCache = true; }
+            if (guestFromCache) com.sanhe.sv.diag.Diag.boot("dy guest tokens from cache (ttwid=" + !ttwid.isEmpty() + " uifid=" + !uifid.isEmpty() + ")");
+        }
         final boolean needT = ttwid.isEmpty();
         final boolean needU = uifid.isEmpty();
+        long gt = android.os.SystemClock.uptimeMillis();
         if (needT || needU) {
             // v4.0: ttwid (POST ttwid.bytedance.com) and UIFID (GET live.douyin.com) are independent —
             // run them at the same time so startup waits for one round trip instead of two.
@@ -85,8 +99,20 @@ public class DouyinApi {
                 } catch (Exception ignored) {}
             }
         }
+        if (!ttwid.isEmpty()) com.sanhe.sv.data.GuestCache.put("dy_ttwid", ttwid);
+        if (!uifid.isEmpty()) com.sanhe.sv.data.GuestCache.put("dy_uifid", uifid);
+        if (needT || needU) {
+            com.sanhe.sv.diag.Diag.boot("dy guest tokens fetched in " + (android.os.SystemClock.uptimeMillis() - gt) + "ms (ttwid=" + !ttwid.isEmpty() + " uifid=" + !uifid.isEmpty() + ")");
+        }
         if (msToken.isEmpty()) msToken = rand(107, TOKEN);
         if (verifyFp.isEmpty()) verifyFp = "verify_" + Long.toString(System.currentTimeMillis(), 36) + "_" + rand(8, ALNUM) + "_" + rand(4, ALNUM) + "_" + rand(4, ALNUM) + "_" + rand(4, ALNUM) + "_" + rand(12, ALNUM);
+    }
+
+    /** v4.7: the cached ttwid / UIFID was refused — forget it so the next call registers a fresh pair. */
+    public synchronized void invalidateGuest() {
+        ttwid = ""; uifid = ""; guestLoaded = false; guestFromCache = false;
+        com.sanhe.sv.data.GuestCache.remove("dy_ttwid");
+        com.sanhe.sv.data.GuestCache.remove("dy_uifid");
     }
 
     public String cookieHeader() {
@@ -106,7 +132,9 @@ public class DouyinApi {
         if (extra != null && !extra.isEmpty()) q += "&" + extra;
         if (!q.contains("msToken=")) q += "&msToken=" + enc(msToken);
         q += "&a_bogus=" + enc(signer.sign(q, ""));
+        long ht = android.os.SystemClock.uptimeMillis();
         Http.Resp r = Http.get("https://www.douyin.com" + path + "?" + q, webHeaders());
+        if (path != null && path.contains("/tab/feed")) com.sanhe.sv.diag.Diag.boot("dy feed http " + r.code + " in " + (android.os.SystemClock.uptimeMillis() - ht) + "ms len=" + r.body.length());
         return r.body;
     }
 
@@ -141,16 +169,36 @@ public class DouyinApi {
 
     /** One web tab-feed call returns roughly 2-10 videos. */
     public synchronized List<Item> feed() throws Exception {
-        String body = get("/aweme/v1/web/tab/feed/", "count=10&refresh_index=" + (refreshIndex++ % 6) + "&video_type_select=1&aweme_pc_rec_raw_data=%7B%7D&globalwid=&pull_type=0");
-        JSONObject d = new JSONObject(body);
-        JSONArray list = d.optJSONArray("aweme_list");
-        if (list == null) {
-            // v3.7: never show raw status / byte counts to the viewer
-            int sc = d.optInt("status_code", -1);
-            com.sanhe.sv.diag.Diag.error("dy-feed", "status=" + sc + " len=" + body.length() + " head=" + body.substring(0, Math.min(120, body.length())));
-            throw new Exception(sc == 8 ? "抖音要求登录才能继续，稍后再试" : "抖音暂时没有返回视频，稍后再试");
+        // v4.7: if the request made with the cached ttwid / UIFID is refused, re-register the guest pair once
+        // and try again (same behaviour as a cold start had before the cache existed).
+        for (int attempt = 0; ; attempt++) {
+            boolean canRetry;
+            synchronized (this) {
+                ensureGuest();
+                canRetry = attempt == 0 && guestFromCache;
+            }
+            String body;
+            try {
+                body = get("/aweme/v1/web/tab/feed/", "count=10&refresh_index=" + (refreshIndex++ % 6) + "&video_type_select=1&aweme_pc_rec_raw_data=%7B%7D&globalwid=&pull_type=0");
+            } catch (Exception e) {
+                if (canRetry) { com.sanhe.sv.diag.Diag.log("dy-feed", "cached guest token request failed, re-registering: " + e); invalidateGuest(); continue; }
+                throw e;
+            }
+            JSONObject d = new JSONObject(body);
+            JSONArray list = d.optJSONArray("aweme_list");
+            if (list == null) {
+                if (canRetry) {
+                    com.sanhe.sv.diag.Diag.log("dy-feed", "cached guest token refused (status=" + d.optInt("status_code", -1) + "), re-registering");
+                    invalidateGuest();
+                    continue;
+                }
+                // v3.7: never show raw status / byte counts to the viewer
+                int sc = d.optInt("status_code", -1);
+                com.sanhe.sv.diag.Diag.error("dy-feed", "status=" + sc + " len=" + body.length() + " head=" + body.substring(0, Math.min(120, body.length())));
+                throw new Exception(sc == 8 ? "抖音要求登录才能继续，稍后再试" : "抖音暂时没有返回视频，稍后再试");
+            }
+            return parseAwemeList(list);
         }
-        return parseAwemeList(list);
     }
 
     /** Converts a list of aweme objects; image posts and entries without a playable video are skipped. */

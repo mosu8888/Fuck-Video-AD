@@ -24,7 +24,7 @@ public final class MediaUrls {
         if (it.playUrl != null && url.equals(it.playUrl)) return;
         String k = it.platform + ":" + it.id;
         if (it.id == null || it.id.isEmpty()) return;
-        if (direct.size() > 40) direct.clear();
+        if (direct.size() > 240) direct.clear();   // v4.7: keep resolved CDN links longer (40 was too quick to forget)
         direct.put(k, url);
     }
 
@@ -71,6 +71,12 @@ public final class MediaUrls {
         List<String> c = candidates(it);
         if (it == null || !"dy".equals(it.platform) || it.playUrl == null || !it.playUrl.contains("/aweme/v1/play/")) return c;
         if (c.size() < 2) return c;
+        // v4.7: a CDN link already resolved for this clip (from the prefetcher / an earlier play) goes first —
+        // it opens directly without the extra play-gateway redirect; only without one do we start on 720p.
+        try {
+            String d = it.id == null ? null : direct.get(it.platform + ":" + it.id);
+            if (d != null && d.length() > 20) return c;
+        } catch (Throwable ignored) {}
         String vid = DouyinApi.queryParam(it.playUrl, "video_id");
         if (vid.isEmpty()) return c;
         List<String> out = new ArrayList<>();

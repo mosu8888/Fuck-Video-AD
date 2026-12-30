@@ -87,7 +87,8 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
         this.headers = headers;
         prepared = false; frameFired = false; videoW = 0; videoH = 0;
         resetZoom();                    // every new clip starts back at 1x
-        releasePlayer();
+        // v4.7: player + Surface are reused across clips (see startPlayer); only stop the old clip's output
+        releaseClip();
         wantPlay = true;                // play as soon as the new source is ready (FeedPage pauses on hide)
         // NOTE: visibility is intentionally left VISIBLE; the black frameMask in FeedPage
         // covers the old frame until onFirstFrame arrives.
@@ -109,9 +110,9 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
 
     public void play() {
         wantPlay = true;
-        if (player == null) {
+        if (player == null || !prepared) {
             // surface was recreated (or not ready yet) while this clip is the current one: (re)start it
-            if (url != null && surfaceReady && !released) startPlayer();
+            if (url != null && surfaceReady && !released && !loading) startPlayer();
             return;
         }
         try { if (prepared && !player.isPlaying()) player.start(); } catch (Throwable ignored) {}
@@ -163,14 +164,18 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
         prepared = false; frameFired = false; videoW = 0; videoH = 0;
     }
 
+    private boolean loading = false;     // v4.7: prepareAsync is in flight for the current source
+
+    /** v4.7: full teardown — only for stop(), surface loss and destroy(). */
     private void releasePlayer() {
+        loading = false;
         final MediaPlayer p = player;
         player = null;
         main.removeCallbacks(fallbackFrame);
         main.removeCallbacks(tick);
         if (p != null) {
-            try { p.setOnPreparedListener(null); p.setOnErrorListener(null); p.setOnInfoListener(null); p.setOnVideoSizeChangedListener(null); p.setOnBufferingUpdateListener(null); } catch (Throwable ignored) {}
-            try { if (prepared) p.stop(); } catch (Throwable ignored) {}
+            clearListeners(p);
+            try { p.reset(); } catch (Throwable ignored) {}
             try { p.release(); } catch (Throwable ignored) {}
         }
         final Surface s = surface;
@@ -178,23 +183,47 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
         if (s != null) { try { s.release(); } catch (Throwable ignored) {} }
     }
 
+    private static void clearListeners(MediaPlayer p) {
+        try { p.setOnPreparedListener(null); p.setOnErrorListener(null); p.setOnInfoListener(null); p.setOnVideoSizeChangedListener(null); p.setOnBufferingUpdateListener(null); p.setOnCompletionListener(null); } catch (Throwable ignored) {}
+    }
+
+    /**
+     * v4.7: per-clip switch WITHOUT releasing the player or the Surface.
+     * The SurfaceTexture is owned by this TextureView and survives for the whole page, so the old code that
+     * released the Surface and created a new MediaPlayer for every swipe only added allocation + surface
+     * binding work on the critical path. Now the same MediaPlayer is reset() and re-pointed at the next
+     * source, and the same Surface is handed back to it.
+     */
+    private void releaseClip() {
+        loading = false;
+        main.removeCallbacks(fallbackFrame);
+        main.removeCallbacks(tick);
+        final MediaPlayer p = player;
+        if (p != null) {
+            clearListeners(p);
+            try { p.reset(); } catch (Throwable ignored) {}
+        }
+        prepared = false;
+    }
+
     private void startPlayer() {
         if (released || url == null || !surfaceReady) return;
-        releasePlayer();
+        loading = false;
         prepared = false; frameFired = false;
         try {
-            MediaPlayer mp = new MediaPlayer();
-            player = mp;
+            MediaPlayer mp = player;
+            if (mp == null) { mp = new MediaPlayer(); player = mp; }
+            else { clearListeners(mp); try { mp.reset(); } catch (Throwable ignored) {} }
             mp.setAudioStreamType(AudioManager.STREAM_MUSIC);
             mp.setLooping(looping);
             if (headers != null && !headers.isEmpty()) mp.setDataSource(getContext(), Uri.parse(url), headers);
             else mp.setDataSource(getContext(), Uri.parse(url));
-            SurfaceTexture st = getSurfaceTexture();
-            if (st != null) {
-                Surface s = new Surface(st);
-                surface = s;
-                mp.setSurface(s);
+            // v4.7: one Surface for the lifetime of the surface texture (released in releasePlayer)
+            if (surface == null) {
+                SurfaceTexture st = getSurfaceTexture();
+                if (st != null) surface = new Surface(st);
             }
+            if (surface != null) mp.setSurface(surface);
             mp.setOnVideoSizeChangedListener(new MediaPlayer.OnVideoSizeChangedListener() {
                 @Override public void onVideoSizeChanged(MediaPlayer m, int w, int h) {
                     if (w <= 0 || h <= 0) return;
@@ -204,6 +233,7 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
             });
             mp.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
                 @Override public void onPrepared(MediaPlayer m) {
+                    loading = false;
                     prepared = true;
                     try { if (m.getVideoWidth() > 0) { videoW = m.getVideoWidth(); videoH = m.getVideoHeight(); } } catch (Throwable ignored) {}
                     applyCrop();
@@ -236,6 +266,7 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
             });
             mp.setOnErrorListener(new MediaPlayer.OnErrorListener() {
                 @Override public boolean onError(MediaPlayer m, int what, int extra) {
+                    loading = false;
                     prepared = false;
                     main.removeCallbacks(tick);
                     main.removeCallbacks(fallbackFrame);
@@ -243,8 +274,10 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
                     return true;
                 }
             });
+            loading = true;
             mp.prepareAsync();
         } catch (Throwable t) {
+            loading = false;
             if (listener != null) listener.onError("视频播放出错：" + (t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage()));
         }
     }
@@ -311,7 +344,10 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
 
     @Override public void onSurfaceTextureAvailable(SurfaceTexture surfaceTexture, int width, int height) {
         surfaceReady = true;
-        if (url != null && player == null && wantPlay) startPlayer();
+        if (surface == null && surfaceTexture != null) {
+            try { surface = new Surface(surfaceTexture); } catch (Throwable ignored) {}
+        }
+        if (url != null && !prepared && !loading && wantPlay) startPlayer();
         else applyCrop();
     }
 
@@ -320,7 +356,6 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
     @Override public boolean onSurfaceTextureDestroyed(SurfaceTexture surfaceTexture) {
         surfaceReady = false;
         releasePlayer();
-        prepared = false;
         return true;
     }
 

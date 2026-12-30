@@ -381,7 +381,49 @@ public final class Diag {
             if (BOOT_AT == 0L) { try { BOOT_AT = Process.getStartUptimeMillis(); } catch (Throwable ignored) { BOOT_AT = now; } }
             long ms = now - BOOT_AT;
             log("Boot", "+" + ms + "ms " + stage);
+            bootStage(stage);
         } catch (Throwable ignored) {}
+    }
+
+    // v4.7: the boot timeline is kept aside so the launch can be profiled from a plain file
+    private static final java.util.ArrayList<String> BOOT_STAGES = new java.util.ArrayList<>();
+
+    /** v4.7: append one launch-timeline line (same "+Nms stage" text as the log). */
+    public static void bootStage(String stage) {
+        try {
+            long now = SystemClock.uptimeMillis();
+            if (BOOT_AT == 0L) { try { BOOT_AT = Process.getStartUptimeMillis(); } catch (Throwable ignored) { BOOT_AT = now; } }
+            long ms = now - BOOT_AT;
+            synchronized (BOOT_STAGES) {
+                BOOT_STAGES.add("+" + ms + "ms  " + stage);
+                if (BOOT_STAGES.size() > 200) BOOT_STAGES.remove(0);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    /**
+     * v4.7: write the collected launch timeline to sherror/boot_vNN_yyyyMMdd_HHmmss.txt so the start-up
+     * profile can be read straight off the phone. Returns the path, or null when nothing was written.
+     */
+    public static String flushBootLog() {
+        try {
+            if (appCtx == null) return null;
+            StringBuilder sb = new StringBuilder();
+            sb.append("上滑 启动时间线\n");
+            sb.append("时间: ").append(nowText()).append('\n');
+            sb.append("版本: ").append(versionText()).append("  (包名 com.sanhe.sv)\n");
+            sb.append("机型: ").append(safe(Build.MANUFACTURER)).append(' ').append(safe(Build.MODEL)).append('\n');
+            sb.append("系统: Android ").append(safe(Build.VERSION.RELEASE)).append(" (SDK ").append(Build.VERSION.SDK_INT).append(")\n\n");
+            sb.append("---- 启动阶段（自进程启动起的毫秒数） ----\n");
+            synchronized (BOOT_STAGES) {
+                if (BOOT_STAGES.isEmpty()) sb.append("  (无)\n");
+                for (String l : BOOT_STAGES) sb.append("  ").append(l).append('\n');
+            }
+            sb.append("\n---- 最近日志 ----\n").append(recentLogs());
+            String path = saveReport(appCtx, "boot_" + verTag() + "_" + stamp() + ".txt", sb.toString());
+            log("Diag", "boot log -> " + path);
+            return path;
+        } catch (Throwable t) { return null; }
     }
 
     /** v4.0: milliseconds since process start (for timing lines in normal logs). */

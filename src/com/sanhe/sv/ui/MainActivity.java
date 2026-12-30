@@ -286,7 +286,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
             long dt = android.os.SystemClock.uptimeMillis() - splashStartUptime;
             if (dt > 9000 && !splashSlow) { splashSlow = true; splash.showSlow(); }
         }
-        uiTick.postDelayed(this, 60);    // v4.0: poll faster so the splash leaves the moment the first frame lands
+        uiTick.postDelayed(this, 30);    // v4.7: 60 -> 30 ms, leaves the splash within ~1 frame of the first frame landing
     }};
 
     /** v3.4: slide the launch screen up (~300 ms) and remove it from the view tree. */
@@ -298,19 +298,25 @@ public class MainActivity extends Activity implements FeedPage.Host {
         com.sanhe.sv.diag.Diag.boot("dismissSplash");
         uiTick.removeCallbacks(splashPoll);
         final int h = sv.getHeight() > 0 ? sv.getHeight() : Math.max(1, rootView.getHeight());
-        sv.animate().translationY(-h).setDuration(300)
+        sv.animate().translationY(-h).setDuration(220)   // v4.7: 300 -> 220 ms
                 .setInterpolator(new android.view.animation.AccelerateInterpolator(1.6f))
                 .withEndAction(new Runnable() { @Override public void run() {
                     if (sv.getParent() == rootView) rootView.removeView(sv);
                     splashGone = true;
                     // v4.6: the very first clipboard read waits until the launch screen has left the screen
                     com.sanhe.sv.diag.Diag.log("Clip", "splash gone, cold clipboard check");
+                    // v4.7: dump the launch timeline (boot stages) to sherror/boot_v47_*.txt for profiling
+                    new Thread(new Runnable() { @Override public void run() {
+                        try { com.sanhe.sv.diag.Diag.flushBootLog(); } catch (Throwable ignored) {}
+                    } }, "boot-log").start();
                     checkColdClipboard();
                 }}).start();
         splash = null;
         // v4.0: build the other two tabs in the background order (nicely staggered) now that the feed is visible
-        uiTick.postDelayed(new Runnable() { @Override public void run() { ensurePage(1); } }, 250);
-        uiTick.postDelayed(new Runnable() { @Override public void run() { ensurePage(2); } }, 900);
+        // v4.7: 250/900 -> 1200/2600 ms after the splash is gone, so building the other two tabs no longer
+        // competes with the first clip's start and first seconds of playback
+        uiTick.postDelayed(new Runnable() { @Override public void run() { ensurePage(1); } }, 1200);
+        uiTick.postDelayed(new Runnable() { @Override public void run() { ensurePage(2); } }, 2600);
     }
 
     /** v4.0: build a tab's page on first need (tab 0 at once, the others after the splash). */

@@ -77,6 +77,13 @@ public final class Prefetcher {
         return it.platform + "_" + sb + ".mp4";
     }
 
+    private java.util.Map<String, String> coverHeaders() {
+        if ("dy".equals(platform)) return com.sanhe.sv.net.Http.map("User-Agent", DouyinApi.UA, "Referer", "https://www.douyin.com/");
+        if ("ks".equals(platform)) return com.sanhe.sv.net.Http.map("User-Agent", KsApi.UA);
+        if ("bv".equals(platform)) return com.sanhe.sv.net.Http.map("User-Agent", com.sanhe.sv.net.BiliApi.UA, "Referer", com.sanhe.sv.net.BiliApi.REFERER);
+        return null;
+    }
+
     /** The finished cache file for this clip, or null when it is not (fully) cached. */
     public File completed(Item it) {
         if (it == null) return null;
@@ -125,10 +132,33 @@ public final class Prefetcher {
      * Keeps only current + next two files on disk and queues the missing ones for download.
      */
     public void setWindow(Item current, List<Item> ahead) {
+        setWindow(null, current, ahead);
+    }
+
+    /**
+     * v4.7: same window, plus the clip just before the current one — its file stays on disk so swiping
+     * back re-opens it from the local file instead of the CDN again. Covers of the upcoming clips are
+     * handed to the image loader right away (tiny files, done first), so the incoming clip can show its
+     * cover immediately instead of a black screen.
+     */
+    public void setWindow(Item prev, Item current, List<Item> ahead) {
         if (disabled) return;
+        if (ahead != null) {
+            for (int i = 0; i < ahead.size(); i++) {
+                Item a = ahead.get(i);
+                if (a == null) continue;
+                if (a.coverUrl != null && !a.coverUrl.isEmpty()) {
+                    try { com.sanhe.sv.ui.ImageLoader.prefetch(a.coverUrl, coverHeaders()); } catch (Throwable ignored) {}
+                }
+                if (i == 0 && a.avatarUrl != null && !a.avatarUrl.isEmpty()) {
+                    try { com.sanhe.sv.ui.ImageLoader.prefetch(a.avatarUrl, coverHeaders()); } catch (Throwable ignored) {}
+                }
+            }
+        }
         synchronized (lock) {
             stopped = false;
             HashSet<String> keep = new HashSet<>();
+            if (prev != null) { try { keep.add(fileName(prev)); } catch (Throwable ignored) {} }
             if (current != null) keep.add(fileName(current));
             queue.clear();
             if (ahead != null) {

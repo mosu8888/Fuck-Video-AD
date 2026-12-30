@@ -77,7 +77,10 @@ public final class Http {
             for (String v : e.getValue()) { if (sb.length() > 0) sb.append('\n'); sb.append(v); }
             hs.put(e.getKey().toLowerCase(), sb.toString());
         }
-        c.disconnect();
+        // v4.7: do NOT call disconnect() here — it closes the underlying keep-alive connection, so every
+        // request had to do a fresh TCP + TLS handshake (2-3 round trips before the server even saw the
+        // request). The body has been read to EOF, so the connection goes back to the pool and the next
+        // call (e.g. the feed right after the guest token, or the next page) reuses it.
         byte[] raw = bo.toByteArray();
         return new Resp(code, new String(raw, StandardCharsets.UTF_8), raw, hs);
     }
