@@ -343,16 +343,26 @@ public class WebLoginActivity extends Activity {
         root.addView(web, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
         // bottom bar: manual confirm
+        // v6.4: 原来 tip 和两个按钮挤在同一个横排里（tip 用 weight=1 被挤成 0 宽 -> 竖排一列、压在按钮上）。
+        //       改成竖排：提示文字单独一行在上（横向、居中、超长省略），按钮行在下（粘贴 Cookie 在左，已登录，保存并返回 在右）。
         LinearLayout bottom = new LinearLayout(this);
-        bottom.setOrientation(LinearLayout.HORIZONTAL);
+        bottom.setOrientation(LinearLayout.VERTICAL);
         bottom.setBackgroundColor(0xFF1B1B1E);
-        bottom.setPadding(dp(12), dp(10), dp(12), dp(10));
-        bottom.setGravity(Gravity.CENTER_VERTICAL);
+        bottom.setPadding(dp(12), dp(8), dp(12), dp(10));
+        bottom.setGravity(Gravity.CENTER_HORIZONTAL);
         TextView tip = new TextView(this);
         tip.setText("登录完成会自动返回");
         tip.setTextColor(0xFF9E9E9E);
         tip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        bottom.addView(tip, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        tip.setSingleLine(true);
+        tip.setMaxLines(1);
+        tip.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        tip.setGravity(Gravity.CENTER);
+        bottom.addView(tip, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        LinearLayout btnRow = new LinearLayout(this);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        btnRow.setGravity(Gravity.CENTER);
+        btnRow.setPadding(0, dp(8), 0, 0);
         if ("x".equals(platform)) {
             // v5.0/v6.3: 兜底入口 —— 在手机浏览器登录 x.com 后，把 Cookie（auth_token / ct0）粘进来也能用
             TextView paste = new TextView(this);
@@ -361,6 +371,7 @@ public class WebLoginActivity extends Activity {
             paste.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
             paste.setGravity(Gravity.CENTER);
             paste.setPadding(dp(12), dp(10), dp(12), dp(10));
+            paste.setSingleLine(true);
             GradientDrawable pbg = new GradientDrawable();
             pbg.setCornerRadius(dp(18));
             pbg.setColor(0xFF3A3A3E);
@@ -368,7 +379,7 @@ public class WebLoginActivity extends Activity {
             paste.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { showPasteDialog(); } });
             LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
             plp.rightMargin = dp(8);
-            bottom.addView(paste, plp);
+            btnRow.addView(paste, plp);
         }
         TextView save = new TextView(this);
         save.setText("已登录，保存并返回");
@@ -376,13 +387,44 @@ public class WebLoginActivity extends Activity {
         save.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         save.getPaint().setFakeBoldText(true);
         save.setGravity(Gravity.CENTER);
+        save.setSingleLine(true);
         save.setPadding(dp(16), dp(10), dp(16), dp(10));
         GradientDrawable sbg = new GradientDrawable();
         sbg.setCornerRadius(dp(18));
         sbg.setColor(0xFFFE2C55);
         save.setBackground(sbg);
         save.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { saveNow(true); } });
-        bottom.addView(save, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        btnRow.addView(save, slp);
+        bottom.addView(btnRow, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        // 窄屏兜底：按钮行放不下时逐级缩小两个按钮的字号（最多缩到 11sp），保证不换行、不溢出、不挤压上方提示行
+        btnRow.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            @Override public void onLayoutChange(View v, int l, int t, int r, int b2, int ol, int ot, int or, int ob) {
+                try {
+                    int avail = r - l;
+                    if (avail <= 0) return;
+                    for (int round = 0; round < 4; round++) {
+                        int need = 0;
+                        for (int i = 0; i < btnRow.getChildCount(); i++) {
+                            View c = btnRow.getChildAt(i);
+                            need += c.getMeasuredWidth();
+                            LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) c.getLayoutParams();
+                            need += lp.leftMargin + lp.rightMargin;
+                        }
+                        if (need <= avail) break;
+                        for (int i = 0; i < btnRow.getChildCount(); i++) {
+                            TextView c = (TextView) btnRow.getChildAt(i);
+                            float sz = c.getTextSize();
+                            c.setTextSize(TypedValue.COMPLEX_UNIT_PX, Math.max(dp(11), sz - dp(1)));
+                        }
+                        btnRow.measure(
+                                View.MeasureSpec.makeMeasureSpec(avail, View.MeasureSpec.AT_MOST),
+                                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+                        btnRow.layout(l, t, r, t + btnRow.getMeasuredHeight());
+                    }
+                } catch (Throwable ignored) {}
+            }
+        });
         root.addView(bottom, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
         setContentView(root);
