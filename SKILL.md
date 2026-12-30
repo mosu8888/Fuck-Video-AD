@@ -154,19 +154,21 @@ description: 「上滑」安卓短视频聚合 App（仓库 mosu8888/Fuck-Video-
   - `cookie_<平台>_v48_yyyyMMdd_HHmmss.txt`（Cookie 排查副本，**含真实值，只留本机，上传器明确排除**）
 - 频道名（`Diag.dlog(channel, tag, msg)`）：`dy`、`ks`、`bv`、`xhs`、`wb`、`x`、`live`（直播）、`net`（网络状态/移动网络询问）、`play`（播放/续播/看门狗）、`app`、`audio`、`login`（登录流程 tag）。看一眼日志文件名/前缀就知道哪个环节出问题。
 
-### 上传链路（`diag/LogUploader.java`，v6.3 重写，真机未验证）
+### 上传链路（`diag/LogUploader.java`，v6.6 改为单步直传）
 
-App 没有 Today 账号令牌，不能直接写 Today Space，所以走两步中继：
+App 没有 Today 账号令牌，不能直接写 Today Space，所以走 ntfy 中继：
 
-1. App 把日志文本 `POST https://paste.rs/` 拿到一次性链接；
-2. App 往 `ntfy.sh` 的一个固定私有频道 POST 通知（文件名 / 大小 / sha256 / 链接），频道名在 `LogUploader.TOPIC` 常量里——**属于私有信道，不要写进文档/issue/提交信息**；
-3. 助手侧读到 ntfy 通知 → 抓取链接内容 → 转存进 Today 私有 Space「**上滑调试日志**」，之后就能直接查。
+1. v6.6 起**不再用 paste.rs**（真机日志显示大量「paste.rs 无响应或失败」，而 ntfy 本身能通）。App 把留一段日志正文直接塞进一条 ntfy 消息：
+   `SLIDELOG2 ver=66 dev=机型 ch=频道 file=文件名[__partKofN] bytes=字节数 sha=sha256前24位\n<日志正文>`；
+2. 频道在 `LogUploader.TOPIC` 常量里——**属于私有信道，不要写进文档/issue/提交信息**；
+3. 助手侧：`curl https://ntfy.sh/<频道>/json?poll=1&since=all` 拉消息，筛 `SLIDELOG2`（旧版是 `SLIDELOG1 … url=https://paste.rs/…`，仍需抓链接），按分片 `file` 名合回整份 → `SpaceAction ingestBatch`（每批 ≤ 40 条、按 sha256 去重）转存进 Today 私有 Space「**上滑调试日志**」。
 
-v6.3 规则：
+v6.6 规则：
 - 待上传 = `sherror/` 下**所有 `.txt`**（排除 `cookie_*`），按修改时间旧→新，逐个串行，一轮最多 4 个；
 - 正在写的 `debug_` 文件：空闲 10 秒或已达 48KB 才传快照，传完换新文件；
-- 大文件按行边界切片（每片 ≤ 180,000 字符），片名 `<原名>__partKofN`，不因大而跳过；
+- 按行边界按 **UTF-8 字节**切片（每片 ≤ 3200 字节，ntfy 单条上限 4096 字节），片名 `<原名>__partKofN`；
 - **只有 ntfy 返回带 `id` 的回执才算成功 → 删本地文件**；失败保留文件并指数退避（8s → 120s 封顶）；
+- 失败原因写进设置页：`ntfy HTTP <码> 响应：<body 前120字>` 或 `ntfy 异常 <异常类名>: <消息>`；
 - 设置页「立即上传日志」清掉退避立刻重扫（需先开「调试日志」开关）；上传前 sanitize 打码候选 token/cookie 片段；
 - 频道从文件名猜：`debug_dy_v62_…` → `dy`；`login_fail_*` → `login_fail`；其它取第一个 `_` 前的前缀。
 

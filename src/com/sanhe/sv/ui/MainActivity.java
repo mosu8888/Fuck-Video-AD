@@ -68,7 +68,9 @@ public class MainActivity extends Activity implements FeedPage.Host {
     private static final float ICON_IDLE_SCALE = 1f;     // v3.5: all three icons keep the same square size (no shrink on the side slots)
     private static final float ICON_SEL_SCALE = 1.28f;   // v6.5: 选中的平台图标放大显示（未选中的保持 1.0）
     private static final int ICON_DP = 46;
-    private static final int CELL_DP = ICON_DP + 20;       // icon slot: icon (46dp) + 10dp side margins
+    // v6.6: 6 个 tab（小红书恢复）时收紧格子与两侧留白：6*52=312dp，360dp 宽的屏也放得下不缩小
+    private static final int CELL_DP = ICON_DP + (TAB_COUNT >= 6 ? 6 : 20);   // icon slot: icon (46dp) + side margins
+    private static final int BAR_RESERVE_DP = TAB_COUNT >= 6 ? 16 : 140;      // side columns reserve
     private static final int RING_EXPAND_DP = 4;          // v3.5: selected highlight ring is drawn 4dp OUTSIDE the 46dp icon square
     private static final int RING_DP = ICON_DP + RING_EXPAND_DP * 2;
     private static final int BAR_VPAD_DP = 8;             // v3.5: equal air above / below the icons inside the bar frame
@@ -214,7 +216,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
                 int w = r - l, h = b - t;
                 if (w <= 0 || bottomIcons == null) return;
                 boolean land = w > h;     // v3.5: was inverted (portrait counted as landscape)
-                int full = dp(CELL_DP * TAB_COUNT), avail = Math.max(dp(CELL_DP), w - dp(140));
+                int full = dp(CELL_DP * TAB_COUNT), avail = Math.max(dp(CELL_DP), w - dp(BAR_RESERVE_DP));
                 float sc = (land || avail >= full) ? 1f : (avail / (float) full);
                 if (Math.abs(bottomIcons.getScaleX() - sc) > 0.001f) {
                     bottomIcons.setPivotX(bottomIcons.getWidth() / 2f);

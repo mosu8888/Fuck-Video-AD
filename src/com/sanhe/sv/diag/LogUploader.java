@@ -40,12 +40,11 @@ import java.util.Locale;
 public final class LogUploader {
     private LogUploader() {}
 
-    public static final String PASTE_URL = "https://paste.rs/";
     public static final String TOPIC = "slide_dbg_k7m2q9x4v1p8";
     public static final String NTFY_URL = "https://ntfy.sh/" + TOPIC;
 
     private static final String PREF = Diag.DBG_PREF;
-    private static final int PART_MAX_CHARS = 180000;   // 单片上限（字符）
+    private static final int PART_MAX_BYTES = 3200;     // v6.6: 单片正文上限（UTF-8 字节），ntfy 单条上限 4096 字节
     private static final int ROUND_MAX_FILES = 4;       // 一轮最多串行上传几个文件（3~5）
     private static final long RETRY_BASE_MS = 8000L;
     private static final long RETRY_MAX_MS = 120000L;
@@ -214,35 +213,45 @@ public final class LogUploader {
             if (raw == null) return "读取失败";
             if (raw.length() == 0) return "空文件";
             String text = sanitize(raw);
-            ArrayList<String> parts = splitParts(text, PART_MAX_CHARS);
+            // v6.6: 按字节切片（≤ PART_MAX_BYTES 字节/片），每片直接塞进一条 ntfy 消息的正文
+            ArrayList<String> parts = splitParts(text, PART_MAX_BYTES);
             String ver = verTag();
             String ch = channelOf(f.name);
             String dev = (Build.MANUFACTURER + "-" + Build.MODEL).replace(' ', '_').replace('\n', '_');
             for (int k = 0; k < parts.size(); k++) {
                 String part = parts.get(k);
                 String pname = parts.size() == 1 ? f.name : (f.name + "__part" + (k + 1) + "of" + parts.size());
-                progress = "正在上传 " + (idx + 1) + "/" + total + "：" + pname + (parts.size() > 1 ? "" : "");
+                progress = "正在上传 " + (idx + 1) + "/" + total + "：" + pname + (parts.size() > 1 ? (" (" + (k + 1) + "/" + parts.size() + ")") : "");
                 String err = uploadOne(part, ver, ch, dev, pname);
                 if (err != null) return err;
             }
             return null;
         } catch (Throwable t) {
-            return String.valueOf(t);
+            return t.getClass().getSimpleName() + ": " + t.getMessage();
         }
     }
 
-    /** Splits by line boundaries into chunks of at most maxChars characters (never drops anything). */
-    static ArrayList<String> splitParts(String text, int maxChars) {
+    /**
+     * v6.6: 按行边界把文本切成 UTF-8 字节数不超过 maxBytes 的片段（不丢内容）。
+     * ntfy 单条消息上限 4096 字节，片内正文 ≤ PART_MAX_BYTES(3200)，加上头部仍有余量。
+     */
+    static ArrayList<String> splitParts(String text, int maxBytes) {
         ArrayList<String> out = new ArrayList<String>();
         if (text == null) return out;
-        if (text.length() <= maxChars) { out.add(text); return out; }
-        int pos = 0, n = text.length();
+        int n = text.length(), pos = 0;
         while (pos < n) {
-            int end = Math.min(n, pos + maxChars);
-            if (end < n) {
-                int nl = text.lastIndexOf('\n', end - 1);
-                if (nl > pos + maxChars / 2) end = nl + 1;        // cut after that newline
+            int i = pos, bytes = 0, lastNl = -1;
+            while (i < n) {
+                int cp = text.codePointAt(i);
+                int cc = Character.charCount(cp);
+                int b = cp < 0x80 ? 1 : (cp < 0x800 ? 2 : (cp < 0x10000 ? 3 : 4));
+                if (bytes + b > maxBytes) break;
+                bytes += b; i += cc;
+                if (cp == '\n') lastNl = i;
             }
+            if (i >= n) { out.add(text.substring(pos)); break; }
+            int end = (lastNl > pos + (i - pos) / 2) ? lastNl : i;
+            if (end <= pos) end = Math.min(n, pos + 1);
             out.add(text.substring(pos, end));
             pos = end;
         }
@@ -264,32 +273,43 @@ public final class LogUploader {
         } catch (Throwable t) { return "log"; }
     }
 
+    private static final class Res { int code = 0; String body = ""; String err = null; }
+
     /**
-     * One part: POST to paste.rs, then announce on ntfy.
-     * Returns null only when the ntfy response carries an id (delivery acknowledged).
+     * v6.6: 一步直传 —— 整份日志正文直接放进 ntfy 消息里（SLIDELOG2 格式），不再依赖 paste.rs。
+     * 之前失败原因：手机网络访问 paste.rs 时好时坏（日志里大量 "paste.rs 无响应或失败"），
+     * 而 ntfy 本身完全可达（这条链路已经收到过几百条通知）。所以把内容改走 ntfy 一条消息送达。
+     *   SLIDELOG2 ver=66 dev=… ch=… file=… bytes=… sha=…\n<日志正文>
+     * 返回 null 仅当 ntfy 回执带 id（确认送达）。
      */
     private static String uploadOne(String text, String ver, String ch, String dev, String pname) {
         try {
-            byte[] body = text.getBytes(StandardCharsets.UTF_8);
-            String sha = sha256(body);
-            // 1) paste.rs
-            String url = httpPost(PASTE_URL, body, "text/plain; charset=utf-8", null);
-            if (url == null) return "paste.rs 无响应或失败";
-            int nl = url.indexOf('\n');
-            String link = (nl > 0 ? url.substring(0, nl) : url).trim();
-            if (!link.startsWith("https://") || link.length() > 200) return "paste.rs 返回异常";
-            // 2) ntfy.sh 通知 — the relay reads this line and stores the link content into the Space
-            String msg = "SLIDELOG1 ver=" + ver + " dev=" + dev + " ch=" + ch + " file=" + pname
-                    + " bytes=" + body.length + " sha=" + sha + " url=" + link;
-            String nr = httpPost(NTFY_URL, msg.getBytes(StandardCharsets.UTF_8), "text/plain; charset=utf-8", "yes");
-            if (nr == null) return "ntfy 通知失败";
-            String id = extractId(nr);
-            if (id == null || id.length() == 0) return "ntfy 未返回回执 id";
+            byte[] tb = text.getBytes(StandardCharsets.UTF_8);
+            String sha = sha256(tb);
+            String hdr = "SLIDELOG2 ver=" + ver + " dev=" + dev + " ch=" + ch + " file=" + pname
+                    + " bytes=" + tb.length + " sha=" + sha + "\n";
+            byte[] hb = hdr.getBytes(StandardCharsets.UTF_8);
+            byte[] body = new byte[hb.length + tb.length];
+            System.arraycopy(hb, 0, body, 0, hb.length);
+            System.arraycopy(tb, 0, body, hb.length, tb.length);
+            Res r = postBytes(NTFY_URL, body, "text/plain; charset=utf-8", true);
+            if (r.err != null) return "ntfy 异常 " + r.err + tail(r.body);
+            if (r.code < 200 || r.code >= 300) return "ntfy HTTP " + r.code + tail(r.body);
+            String id = extractId(r.body);
+            if (id == null || id.length() == 0) return "ntfy 未返回回执 id" + tail(r.body);
             synchronized (LOCK) { lastOkName = pname; }
             return null;
         } catch (Throwable t) {
-            return String.valueOf(t);
+            return "上传异常 " + t.getClass().getSimpleName() + ": " + t.getMessage();
         }
+    }
+
+    /** 失败时附带响应体前 120 字（单行化），方便设置页直接看到服务端说了什么。 */
+    static String tail(String body) {
+        if (body == null) return "";
+        String s = body.replace('\n', ' ').replace('\r', ' ').trim();
+        if (s.length() > 120) s = s.substring(0, 120) + "…";
+        return s.length() == 0 ? "" : (" 响应：" + s);
     }
 
     /** ntfy returns a JSON object {"id":"xxxx",...} on success. */
@@ -308,18 +328,20 @@ public final class LogUploader {
         } catch (Throwable t) { return null; }
     }
 
-    private static String httpPost(String url, byte[] body, String contentType, String cacheHeader) {
+    /** POST bytes; never throws — fills Res with HTTP code, response body (≤ 8KB) or exception class + message. */
+    private static Res postBytes(String url, byte[] body, String contentType, boolean ntfy) {
+        Res r = new Res();
         HttpURLConnection c = null;
         try {
             c = (HttpURLConnection) new URL(url).openConnection();
-            c.setConnectTimeout(8000);
-            c.setReadTimeout(20000);
+            c.setConnectTimeout(10000);
+            c.setReadTimeout(25000);
             c.setRequestMethod("POST");
             c.setDoOutput(true);
             c.setRequestProperty("Content-Type", contentType);
-            c.setRequestProperty("User-Agent", "shanghua-debug/1.0");
-            if (cacheHeader != null) {
-                c.setRequestProperty("Cache", cacheHeader);
+            c.setRequestProperty("User-Agent", "shanghua-debug/2.0");
+            if (ntfy) {
+                c.setRequestProperty("Cache", "yes");
                 c.setRequestProperty("X-Title", "shanghua-debug");
             }
             c.setFixedLengthStreamingMode(body.length);
@@ -327,14 +349,13 @@ public final class LogUploader {
             os.write(body);
             os.flush();
             os.close();
-            int code = c.getResponseCode();
-            InputStream in = code >= 200 && code < 300 ? c.getInputStream() : null;
-            String out = in == null ? "" : readAll(in);
-            if (code < 200 || code >= 300) { lastError = "HTTP " + code; return null; }
-            return out.length() > 0 ? out : "ok";
+            r.code = c.getResponseCode();
+            InputStream in = (r.code >= 200 && r.code < 300) ? c.getInputStream() : c.getErrorStream();
+            if (in != null) r.body = readAll(in);
+            return r;
         } catch (Throwable t) {
-            lastError = String.valueOf(t);
-            return null;
+            r.err = t.getClass().getSimpleName() + ": " + t.getMessage();
+            return r;
         } finally {
             try { if (c != null) c.disconnect(); } catch (Throwable ignored) {}
         }

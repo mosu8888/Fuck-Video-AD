@@ -28,7 +28,7 @@ public final class Cookies {
     public static final String DY = "dy", KS = "ks", BV = "bv", XHS = "xhs", WB = "wb", X = "x";
     public static final String[] PLATFORMS = {DY, KS, BV, XHS, WB, X};
     /** v6.2: 小红书入口暂时隐藏的静态开关 —— 改回 true 重新打包即恢复（代码与 Cookie 支持都保留）。 */
-    public static final boolean SHOW_XHS = false;
+    public static final boolean SHOW_XHS = true;   // v6.6: 重新打开小红书入口（游客 + Cookie 都走 XhsApi）
 
     /** 设置页 / 底栏实际显示的平台（小红书按 SHOW_XHS 开关过滤）。 */
     public static String[] visiblePlatforms() {
@@ -95,7 +95,7 @@ public final class Cookies {
     public static final String UA_MOBILE = "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36";
 
     /** v4.9: 电脑版 UA (抖音/快手/小红书 的登录页在手机上都能正常显示)；B站继续用手机版。 */
-    public static final String UA_DESKTOP = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
+    public static final String UA_DESKTOP = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
     public static boolean wantsDesktopUa(String p) {
         // v5.0: 快手 改用手机版首页 + Chrome 手机 UA；抖音/小红书 继续电脑 UA
