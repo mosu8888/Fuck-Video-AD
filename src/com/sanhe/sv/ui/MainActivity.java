@@ -53,7 +53,10 @@ public class MainActivity extends Activity implements FeedPage.Host {
     private final FeedPage[] pages = new FeedPage[TAB_COUNT];
     private FrameLayout bottomIcons;       // v6.9: 底栏 = 当前源一个居中图标 + 左侧「视频源」菜单按钮
     private TextView srcBtn;               // v6.9: 「视频源」按钮
-    private android.app.AlertDialog srcDialog;
+    private FrameLayout srcOverlay;        // v7.1: 视频源小面板（直接叠在 rootView 上，不弹整屏 Dialog）
+    private View srcPanel;
+    private View srcScrim;
+    private boolean srcMenuOpen = false;
     private static final int BAR_W_DP = 224;   // v6.9: 底栏条宽（居中）
     private final ImageView[] iconViews = new ImageView[TAB_COUNT];
     private final ImageView[] ringViews = new ImageView[TAB_COUNT];   // v3.5: highlight ring sits behind / outside the selected icon
@@ -565,98 +568,116 @@ public class MainActivity extends Activity implements FeedPage.Host {
     /** 槽位相对底栏中心的水平偏移（用于加载圈 / 暂停标记定位到「当前选中」那一格）。 */
     private float slotDx(int slot) { return 0f; }   // v6.9: 底栏只有正中一格
 
-    /** v6.9: 「视频源」菜单 —— 像手机桌面打开文件夹那样：整屏半透明模糊背景 + 顶部标题「视频源」+ 3 列大图标（无文字）。
-     *  只列 B站 / 快手 / 小红书 / 微博 / X 这 5 个（抖音是默认源，打开时就在底栏）；点图标切换并关闭，点空白/返回关闭。 */
+    /** v7.1: 「视频源」面板 —— 直接在底栏当前源图标正上方升起一条小面板：5 个平台图标横排一行，
+     *  每个图标用浅色圆角边框框住（不带文字、不带标题）；菜单打开时只把视频画面高斯模糊（安卓 12+），
+     *  底栏和面板保持清晰；点面板以外的模糊区域 / 返回键关闭。 */
     private void showSourceMenu() {
-        if (srcDialog != null && srcDialog.isShowing()) return;
+        if (srcMenuOpen || rootView == null) return;
         final String[] menuPf = {"bv", "ks", "xhs", "wb", "x"};
         final String[] menuLabel = {"B站", "快手", "小红书", "微博", "X"};
         final int[] menuIcon = {R.drawable.ic_tab_bilibili, R.drawable.ic_tab_kuaishou,
                 R.drawable.ic_tab_xiaohongshu, R.drawable.ic_tab_weibo, R.drawable.ic_tab_x};
-        FrameLayout rootLayer = new FrameLayout(this);
-        rootLayer.setBackgroundColor(0xB8000000);   // 半透明暗色遮罩
-        rootLayer.setClickable(true);
-        LinearLayout content = new LinearLayout(this);
-        content.setOrientation(LinearLayout.VERTICAL);
-        content.setGravity(Gravity.CENTER_HORIZONTAL);
-        content.setClickable(true);                 // 点在图标区空白处不关闭，只有点外面（遮罩）才关
-        TextView title = new TextView(this);
-        title.setText("视频源");
-        title.setTextColor(0xFFFFFFFF);
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
-        title.setGravity(Gravity.CENTER);
-        title.getPaint().setFakeBoldText(true);
-        content.addView(title, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-        View gap = new View(this);
-        content.addView(gap, new LinearLayout.LayoutParams(1, dp(56)));
-        // 3 列网格，图标 60dp 圆角方形，不带文字
-        final int cellW = 88, iconSz = 60;
-        for (int r = 0; r < 2; r++) {
-            LinearLayout row = new LinearLayout(this);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setGravity(Gravity.CENTER_VERTICAL);
-            for (int c = 0; c < 3; c++) {
-                final int k = r * 3 + c;
-                ImageView iv = new ImageView(this);
-                iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
-                iv.setClipToOutline(true);
-                if (k < menuPf.length) {
-                    iv.setImageResource(menuIcon[k]);
-                    boolean curOn = menuPf[k].equals(PLATFORMS[cur]);
-                    iv.setContentDescription(menuLabel[k] + (curOn ? "，当前" : ""));
-                    iv.setClickable(true);
-                    iv.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) {
-                        closeSourceMenu();
-                        int idx = -1;
-                        for (int i = 0; i < TAB_COUNT; i++) if (PLATFORMS[i].equals(menuPf[k])) { idx = i; break; }
-                        if (idx >= 0 && idx != cur) { com.sanhe.sv.diag.Diag.log("Main", "sourceMenu -> " + menuPf[k]); select(idx); }
-                    } });
-                } else {
-                    iv.setVisibility(View.INVISIBLE);
-                }
-                row.addView(iv, new LinearLayout.LayoutParams(dp(cellW), dp(iconSz + 20)));
-            }
-            content.addView(row, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        final boolean blurOk = android.os.Build.VERSION.SDK_INT >= 31;
+
+        FrameLayout overlay = new FrameLayout(this);
+        FrameLayout.LayoutParams olp = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT);
+        overlay.setLayoutParams(olp);
+
+        // 遮罩：安卓 12+ 几乎全透明（只靠背景高斯模糊）；低版本退到半透明暗色遮罩
+        View scrim = new View(this);
+        scrim.setBackgroundColor(blurOk ? 0x1A000000 : 0x99000000);
+        scrim.setClickable(true);
+        scrim.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { dismissSourceMenu(); } });
+        overlay.addView(scrim, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
+        // 小面板：深色半透明圆角条 + 5 个带边框的图标格
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.HORIZONTAL);
+        panel.setGravity(Gravity.CENTER_VERTICAL);
+        panel.setPadding(dp(8), dp(8), dp(8), dp(8));
+        panel.setClickable(true);   // 吃掉面板空白处的点击，只有面板外才关
+        GradientDrawable pbg = new GradientDrawable();
+        pbg.setColor(0x99202022);
+        pbg.setCornerRadius(dp(22));
+        pbg.setStroke(Math.max(1, dp(1)), 0x33FFFFFF);
+        panel.setBackground(pbg);
+        final int cell = 52, iconSz = 42, gap = 6;
+        for (int k = 0; k < menuPf.length; k++) {
+            final int kk = k;
+            boolean curOn = menuPf[k].equals(PLATFORMS[cur]);
+            FrameLayout box = new FrameLayout(this);
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(curOn ? 0x33FFFFFF : 0x14FFFFFF);
+            bg.setCornerRadius(dp(14));
+            bg.setStroke(Math.max(1, dp(curOn ? 2f : 1.2f)), curOn ? 0xFFFFFFFF : 0x99FFFFFF);
+            box.setBackground(bg);
+            box.setClickable(true);
+            box.setContentDescription(menuLabel[k] + (curOn ? "，当前" : ""));
+            ImageView iv = new ImageView(this);
+            iv.setImageResource(menuIcon[k]);
+            iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            box.addView(iv, new FrameLayout.LayoutParams(dp(iconSz), dp(iconSz), Gravity.CENTER));
+            box.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) {
+                dismissSourceMenu();
+                int idx = -1;
+                for (int i = 0; i < TAB_COUNT; i++) if (PLATFORMS[i].equals(menuPf[kk])) { idx = i; break; }
+                if (idx >= 0 && idx != cur) { com.sanhe.sv.diag.Diag.log("Main", "sourceMenu -> " + menuPf[kk]); select(idx); }
+            } });
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(dp(cell), dp(cell));
+            if (k > 0) blp.leftMargin = dp(gap);
+            panel.addView(box, blp);
         }
-        FrameLayout.LayoutParams clp = new FrameLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL | Gravity.TOP);
-        clp.topMargin = Math.round(getResources().getDisplayMetrics().heightPixels * 0.20f);
-        rootLayer.addView(content, clp);
-        final android.app.AlertDialog[] holder = new android.app.AlertDialog[1];
-        rootLayer.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) {
-            if (holder[0] != null) { try { holder[0].dismiss(); } catch (Throwable ignored) {} }
-        } });
-        android.app.AlertDialog dlg = new android.app.AlertDialog.Builder(this).setView(rootLayer).setCancelable(true).create();
-        srcDialog = dlg;
-        holder[0] = dlg;
-        dlg.setOnDismissListener(new android.content.DialogInterface.OnDismissListener() { @Override public void onDismiss(android.content.DialogInterface d) {
-            srcDialog = null;
+        FrameLayout.LayoutParams plp = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        plp.bottomMargin = bottomInset + dp(ICON_BOTTOM_GAP_DP + BAR_H_DP + 10);   // 正好在底栏当前源图标上方
+        overlay.addView(panel, plp);
+
+        srcOverlay = overlay;
+        srcPanel = panel;
+        srcScrim = scrim;
+        srcMenuOpen = true;
+        rootView.addView(overlay);
+        applyMenuBlur();
+
+        // 出现动画：从底栏位置向上弹出 + 放大 + 淡入
+        scrim.setAlpha(0f);
+        scrim.animate().alpha(1f).setDuration(180L).start();
+        panel.setTranslationY(dp(34));
+        panel.setAlpha(0f);
+        panel.setScaleX(0.86f); panel.setScaleY(0.86f);
+        panel.setPivotX(dp(cell * 5 / 2 + gap * 2 + 8)); panel.setPivotY(dp(cell + 16));
+        panel.animate().translationY(0f).alpha(1f).scaleX(1f).scaleY(1f).setDuration(220L)
+                .setInterpolator(new android.view.animation.DecelerateInterpolator(1.8f)).start();
+    }
+
+    /** v7.1: 收起动画（向下滑出 + 缩小 + 淡出），结束后移除并清掉背景模糊。 */
+    private void dismissSourceMenu() {
+        if (!srcMenuOpen) return;
+        srcMenuOpen = false;
+        final FrameLayout overlay = srcOverlay;
+        final View panel = srcPanel, scrim = srcScrim;
+        srcOverlay = null; srcPanel = null; srcScrim = null;
+        if (overlay == null) { clearMenuBlur(); return; }
+        if (panel != null) {
+            panel.animate().translationY(dp(34)).alpha(0f).scaleX(0.9f).scaleY(0.9f).setDuration(170L)
+                    .setInterpolator(new android.view.animation.AccelerateInterpolator(1.4f)).start();
+        }
+        if (scrim != null) scrim.animate().alpha(0f).setDuration(170L).start();
+        overlay.postDelayed(new Runnable() { @Override public void run() {
+            try { rootView.removeView(overlay); } catch (Throwable ignored) {}
             clearMenuBlur();
-        } });
-        dlg.show();
-        try {
-            Window dw = dlg.getWindow();
-            if (dw != null) {
-                dw.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(0x00000000));
-                dw.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT);
-                dw.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
-                WindowManager.LayoutParams wlp = dw.getAttributes();
-                wlp.dimAmount = 0f;   // 遮罩自己画
-                dw.setAttributes(wlp);
-                applyMenuBlur();
-            }
-        } catch (Throwable ignored) {}
+        } }, 180L);
     }
 
-    private void closeSourceMenu() {
-        if (srcDialog != null) { try { srcDialog.dismiss(); } catch (Throwable ignored) {} }
-        srcDialog = null;
+    @Override public void onBackPressed() {
+        if (srcMenuOpen) { dismissSourceMenu(); return; }
+        super.onBackPressed();
     }
 
-    /** Android 12+ 给菜单后面的视频画面加毛玻璃模糊（桌面文件夹那种半透明模糊背景）；低版本只有半透明遮罩。 */
+    /** v7.1: 安卓 12+ 把视频画面（host）做高斯模糊；菜单面板和底栏是兄弟视图，保持清晰。低版本只靠遮罩。 */
     private void applyMenuBlur() {
         if (android.os.Build.VERSION.SDK_INT < 31 || host == null) return;
         try {
-            host.setRenderEffect(android.graphics.RenderEffect.createBlurEffect(55f, 55f, android.graphics.Shader.TileMode.CLAMP));
+            host.setRenderEffect(android.graphics.RenderEffect.createBlurEffect(60f, 60f, android.graphics.Shader.TileMode.CLAMP));
         } catch (Throwable ignored) {}
     }
 
