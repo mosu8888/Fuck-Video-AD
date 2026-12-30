@@ -52,6 +52,12 @@ public class MainActivity extends Activity implements FeedPage.Host {
     private static final int ICON_RESERVE_DP = ICON_DP + ICON_BOTTOM_GAP_DP + 6;   // space reserved for the icons + progress bar
     private FrameLayout host;
     private ImageView searchBtn;
+    private FrameLayout rootView;
+    // v3.4 launch screen over the feed until the first clip is actually ready
+    private SplashView splash;
+    private boolean splashDismissed = false, splashSlow = false;
+    private String splashErrShown = "";
+    private long splashStartUptime = 0;
     private SpinnerView tabSpinner;
     private PauseBadge tabPaused;
     private Store store;
@@ -75,6 +81,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
         w.getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
 
         FrameLayout root = new FrameLayout(this);
+        this.rootView = root;
         root.setBackgroundColor(Color.BLACK);
 
         host = new FrameLayout(this);
@@ -143,6 +150,21 @@ public class MainActivity extends Activity implements FeedPage.Host {
         FrameLayout.LayoutParams bilp = new FrameLayout.LayoutParams(dp(CELL_DP * 3), FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
         bilp.bottomMargin = dp(ICON_BOTTOM_GAP_DP);
         root.addView(bottomIcons, bilp);
+        // v3.4: on narrow screens the tab bar shrinks so it never touches the left / right columns (always >= 12dp clear)
+        rootView.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            @Override public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
+                int w = r - l, h = b - t;
+                if (w <= 0 || bottomIcons == null) return;
+                boolean land = h > w;
+                int full = dp(CELL_DP * 3), avail = Math.max(dp(CELL_DP), w - dp(160));
+                float sc = (land || avail >= full) ? 1f : (avail / (float) full);
+                if (Math.abs(bottomIcons.getScaleX() - sc) > 0.001f) {
+                    bottomIcons.setPivotX(bottomIcons.getWidth() / 2f);
+                    bottomIcons.setPivotY(bottomIcons.getHeight() / 2f);
+                    bottomIcons.setScaleX(sc); bottomIcons.setScaleY(sc);
+                }
+            }
+        });
 
         // v2.7: magnifier at the top-right of 小抖 -> Douyin keyword search page (not on the other tabs)
         searchBtn = new ImageView(this);
@@ -209,11 +231,52 @@ public class MainActivity extends Activity implements FeedPage.Host {
         });
 
         setContentView(root);
+
+        // v3.4: opaque launch screen (icon + 上滑 + spinner). It leaves with a quick slide-up as soon as
+        // the first clip is on screen; errors are shown right here with a 重试 button instead of a black page.
+        splash = new SplashView(this, new SplashView.Listener() { @Override public void onRetry() {
+            splashErrShown = "";
+            if (pages[0] != null) { pages[0].retryFirstScreen(); pages[0].syncHostIndicators(); }
+        }});
+        root.addView(splash, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        splashStartUptime = android.os.SystemClock.uptimeMillis();
+        uiTick.post(splashPoll);
         host.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
             @Override public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) { updateBottomIcons(); }
         });
         updateBottomIcons();
         select(0);
+    }
+
+    /** v3.4: polls the first tab while the launch screen is showing. */
+    private final Runnable splashPoll = new Runnable() { @Override public void run() {
+        if (splash == null || splashDismissed) return;
+        FeedPage p = pages[0];
+        if (p != null && p.isFirstScreenReady()) { dismissSplash(); return; }
+        String err = p == null ? "" : p.firstScreenError();
+        if (err != null && !err.isEmpty()) {
+            if (!err.equals(splashErrShown)) { splashErrShown = err; splash.showError(err); }
+        } else {
+            splashErrShown = "";
+            long dt = android.os.SystemClock.uptimeMillis() - splashStartUptime;
+            if (dt > 9000 && !splashSlow) { splashSlow = true; splash.showSlow(); }
+        }
+        uiTick.postDelayed(this, 120);
+    }};
+
+    /** v3.4: slide the launch screen up (~300 ms) and remove it from the view tree. */
+    private void dismissSplash() {
+        final SplashView sv = splash;
+        if (sv == null || splashDismissed) return;
+        splashDismissed = true;
+        uiTick.removeCallbacks(splashPoll);
+        final int h = sv.getHeight() > 0 ? sv.getHeight() : Math.max(1, rootView.getHeight());
+        sv.animate().translationY(-h).setDuration(300)
+                .setInterpolator(new android.view.animation.AccelerateInterpolator(1.6f))
+                .withEndAction(new Runnable() { @Override public void run() {
+                    if (sv.getParent() == rootView) rootView.removeView(sv);
+                }}).start();
+        splash = null;
     }
 
     /** v2.5: landscape hides the bottom strip (platform icons); portrait shows it again. */
@@ -229,7 +292,14 @@ public class MainActivity extends Activity implements FeedPage.Host {
         if (land == sideways) return;
         sideways = land;
         if (bottomIcons != null) bottomIcons.setVisibility(sideways ? View.GONE : View.VISIBLE);
-        if (searchBtn != null) searchBtn.setVisibility(sideways ? View.GONE : View.VISIBLE);
+        updateSearchVisibility();
+    }
+
+    /** v3.4: the magnifier is gone from 小抖; 小快 / 小B keep theirs (portrait only). */
+    private void updateSearchVisibility() {
+        if (searchBtn == null) return;
+        boolean on = !sideways && cur != 0;
+        searchBtn.setVisibility(on ? View.VISIBLE : View.GONE);
     }
 
     @Override public void onConfigurationChanged(android.content.res.Configuration cfg) {
@@ -297,7 +367,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
                 else { pages[i].onHide(); pages[i].setVisibility(View.GONE); }
             }
         }
-        if (searchBtn != null) searchBtn.setVisibility(sideways ? View.GONE : View.VISIBLE);
+        updateSearchVisibility();
         // v3.2: old page's onHide() used to clear the shared spinner/pause badges after the new page
         // had set them -> black first screen with no spinner. Re-push the visible page's state now.
         if (pages[idx] != null) pages[idx].syncHostIndicators();
@@ -380,6 +450,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
         firstShow = false;
         uiTick.removeCallbacks(tickRun);
         uiTick.postDelayed(tickRun, 600);
+        if (splash != null) { uiTick.removeCallbacks(splashPoll); uiTick.post(splashPoll); }
         if (pages[cur] != null) pages[cur].syncHostIndicators();
         // re-check the auto-rotate switch (it may have been toggled while we were in the background)
         Orientation.apply(this, wantLandscape);
@@ -399,6 +470,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
         super.onPause();
         Awake.onPause(this);
         uiTick.removeCallbacks(tickRun);
+        uiTick.removeCallbacks(splashPoll);
         for (FeedPage p : pages) if (p != null) p.onHide();
         if (rotateObserver != null) {
             try { getContentResolver().unregisterContentObserver(rotateObserver); } catch (Throwable ignored) {}
@@ -407,6 +479,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
 
     @Override protected void onDestroy() {
         super.onDestroy();
+        uiTick.removeCallbacks(splashPoll);
         for (FeedPage p : pages) if (p != null) p.destroy();
     }
 

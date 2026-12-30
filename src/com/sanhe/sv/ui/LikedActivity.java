@@ -138,7 +138,7 @@ public class LikedActivity extends Activity {
         emptyView.setVisibility(items.isEmpty() ? View.VISIBLE : View.GONE);
     }
 
-    static String platName(String p) { return "dy".equals(p) ? "抖音" : ("ks".equals(p) ? "快手" : ("bv".equals(p) ? "B站" : ("dylive".equals(p) ? "抖音直播" : "小红书"))); }
+    static String platName(String p) { return "dy".equals(p) ? "抖音" : ("ks".equals(p) ? "快手" : ("bv".equals(p) ? "B站" : ("dylive".equals(p) ? "抖音直播" : ("kslive".equals(p) ? "快手直播" : ("bvlive".equals(p) ? "B站直播" : "小红书"))))); }
 
     class Adapter extends BaseAdapter {
         @Override public int getCount() { return items.size(); }
@@ -192,7 +192,9 @@ public class LikedActivity extends Activity {
             final Item it = items.get(i);
             title.setText(it.title == null || it.title.isEmpty() ? "（无标题）" : it.title.trim());
             sub.setText("@" + it.author + " · " + platName(it.platform));
-            Map<String, String> ch = ("dy".equals(it.platform) || "dylive".equals(it.platform)) ? Http.map("User-Agent", DouyinApi.UA, "Referer", "https://www.douyin.com/")
+            Map<String, String> ch = "kslive".equals(it.platform) ? Http.map("User-Agent", KsApi.UA, "Referer", "https://live.kuaishou.com/")
+                    : "bvlive".equals(it.platform) ? Http.map("User-Agent", com.sanhe.sv.net.BiliApi.UA, "Referer", "https://live.bilibili.com/")
+                    : ("dy".equals(it.platform) || "dylive".equals(it.platform)) ? Http.map("User-Agent", DouyinApi.UA, "Referer", "https://www.douyin.com/")
                     : ("ks".equals(it.platform) ? Http.map("User-Agent", KsApi.UA, "Referer", "https://www.kuaishou.com/")
                     : ("bv".equals(it.platform) ? Http.map("User-Agent", com.sanhe.sv.net.BiliApi.UA, "Referer", com.sanhe.sv.net.BiliApi.REFERER) : null));
             if (it.coverUrl != null && !it.coverUrl.isEmpty()) ImageLoader.load(it.coverUrl, cover, ch); else cover.setImageDrawable(null);

@@ -38,8 +38,9 @@ public class PlayDialog {
 
     public static void show(final Context ctx, final Item it) {
         if (it == null) return;
-        if ("dylive".equals(it.platform)) {
-            Toast.makeText(ctx, "直播不支持回放，去「小抖」点「看直播」继续看", Toast.LENGTH_SHORT).show();
+        if ("dylive".equals(it.platform) || "kslive".equals(it.platform) || "bvlive".equals(it.platform)) {
+            String tab = "dylive".equals(it.platform) ? "小抖" : ("kslive".equals(it.platform) ? "小快" : "小B");
+            Toast.makeText(ctx, "直播不支持回放，去「" + tab + "」点「看直播」继续看", Toast.LENGTH_SHORT).show();
             return;
         }
         if (!"dy".equals(it.platform) && !"ks".equals(it.platform) && !"bv".equals(it.platform)) {

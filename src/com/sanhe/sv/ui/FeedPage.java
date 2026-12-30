@@ -82,6 +82,10 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     private LinearLayout liveCell, downloadCellL, commentCellL;
     private IconView liveIcon;
     private TextView liveLabel;
+    // v3.4: live-room info split out of the title — viewer count above 很赞 (right column), quality above 看直播/看视频 (left column)
+    private TextView liveCountView, liveQualityView;
+    private String liveCountText = "", liveQualityText = "";
+    private int leftBarH = 0;
     private final Host host;
     private final Store store;
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -94,6 +98,8 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     private FrameLayout peekLayer;     // neighbour preview sitting behind content
     private ImageView peekCover;
     private TextView peekAuthor, peekTitle, peekHint;
+    // v3.4: true when the clip on screen / the neighbour has real title text — no text, no title box (frame included)
+    private boolean titleHasText = false, peekTitleHasText = false;
     private CircleImageView peekAvatar;
     private LinearLayout peekAuthorRow;
 
@@ -109,8 +115,8 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     private CircleImageView authorAvatar;
     private TextView titleView;
     private TextView moreText;
-    // v2.5: 很赞 + 评论 belong to each clip's own page and slide with it (likeBar inside content,
-    // peekLikeBar inside the neighbour preview); 垃圾 / 我的 / 下载 live in fixedBar on the root layer and never move.
+    // v3.4: 很赞 / 评论 / 垃圾 / 我的 / 下载 all live on the root layer (likeBar, fixedBar, leftBar) and never move;
+    // peekLikeBar is kept only for layout measurements and stays INVISIBLE.
     private LinearLayout likeBar;       // inside content: 很赞 + 评论 of the clip on screen
     private LinearLayout peekLikeBar;   // inside peekLayer: 很赞 + 评论 of the neighbour clip
     private LinearLayout fixedBar;      // root level right: 垃圾 (never translates)
@@ -190,6 +196,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     private boolean profileMode = false;
     private String seedKey = "";
     private boolean dyMain = false;      // v3.2: the 小抖 tab's own home feed (video + live toggle live here)
+    private boolean liveTab = false;     // v3.4: 小抖 / 小快 / 小B home feeds all get a 看直播 toggle
 
     public FeedPage(Context ctx, String platform, Host host) {
         this(ctx, platform, host, null);
@@ -215,6 +222,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         this.store = Store.get(ctx);
         this.profileMode = profileMode;
         dyMain = "dy".equals(platform) && customSrc == null && !profileMode && seed == null;
+        liveTab = customSrc == null && !profileMode && seed == null && ("dy".equals(platform) || "ks".equals(platform) || "bv".equals(platform));
         setBackgroundColor(Color.BLACK);
         setClickable(true);
         build();
@@ -249,6 +257,24 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
                 @Override public void onUpdate() { if (mgr == liveMgr) FeedPage.this.onUpdate(); }
             });
             liveMgr.manual = true;      // v3.2: 直播不预加载下一条 —— 刷到最后一间再拉
+        } else if ("ks".equals(platform) && liveTab) {
+            // v3.4: 小快 看直播 — 快手网页版直播推荐（游客）
+            final com.sanhe.sv.net.KuaishouLiveApi lapi = new com.sanhe.sv.net.KuaishouLiveApi();
+            liveMgr = new FeedManager(com.sanhe.sv.net.KuaishouLiveApi.PLATFORM, new FeedManager.Source() {
+                @Override public List<Item> rawBatch() throws Exception { return lapi.feed(); }
+            }, new FeedManager.Callback() {
+                @Override public void onUpdate() { if (mgr == liveMgr) FeedPage.this.onUpdate(); }
+            });
+            liveMgr.manual = true;
+        } else if ("bv".equals(platform) && liveTab) {
+            // v3.4: 小B 看直播 — B站直播推荐（游客）
+            final com.sanhe.sv.net.BiliLiveApi lapi = new com.sanhe.sv.net.BiliLiveApi();
+            liveMgr = new FeedManager(com.sanhe.sv.net.BiliLiveApi.PLATFORM, new FeedManager.Source() {
+                @Override public List<Item> rawBatch() throws Exception { return lapi.feed(); }
+            }, new FeedManager.Callback() {
+                @Override public void onUpdate() { if (mgr == liveMgr) FeedPage.this.onUpdate(); }
+            });
+            liveMgr.manual = true;
         }
         prefetcher = new Prefetcher(getContext(), platform, prefetchNs);
         if (seed != null) {
@@ -360,6 +386,21 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             return com.sanhe.sv.net.Http.map("User-Agent", com.sanhe.sv.net.BiliApi.UA, "Referer", com.sanhe.sv.net.BiliApi.REFERER);
         }
         return com.sanhe.sv.net.Http.map("User-Agent", KsApi.UA, "Referer", "https://www.kuaishou.com/");
+    }
+
+    /** v3.4: tiny white caption with a soft dark shadow (live room viewer count / quality). */
+    private TextView makeLiveCaption(Context c) {
+        TextView tv = new TextView(c);
+        tv.setTextColor(0xFFFFFFFF);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+        tv.setGravity(Gravity.CENTER);
+        tv.setSingleLine(true);
+        tv.setEllipsize(android.text.TextUtils.TruncateAt.START);
+        tv.setShadowLayer(dp(2.6f), 0f, dp(0.8f), 0xF0000000);
+        tv.setVisibility(GONE);
+        tv.setClickable(false);
+        tv.setFocusable(false);
+        return tv;
     }
 
     private void build() {
@@ -591,8 +632,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         mlp.bottomMargin = dp(8);
         content.addView(moreText, mlp);
 
-        // action column (v2.5): 很赞 + 评论 live inside `content`, so they slide with the clip;
-        // 垃圾 / 我的 / 下载 are added to the root layer (fixedBar) right after, so they stay put.
+        // action column (v3.4): 很赞 / 评论 / 垃圾 all live on the root layer and stay put while the clip slides.
         likeBar = new LinearLayout(c);
         likeBar.setOrientation(LinearLayout.VERTICAL);
         likeBar.setGravity(Gravity.CENTER_HORIZONTAL);
@@ -606,7 +646,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         LayoutParams rlp = new LayoutParams(dp(64), LayoutParams.WRAP_CONTENT);
         rlp.gravity = Gravity.BOTTOM | Gravity.END;
         rlp.rightMargin = dp(4); rlp.bottomMargin = dp(28);
-        content.addView(likeBar, rlp);
+        // v3.4: likeBar is attached to the root layer below (after rightFrame), never translated with the clip.
 
         // v2.8: right column keeps 很赞 / 评论 / 垃圾 only; 我的 + 下载 move to a left-hand column (leftBar).
         fixedBar = new LinearLayout(c);
@@ -631,8 +671,8 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         leftBar = new LinearLayout(c);
         leftBar.setOrientation(LinearLayout.VERTICAL);
         leftBar.setGravity(Gravity.CENTER_HORIZONTAL);
-        if (dyMain) {
-            // v3.2: live toggle sits directly ABOVE 我的 on the left column (dy main page only)
+        if (liveTab) {
+            // v3.2: live toggle sits directly ABOVE 我的 on the left column (小抖 / 小快 / 小B main pages)
             liveIcon = addCell(leftBar, IconView.LIVE, "看直播", new OnClickListener() { @Override public void onClick(View v) { toggleLive(); } });
             liveCell = (LinearLayout) liveIcon.getParent();
             liveLabel = (TextView) liveCell.getChildAt(1);
@@ -655,6 +695,28 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         rflp.gravity = Gravity.BOTTOM | Gravity.END;
         rflp.rightMargin = dp(4); rflp.bottomMargin = dp(28);
         addView(rightFrame, rflp);
+        addView(likeBar, rlp);                   // v3.4: root layer, fixed — does not follow the finger
+
+        // v3.4: small white shadowed captions for live rooms: 人数 above 很赞, 清晰度 above 看直播/看视频
+        liveCountView = makeLiveCaption(c);
+        FrameLayout.LayoutParams lcvp = new FrameLayout.LayoutParams(dp(64), LayoutParams.WRAP_CONTENT);
+        lcvp.gravity = Gravity.BOTTOM | Gravity.END;
+        lcvp.rightMargin = dp(4); lcvp.bottomMargin = dp(28);
+        addView(liveCountView, lcvp);
+        liveQualityView = makeLiveCaption(c);
+        FrameLayout.LayoutParams lqvp = new FrameLayout.LayoutParams(dp(64), LayoutParams.WRAP_CONTENT);
+        lqvp.gravity = Gravity.BOTTOM | Gravity.START;
+        lqvp.leftMargin = dp(4); lqvp.bottomMargin = dp(28);
+        addView(liveQualityView, lqvp);
+        leftBar.addOnLayoutChangeListener(new OnLayoutChangeListener() {
+            @Override public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
+                final int lh = b - t;
+                if (lh > 0 && lh != leftBarH) {
+                    leftBarH = lh;
+                    post(new Runnable() { @Override public void run() { applyLayout(); } });
+                }
+            }
+        });
         likeBar.addOnLayoutChangeListener(new OnLayoutChangeListener() {
             @Override public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
                 final int lh = b - t;
@@ -840,9 +902,9 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         // v2.5 landscape: only the author pill (avatar + name), the title and the bottom strip
         // (progress bar / platform icons) are hidden. The right-hand button column stays.
         if (!profileMode) authorRow.setVisibility(land ? GONE : VISIBLE);
-        titleView.setVisibility(land ? GONE : VISIBLE);
+        titleView.setVisibility(land || !titleHasText ? GONE : VISIBLE);
         peekAuthorRow.setVisibility(land ? GONE : VISIBLE);
-        peekTitle.setVisibility(land ? GONE : VISIBLE);
+        peekTitle.setVisibility(land || !peekTitleHasText ? GONE : VISIBLE);
         peekHint.setVisibility(land || !peekHintWanted ? GONE : VISIBLE);
 
         LayoutParams alp = (LayoutParams) authorRow.getLayoutParams();
@@ -883,6 +945,22 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             llp.leftMargin = left + dp(4);
             leftBar.setLayoutParams(llp);
             leftColReserve = dp(66);
+        }
+
+        // v3.4: live captions sit directly above 很赞 (right) and 看直播/看视频 (left), inside each column's width
+        if (liveCountView != null) {
+            FrameLayout.LayoutParams lcvp = (FrameLayout.LayoutParams) liveCountView.getLayoutParams();
+            lcvp.bottomMargin = barBottom + fixedBarH + likeBarH + dp(1);
+            lcvp.rightMargin = right + dp(4);
+            liveCountView.setLayoutParams(lcvp);
+            liveCountView.setVisibility(!land && liveMode && !liveCountText.isEmpty() ? VISIBLE : GONE);
+        }
+        if (liveQualityView != null) {
+            FrameLayout.LayoutParams lqvp = (FrameLayout.LayoutParams) liveQualityView.getLayoutParams();
+            lqvp.bottomMargin = barBottom + leftBarH + dp(1);
+            lqvp.leftMargin = left + dp(4);
+            liveQualityView.setLayoutParams(lqvp);
+            liveQualityView.setVisibility(!land && liveMode && !liveQualityText.isEmpty() ? VISIBLE : GONE);
         }
 
         LayoutParams tlp = (LayoutParams) titleView.getLayoutParams();
@@ -1049,6 +1127,22 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         if (!visible) return;
         updateLoadingBadge();
         updatePauseUi();
+    }
+
+    /** v3.4 splash: true once the first clip is on screen, or the feed failed / ran out (nothing more to wait for). */
+    public boolean isFirstScreenReady() {
+        if (mgr == null) return false;
+        return (mgr.current() != null && (frameShown || videoError)) || mgr.error != null || mgr.ended;
+    }
+
+    /** v3.4 splash: error text of the first load ("" when there is none). */
+    public String firstScreenError() {
+        return mgr == null || mgr.error == null ? "" : mgr.error;
+    }
+
+    /** v3.4 splash: 重试 button -> ask the feed for another batch. */
+    public void retryFirstScreen() {
+        if (mgr != null && (mgr.error != null || mgr.ended)) mgr.retry();
     }
 
     /** v3.2: true when the 抖音 tab is currently showing the live-room feed. */
@@ -1445,7 +1539,11 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     }
 
     private Map<String, String> videoHeaders() {
-        if (liveMode) return com.sanhe.sv.net.Http.map("User-Agent", DouyinApi.UA, "Referer", "https://live.douyin.com/");
+        if (liveMode) {
+            if ("ks".equals(platform)) return com.sanhe.sv.net.Http.map("User-Agent", KsApi.UA, "Referer", "https://live.kuaishou.com/");
+            if ("bv".equals(platform)) return com.sanhe.sv.net.Http.map("User-Agent", com.sanhe.sv.net.BiliApi.UA, "Referer", "https://live.bilibili.com/");
+            return com.sanhe.sv.net.Http.map("User-Agent", DouyinApi.UA, "Referer", "https://live.douyin.com/");
+        }
         if ("dy".equals(platform)) return com.sanhe.sv.net.Http.map("User-Agent", DouyinApi.UA, "Referer", "https://www.douyin.com/");
         if ("ks".equals(platform)) return com.sanhe.sv.net.Http.map("User-Agent", KsApi.UA, "Referer", "https://www.kuaishou.com/");
         if ("bv".equals(platform)) return com.sanhe.sv.net.Http.map("User-Agent", com.sanhe.sv.net.BiliApi.UA, "Referer", com.sanhe.sv.net.BiliApi.REFERER);
@@ -1487,6 +1585,60 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         return null;
     }
 
+    /** Generic label used only when a live room arrives without a streamer name. */
+    private String hostName() {
+        if ("ks".equals(platform)) return "快手主播";
+        if ("bv".equals(platform)) return "B站主播";
+        return "抖音主播";
+    }
+
+    /** v3.4: a title counts as empty when nothing readable is left (only spaces / punctuation / emoji-like symbols). */
+    static boolean blankTitle(String s) {
+        if (s == null) return true;
+        for (int i = 0; i < s.length(); i++) {
+            char ch = s.charAt(i);
+            if (Character.isLetterOrDigit(ch)) return false;
+        }
+        return true;
+    }
+
+    /** v3.4: set the title; an empty title hides the whole box (text + hairline frame). */
+    private void setTitleText(String t) {
+        String v = t == null ? "" : t.trim();
+        titleHasText = !blankTitle(v);
+        titleView.setText(titleHasText ? v : "");
+        titleView.setVisibility(landscapeNow || !titleHasText ? GONE : VISIBLE);
+    }
+
+    private void setPeekTitleText(String t) {
+        String v = t == null ? "" : t.trim();
+        peekTitleHasText = !blankTitle(v);
+        peekTitle.setText(peekTitleHasText ? v : "");
+        peekTitle.setVisibility(landscapeNow || !peekTitleHasText ? GONE : VISIBLE);
+    }
+
+    /** v3.4: fill the two small live captions (人数 / 清晰度) from the room currently bound. */
+    private void setLiveCaptions(Item it) {
+        if (it == null) {
+            liveCountText = ""; liveQualityText = "";
+        } else {
+            liveCountText = it.viewers == null ? "" : it.viewers.trim();
+            liveQualityText = it.quality == null ? "" : it.quality.trim();
+            // older saved rooms only carry the combined badge ("原画 1080P · 2.3万人在看")
+            if (liveCountText.isEmpty() && it.badge != null && it.badge.contains("人在看")) {
+                int k = it.badge.indexOf(" · ");
+                liveCountText = k >= 0 ? it.badge.substring(k + 3).trim() : it.badge.trim();
+            }
+            if (liveQualityText.isEmpty() && it.badge != null && !it.badge.isEmpty()) {
+                int k = it.badge.indexOf(" · ");
+                liveQualityText = k >= 0 ? it.badge.substring(0, k).trim() : it.badge.trim();
+            }
+        }
+        if (liveCountView != null) { liveCountView.setText(liveCountText); liveCountView.setVisibility(GONE); }
+        if (liveQualityView != null) { liveQualityView.setText(liveQualityText); liveQualityView.setVisibility(GONE); }
+        applyLayout();
+    }
+
     private void bind(final Item it) {
         // v2.5: whatever is actually put on screen goes into the persistent watched ledger
         // v3.2: live rooms never enter the watched ledger (they are ephemeral, not short videos)
@@ -1494,14 +1646,18 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         if (mgr.index > mgr.maxIndex) mgr.maxIndex = mgr.index;   // v2.6: everything up to here may be revisited by swiping down
         authorRow.setVisibility(profileMode || landscapeNow ? GONE : VISIBLE);
         String an = it.author == null || it.author.isEmpty() ? "" : it.author;
-        if (liveMode) authorView.setText(an.isEmpty() ? "抖音直播" : an + " · 直播中");
+        if (liveMode) authorView.setText(an.isEmpty() ? hostName() : an);   // v3.4: just the streamer's name
         else authorView.setText(an.isEmpty() ? "未知作者" : an);
         if (!it.avatarUrl.isEmpty()) loadAvatar(it, authorAvatar); else authorAvatar.setImageDrawable(null);
         String ti = it.title == null ? "" : it.title.trim();
         if (liveMode) {
-            String badge = it.badge == null || it.badge.isEmpty() ? "直播" : it.badge;
-            titleView.setText("直播 · " + badge + (ti.isEmpty() ? "" : "\n" + ti));
-        } else titleView.setText(ti);
+            // v3.4: no "直播 · 原画 · N人在看" prefix in the title; the two captions carry that info
+            setTitleText(ti);
+            setLiveCaptions(it);
+        } else {
+            setTitleText(ti);
+            setLiveCaptions(null);
+        }
         likeIcon.setActive(store.isLiked(it.key()));
         dislikeIcon.setActive(store.isDisliked(it.key()));
         refreshCounts(it);
@@ -1612,25 +1768,22 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             peekHint.setVisibility(GONE);
             peekLoadBadge.setVisibility(GONE);
             String pan = nb.author == null || nb.author.isEmpty() ? "" : nb.author;
-            if (liveMode) peekAuthor.setText(pan.isEmpty() ? "抖音直播" : pan + " · 直播中");
+            if (liveMode) peekAuthor.setText(pan.isEmpty() ? hostName() : pan);
             else peekAuthor.setText(pan.isEmpty() ? "未知作者" : pan);
             loadAvatar(nb, peekAvatar);
             String pti = nb.title == null ? "" : nb.title.trim();
-            if (liveMode) {
-                String pb = nb.badge == null || nb.badge.isEmpty() ? "直播" : nb.badge;
-                peekTitle.setText("直播 · " + pb + (pti.isEmpty() ? "" : "\n" + pti));
-            } else peekTitle.setText(pti);
-            // the neighbour's own 很赞 / 评论 (counts + liked state) so they slide in with the right clip
+            setPeekTitleText(pti);
+            // v3.4: the right-hand 很赞 / 评论 buttons are fixed on screen, so the sliding preview no longer draws its own copy
             peekLikeIcon.setActive(store.isLiked(nb.key()));
             refreshPeekCounts(nb);
-            peekLikeBar.setVisibility(VISIBLE);
+            peekLikeBar.setVisibility(INVISIBLE);
             if (nb.coverUrl != null && !nb.coverUrl.isEmpty()) ImageLoader.load(nb.coverUrl, peekCover, coverHeaders());
             else peekCover.setImageDrawable(null);
         } else {
             peekCover.setImageDrawable(null);
             peekAuthor.setText("");
             if (peekAvatar != null) { peekAvatar.setTag(""); peekAvatar.setImageResource(com.sanhe.sv.R.drawable.ic_default_avatar); }
-            peekTitle.setText("");
+            setPeekTitleText("");
             peekLikeIcon.setActive(false);
             refreshPeekCounts(null);
             peekLikeBar.setVisibility(INVISIBLE);
@@ -1674,7 +1827,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         peekPrepared = false;
         peekCover.setImageDrawable(null);
         peekAuthor.setText("");
-        peekTitle.setText("");
+        setPeekTitleText("");
         peekLikeBar.setVisibility(INVISIBLE);
         peekHintWanted = false;
         peekHint.setVisibility(GONE);

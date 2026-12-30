@@ -86,21 +86,59 @@ public class DouyinLiveApi {
      * 加载中。这里在后台并行地把每个房间的第一档预解析成具体的媒体列表地址，再交给播放器。
      * 解析失败/不是主列表则保持原地址不变；整体最多等 3 秒，绝不拖住直播流。
      */
+    /** roomId -> { resolvedUrl, resolvedAtMs }: v3.4 short-lived cache so a room seen again opens instantly. */
+    private static final java.util.concurrent.ConcurrentHashMap<String, String[]> RESOLVED =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private static final long CACHE_TTL_MS = 5 * 60 * 1000L;
+
+    private static String cachedUrl(String roomId, long now) {
+        if (roomId == null || roomId.isEmpty()) return "";
+        String[] c = RESOLVED.get(roomId);
+        if (c == null || c.length < 2) return "";
+        try {
+            if (now - Long.parseLong(c[1]) > CACHE_TTL_MS) { RESOLVED.remove(roomId); return ""; }
+        } catch (Throwable t) { return ""; }
+        return c[0] == null ? "" : c[0];
+    }
+
+    private static void putCache(String roomId, String url) {
+        if (roomId == null || roomId.isEmpty() || url == null || url.isEmpty()) return;
+        RESOLVED.put(roomId, new String[]{url, String.valueOf(System.currentTimeMillis())});
+        if (RESOLVED.size() > 240) {
+            long now = System.currentTimeMillis();
+            for (java.util.Map.Entry<String, String[]> e : RESOLVED.entrySet()) {
+                String[] v = e.getValue();
+                try { if (v == null || now - Long.parseLong(v[1]) > CACHE_TTL_MS) RESOLVED.remove(e.getKey()); } catch (Throwable ignored) {}
+            }
+            if (RESOLVED.size() > 240) RESOLVED.clear();
+        }
+    }
+
+    /** v3.4: waits only for the FIRST room (max 1.5 s); the rest keep resolving in the background (next room pre-warmed). */
     private void resolveMasters(final List<Item> items) {
         if (items == null || items.isEmpty()) return;
+        final long now = System.currentTimeMillis();
         java.util.concurrent.ExecutorService ex = java.util.concurrent.Executors.newFixedThreadPool(Math.min(6, items.size()));
-        List<java.util.concurrent.Future<?>> fs = new ArrayList<>();
-        for (final Item it : items) {
-            if (it == null || it.playUrl == null || it.playUrl.isEmpty()) continue;
-            fs.add(ex.submit(new Runnable() { @Override public void run() {
+        final java.util.concurrent.CountDownLatch first = new java.util.concurrent.CountDownLatch(1);
+        for (int idx = 0; idx < items.size(); idx++) {
+            final Item it = items.get(idx);
+            if (it == null || it.playUrl == null || it.playUrl.isEmpty()) { if (idx == 0) first.countDown(); continue; }
+            String hit = cachedUrl(it.id, now);
+            if (!hit.isEmpty()) { it.playUrl = hit; if (idx == 0) first.countDown(); continue; }   // cache hit: starts at once
+            final boolean isFirst = idx == 0;
+            ex.submit(new Runnable() { @Override public void run() {
                 try {
                     String v = resolveMaster(it.playUrl);
                     if (v != null && !v.isEmpty()) it.playUrl = v;
-                } catch (Throwable ignored) {}
-            }}));
+                    putCache(it.id, it.playUrl);
+                } catch (Throwable ignored) {
+                } finally {
+                    if (isFirst) first.countDown();
+                }
+            }});
         }
         ex.shutdown();
-        try { ex.awaitTermination(3000, java.util.concurrent.TimeUnit.MILLISECONDS); } catch (Throwable ignored) {}
+        try { first.await(1500, java.util.concurrent.TimeUnit.MILLISECONDS); } catch (Throwable ignored) {}
     }
 
     /** GET 一个 m3u8：如果是主列表，返回带宽最高的那个变体地址（绝对地址）；否则返回 ""。 */
@@ -211,8 +249,10 @@ public class DouyinLiveApi {
             StringBuilder fx = new StringBuilder();
             for (int u = 1; u < urls.size(); u++) { if (fx.length() > 0) fx.append('\n'); fx.append(urls.get(u)); }
             it.extra = fx.toString();           // 其余档位：播放失败时依次降级
-            StringBuilder lb = new StringBuilder(labels.get(0));
+            it.quality = labels.get(0);          // v3.4: shown on its own line above 看直播 / 看视频
             long viewers = o.optLong("user_count", 0);
+            it.viewers = viewers > 0 ? fmt(viewers) + "人在看" : "";   // v3.4: shown above 很赞
+            StringBuilder lb = new StringBuilder(labels.get(0));
             if (viewers > 0) lb.append(" · ").append(fmt(viewers)).append("人在看");
             it.badge = lb.toString();
             it.diggCount = -1;                   // 直播不显示点赞数（user_count 是观看人数，不当作点赞）

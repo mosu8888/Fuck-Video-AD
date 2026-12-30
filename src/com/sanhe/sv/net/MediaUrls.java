@@ -37,7 +37,7 @@ public final class MediaUrls {
             if (d != null && d.length() > 20) out.add(d);
         } catch (Throwable ignored) {}
         out.add(it.playUrl);
-        if ("dylive".equals(it.platform)) {
+        if ("dylive".equals(it.platform) || "kslive".equals(it.platform) || "bvlive".equals(it.platform)) {
             // v3.2: the room's other quality tiers, highest first — tried in order when a tier fails
             if (it.extra != null) for (String u : it.extra.split("\n")) {
                 u = u.trim();

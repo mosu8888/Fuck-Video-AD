@@ -8,7 +8,7 @@ import android.graphics.Path;
 import android.graphics.RectF;
 import android.view.View;
 
-/** Hand-drawn icons so the APK needs no image resources: heart / poop / comment / person. */
+/** Hand-drawn icons so the APK needs no image resources: heart / broken heart / comment / person. */
 public class IconView extends View {
     public static final int HEART = 0, POOP = 1, COMMENT = 2, PERSON = 3, PLAY = 4, DOWNLOAD = 5, LIVE = 6, VIDEO = 7;
     private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -21,7 +21,7 @@ public class IconView extends View {
         super(c);
         this.type = type;
         p.setStyle(Paint.Style.FILL);
-        if (type == POOP) { inactiveColor = 0xF2FFFFFF; activeColor = 0xFFFF2D55; }   // v3.3: thumb-down, turns red when active
+        if (type == POOP) { inactiveColor = 0xF2FFFFFF; activeColor = 0xFFFF5A2D; }   // v3.4: broken heart, glows red-orange when active
         if (type == COMMENT || type == PERSON || type == DOWNLOAD || type == LIVE || type == VIDEO) inactiveColor = 0xFFFFFFFF;
     }
 
@@ -33,10 +33,56 @@ public class IconView extends View {
     @Override protected void onDraw(Canvas cv) {
         float w = getWidth(), h = getHeight();
         if (type == PLAY) { drawPlay(cv, w, h); return; }
+        if (type == HEART || type == POOP) { drawSoftHeart(cv, w, h, type == POOP); return; }
         // plain icon, no outline (v2.1): the scaled-up black copy looked heavy on bright frames
         p.setStyle(Paint.Style.FILL);
         p.setColor(active ? activeColor : inactiveColor);
         drawShape(cv, w, h);
+    }
+
+    /** v3.4: rounded filled heart (很赞) / broken heart with a zigzag crack (垃圾). Soft drop shadow, no outline. */
+    private void drawSoftHeart(Canvas cv, float w, float h, boolean broken) {
+        Path heart = heartPath(w, h);
+        Path glyph = heart;
+        if (broken) {
+            Path crack = new Path();
+            float cx = w / 2f, g = w * 0.042f;
+            crack.moveTo(cx - g, h * 0.16f);
+            crack.lineTo(cx - w * 0.095f - g, h * 0.38f);
+            crack.lineTo(cx + w * 0.070f - g, h * 0.55f);
+            crack.lineTo(cx - w * 0.050f - g, h * 0.72f);
+            crack.lineTo(cx + w * 0.005f - g, h * 0.96f);
+            crack.lineTo(cx + w * 0.005f + g, h * 0.96f);
+            crack.lineTo(cx - w * 0.050f + g, h * 0.72f);
+            crack.lineTo(cx + w * 0.070f + g, h * 0.55f);
+            crack.lineTo(cx - w * 0.095f + g, h * 0.38f);
+            crack.lineTo(cx + g, h * 0.16f);
+            crack.close();
+            glyph = new Path();
+            try { glyph.op(heart, crack, Path.Op.DIFFERENCE); } catch (Throwable t) { glyph = heart; }
+            if (glyph.isEmpty()) glyph = heart;
+        }
+        p.setStyle(Paint.Style.FILL);
+        // soft shadow: same glyph, slightly lower, translucent black (no hard outline)
+        cv.save();
+        cv.translate(0f, h * 0.045f);
+        p.setColor(0x4D000000);
+        cv.drawPath(glyph, p);
+        cv.restore();
+        p.setColor(active ? activeColor : inactiveColor);
+        cv.drawPath(glyph, p);
+    }
+
+    private static Path heartPath(float w, float h) {
+        float cx = w / 2f;
+        Path pth = new Path();
+        pth.moveTo(cx, h * 0.885f);
+        pth.cubicTo(w * 0.10f, h * 0.63f, w * 0.035f, h * 0.42f, w * 0.145f, h * 0.25f);
+        pth.cubicTo(w * 0.255f, h * 0.065f, w * 0.44f, h * 0.10f, cx, h * 0.30f);
+        pth.cubicTo(w * 0.56f, h * 0.10f, w * 0.745f, h * 0.065f, w * 0.855f, h * 0.25f);
+        pth.cubicTo(w * 0.965f, h * 0.42f, w * 0.90f, h * 0.63f, cx, h * 0.885f);
+        pth.close();
+        return pth;
     }
 
     private void drawShape(Canvas cv, float w, float h) {

@@ -1,0 +1,107 @@
+package com.sanhe.sv.net;
+
+import com.sanhe.sv.model.Item;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * v3.4 快手直播推荐流（游客）。
+ *
+ * 接口：GET https://live.kuaishou.com/live_api/liveroom/recommend
+ *   - 只要普通浏览器 UA + Referer: https://live.kuaishou.com/ 就返回 data.list[]（约 3 间）：
+ *     id / caption / watchingCount / poster / author{id,name,avatar} /
+ *     playUrls[].adaptationSet.representation[] {name, qualityType, level, bitrate, url}
+ *   - url 都是 FLV 直链（*.pull.yximgs.com/...flv），按 level 从高到低排。
+ *   - 已知限制：安卓 MediaPlayer 对 FLV 直播流的支持因机型而异（多数国产 ROM 可播，部分 AOSP 机型不行），
+ *     播不了时由 FeedPage 的直播 watchdog 给出「看不了」提示并跳到下一间（不编造数据）。
+ */
+public class KuaishouLiveApi {
+    public static final String PLATFORM = "kslive";
+    private static final String URL = "https://live.kuaishou.com/live_api/liveroom/recommend";
+    private static final String REFERER = "https://live.kuaishou.com/";
+
+    public List<Item> feed() throws Exception {
+        Http.Resp r = Http.get(URL, Http.map("User-Agent", KsApi.UA, "Referer", REFERER,
+                "Accept", "application/json, text/plain, */*", "Accept-Language", "zh-CN,zh;q=0.9"));
+        if (r.code != 200) throw new Exception("快手直播接口返回 " + r.code);
+        List<Item> out = parse(r.body);
+        if (out.isEmpty()) throw new Exception("快手直播暂时没有可播的房间");
+        return out;
+    }
+
+    public static List<Item> parse(String body) {
+        List<Item> out = new ArrayList<>();
+        try {
+            JSONObject d = new JSONObject(body).optJSONObject("data");
+            JSONArray arr = d == null ? null : d.optJSONArray("list");
+            if (arr == null) return out;
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o == null) continue;
+                String id = o.optString("id", "");
+                if (id.isEmpty()) continue;
+                final List<String[]> reps = new ArrayList<>();     // {level, name, url}
+                JSONArray pus = o.optJSONArray("playUrls");
+                if (pus != null) for (int p = 0; p < pus.length(); p++) {
+                    JSONObject pu = pus.optJSONObject(p);
+                    JSONObject as = pu == null ? null : pu.optJSONObject("adaptationSet");
+                    JSONArray ra = as == null ? null : as.optJSONArray("representation");
+                    if (ra == null) continue;
+                    for (int k = 0; k < ra.length(); k++) {
+                        JSONObject rep = ra.optJSONObject(k);
+                        if (rep == null) continue;
+                        String u = rep.optString("url", "");
+                        if (u.isEmpty() || !(u.startsWith("http://") || u.startsWith("https://"))) continue;
+                        reps.add(new String[]{String.valueOf(rep.optInt("level", 0)), rep.optString("name", ""), u});
+                    }
+                }
+                if (reps.isEmpty()) continue;
+                // highest level first (FLV direct links); drop duplicates / variants of the same level name
+                Collections.sort(reps, new Comparator<String[]>() { @Override public int compare(String[] a, String[] b) {
+                    return Integer.parseInt(b[0]) - Integer.parseInt(a[0]);
+                }});
+                Item it = new Item();
+                it.platform = PLATFORM;
+                it.id = id;
+                it.title = o.optString("caption", "").trim();
+                JSONObject au = o.optJSONObject("author");
+                it.author = au == null ? "" : au.optString("name", "").trim();
+                it.authorId = au == null ? "" : au.optString("id", "");
+                it.avatarUrl = au == null ? "" : au.optString("avatar", "");
+                it.coverUrl = o.optString("poster", "");
+                StringBuilder extra = new StringBuilder();
+                for (int k = 0; k < reps.size(); k++) {
+                    String u = reps.get(k)[2];
+                    if (k == 0) { it.playUrl = u; it.quality = reps.get(k)[1]; }
+                    else if (extra.indexOf(u) < 0) { if (extra.length() > 0) extra.append("\n"); extra.append(u); }
+                }
+                it.extra = extra.toString();
+                long w = 0;
+                try { w = Long.parseLong(o.optString("watchingCount", "0")); } catch (Throwable ignored) {}
+                it.viewers = w > 0 ? fmt(w) + "人在看" : "";
+                it.badge = (it.quality.isEmpty() ? "" : it.quality) + (it.viewers.isEmpty() ? "" : (it.quality.isEmpty() ? "" : " · ") + it.viewers);
+                out.add(it);
+                if (out.size() >= 6) break;
+            }
+        } catch (Throwable ignored) {}
+        return out;
+    }
+
+    static String fmt(long n) {
+        if (n >= 100000000L) return trim(n / 100000000.0) + "亿";
+        if (n >= 10000L) return trim(n / 10000.0) + "万";
+        return String.valueOf(n);
+    }
+    private static String trim(double v) {
+        if (v >= 100) return String.valueOf(Math.round(v));
+        String s = String.format(java.util.Locale.US, "%.1f", v);
+        return s.endsWith(".0") ? s.substring(0, s.length() - 2) : s;
+    }
+}
