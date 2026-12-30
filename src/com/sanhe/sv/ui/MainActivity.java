@@ -66,6 +66,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
     // v3.4 launch screen over the feed until the first clip is actually ready
     private SplashView splash;
     private boolean splashDismissed = false, splashSlow = false;
+    private boolean splashGone = false;       // v4.6: the launch screen has finished sliding out (cold-start clipboard read waits for this)
     private String splashErrShown = "";
     private long splashStartUptime = 0;
     private SpinnerView tabSpinner;
@@ -301,6 +302,10 @@ public class MainActivity extends Activity implements FeedPage.Host {
                 .setInterpolator(new android.view.animation.AccelerateInterpolator(1.6f))
                 .withEndAction(new Runnable() { @Override public void run() {
                     if (sv.getParent() == rootView) rootView.removeView(sv);
+                    splashGone = true;
+                    // v4.6: the very first clipboard read waits until the launch screen has left the screen
+                    com.sanhe.sv.diag.Diag.log("Clip", "splash gone, cold clipboard check");
+                    checkColdClipboard();
                 }}).start();
         splash = null;
         // v4.0: build the other two tabs in the background order (nicely staggered) now that the feed is visible
@@ -492,7 +497,8 @@ public class MainActivity extends Activity implements FeedPage.Host {
         com.sanhe.sv.diag.Diag.log("Main", "onResume tab=" + cur);
         Awake.onResume(this);
         // v4.4: back from the background → look at the clipboard again (a fresh link starts playing right away)
-        if (!firstShow) checkClipboard(false);
+        // v4.6: never on the very first resume — the launch screen is still up, its end action does the cold read
+        if (!firstShow && splashGone) checkClipboard(false);
         if (pages[cur] != null && !firstShow) pages[cur].onShow();
         firstShow = false;
         uiTick.removeCallbacks(tickRun);
@@ -551,7 +557,17 @@ public class MainActivity extends Activity implements FeedPage.Host {
     @Override public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         clipFocused = hasFocus;
-        if (hasFocus) checkClipboard(clipLaunch);
+        if (!hasFocus) return;
+        // v4.6: cold start does NOT read on the first focus — it waits until the launch screen has slid away
+        // (see dismissSplash). Only a return from the background reads right here.
+        if (splash == null && splashGone) checkClipboard(clipLaunch);
+    }
+
+    /** v4.6: cold start — called once, right after the launch screen finished leaving the screen. */
+    private void checkColdClipboard() {
+        if (!clipLaunch) return;
+        if (!clipFocused) return;          // no window focus yet: onWindowFocusChanged will pick it up
+        checkClipboard(true);
     }
 
     /**
@@ -562,6 +578,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
      */
     private void checkClipboard(final boolean fromLaunch) {
         if (clipBusy) return;
+        if (fromLaunch) clipLaunch = false;      // v4.6: the cold-start read is a one-shot
         String text = "";
         try {
             android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
@@ -583,7 +600,6 @@ public class MainActivity extends Activity implements FeedPage.Host {
         String last = sp.getString("last", "");
         if (sig.equals(last) || sig.equals(clipPendingSig)) return;      // this very link is already on screen / being opened
         sp.edit().putString("last", sig).apply();
-        clipLaunch = false;
         clipPendingSig = sig;
         clipBusy = true;
         com.sanhe.sv.diag.Diag.log("Clip", "clipboard text len=" + text.length() + " link=" + f.platform + " launch=" + fromLaunch);
