@@ -138,10 +138,10 @@ public class SearchActivity extends Activity implements FeedPage.Host {
                 return true;
             }
         });
-        // v6.2: 点搜索框 = 已有文字全选 + 自动弹键盘（改词不用先手动删）
-        input.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { selectAllAndShowIme(); } });
+        // v7.7: 单击文字只把光标落在手指处、长按才选择/全选 —— 去掉 v6.2 的「一点就全选」；
+        // 这里只负责弹出软键盘，不再动光标/选区（系统 EditText 默认行为）。
         input.setOnFocusChangeListener(new View.OnFocusChangeListener() { @Override public void onFocusChange(View v, boolean hasFocus) {
-            if (hasFocus) v.post(new Runnable() { @Override public void run() { selectAllAndShowIme(); } });
+            if (hasFocus) v.post(new Runnable() { @Override public void run() { showImeOnly(); } });
         } });
         LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(0, dp(44), 1f);
         ilp.gravity = Gravity.CENTER_VERTICAL;
@@ -267,7 +267,7 @@ public class SearchActivity extends Activity implements FeedPage.Host {
     /** v5.9: leave the search page with the shared slide-out transition (matches the works list page). */
     private void finishSlide() {
         finish();
-        overridePendingTransition(R.anim.slide_out_right, R.anim.parallax_in);
+        overridePendingTransition(R.anim.parallax_in, R.anim.slide_out_right);   // v7.7: 参数顺序修正（本页向右滑出，下面的页面回位）
     }
 
     /**
@@ -368,12 +368,10 @@ public class SearchActivity extends Activity implements FeedPage.Host {
                 }}).start();
     }
 
-    /** v6.2: 全选搜索框里已有的文字并弹出软键盘。 */
-    private void selectAllAndShowIme() {
+    /** v7.7: 只弹软键盘，不改光标/选区（单击定位光标，长按选择）。 */
+    private void showImeOnly() {
         try {
             if (input == null) return;
-            input.requestFocus();
-            if (input.getText() != null && input.getText().length() > 0) input.selectAll();
             android.view.inputmethod.InputMethodManager im = (android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
             if (im != null) im.showSoftInput(input, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
         } catch (Throwable ignored) {}
@@ -644,7 +642,10 @@ public class SearchActivity extends Activity implements FeedPage.Host {
             try {
                 DouyinApi api = new DouyinApi();
                 DouyinApi.SearchResult r = api.search(kw, off, sid);
-                if (r.loginRequired) { login = true; status = r.statusCode; err = "抖音登录已失效（返回 " + r.statusCode + "），请回设置页重新登录抖音"; }
+                // v7.7: a refused search (need_login / verify_check / empty) is shown as a message inside the
+                // result list instead of a toast + leaving the page, so the keyword can be edited and retried.
+                if (r.loginRequired) { login = true; status = r.statusCode; err = (r.message != null && !r.message.isEmpty()) ? r.message : "抖音搜索需要登录：请到 我的 → Cookie 登录抖音后再搜"; }
+                else if (r.verifyRequired) { err = (r.message != null && !r.message.isEmpty()) ? r.message : "抖音搜索暂时被要求验证，过一会儿再试"; }
                 else if (r.message != null && !r.message.isEmpty()) err = r.message;
                 else { got = r.items; nc = r.cursor; ns = r.searchId == null ? "" : r.searchId; more = r.hasMore; }
             } catch (Throwable t) { err = FeedManager.friendly(t); }
@@ -656,10 +657,12 @@ public class SearchActivity extends Activity implements FeedPage.Host {
                 if (dyList == null || gen != dyGen || !kw.equals(dyKeyword)) return;
                 dyLoading = false;
                 if (fLogin) {
+                    // v7.7: remember the probe failure (so the magnifier re-checks later) but stay here and show
+                    // the reason in the list — no toast, no automatic slide back.
                     com.sanhe.sv.auth.DyLogin.markFailed(SearchActivity.this);
-                    dyDone = true;
-                    android.widget.Toast.makeText(SearchActivity.this, "抖音登录已失效，请回设置页重新登录抖音", android.widget.Toast.LENGTH_LONG).show();
-                    finishSlide();
+                    if (dyList.size() == 0) dyDone = true;          // stop auto-paging; the search box stays usable
+                    dyError = fErr;
+                    dyList.setState(false, dyList.size() > 0, fErr);
                     return;
                 }
                 if (fErr != null) {
@@ -733,7 +736,7 @@ public class SearchActivity extends Activity implements FeedPage.Host {
                     DouyinApi.SearchResult r;
                     try { r = api.search(kw, pageOff, sid); }
                     catch (Exception e) { if (out.isEmpty()) throw e; break; }
-                    if (r.loginRequired) throw new Exception("抖音登录已失效（返回 " + r.statusCode + "），请回设置页重新登录抖音");
+                    if (r.loginRequired) throw new Exception((r.message != null && !r.message.isEmpty()) ? r.message : "抖音搜索需要登录：请到 我的 → Cookie 登录抖音后再搜");
                     if (r.message != null && !r.message.isEmpty()) { if (out.isEmpty()) throw new Exception(r.message); break; }
                     pageOff = (int) r.cursor;
                     if (r.searchId != null && !r.searchId.isEmpty()) sid = r.searchId;

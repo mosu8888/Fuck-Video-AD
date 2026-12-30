@@ -304,7 +304,9 @@ public class MainActivity extends Activity implements FeedPage.Host {
         FrameLayout.LayoutParams sblp = new FrameLayout.LayoutParams(dp(44), dp(44));
         sblp.gravity = Gravity.TOP | Gravity.END;
         sblp.rightMargin = dp(10);
-        sblp.topMargin = dp(10);
+        // v7.7: 放大镜的垂直中线与顶部「作者名称」胶囊对齐：胶囊 topMargin 8dp + 高 34dp → 中线在 25dp 处；
+        // 按钮高 44dp，所以 topMargin = 25 - 22 = 3dp（原来是 10dp，显得偏低）。
+        sblp.topMargin = dp(3);
         root.addView(searchBtn, sblp);
         searchBtn.setVisibility(View.GONE);
 
@@ -328,7 +330,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
                     topInset = t; bottomInset = b; leftInset = l; rightInset = r;
                     if (searchBtn != null) {
                         FrameLayout.LayoutParams slp = (FrameLayout.LayoutParams) searchBtn.getLayoutParams();
-                        slp.topMargin = t + dp(10);
+                        slp.topMargin = t + dp(3);           // v7.7: same line as the author capsule (inset + 8dp + 34/2 − 44/2)
                         slp.rightMargin = r + dp(10);
                         searchBtn.setLayoutParams(slp);
                     }

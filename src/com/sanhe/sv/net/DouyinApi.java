@@ -437,7 +437,7 @@ public class DouyinApi {
         return "";
     }
 
-    // ---------------- keyword search (v2.6) ----------------
+    // ---------------- keyword search (v2.6; v7.7 rewritten for logged-in accounts) ----------------
     public static class SearchResult {
         public List<Item> items = new ArrayList<>();
         public long cursor = 0;
@@ -446,52 +446,185 @@ public class DouyinApi {
         public int statusCode = 0;
         /** Non-empty when the server refused / gave no usable data; shown to the viewer as-is. */
         public String message = "";
-        /** True when the refusal is the "login required" wall (status 2483), not a network problem. */
+        /** True when the refusal is the "login required" wall (status 2483 / search_nil_type=need_login). */
         public boolean loginRequired = false;
+        /** v7.7: status 0 but search_nil_info says verify_check (Douyin's verification held the answer back). */
+        public boolean verifyRequired = false;
     }
 
+    private static final String SEARCH_VIDEO_PATH = "/aweme/v1/web/search/item/";
+    private static final String SEARCH_GENERAL_PATH = "/aweme/v1/web/general/search/single/";
+    private static final String SEARCH_NEED_LOGIN_MSG = "抖音搜索需要登录：请到 我的 → Cookie 登录抖音后再搜";
+    private static final String SEARCH_VERIFY_MSG = "抖音搜索暂时被要求验证，过一会儿再试；也可以先在抖音 App / 网页版搜一次完成验证";
+
     /**
-     * One page of Douyin web keyword search: /aweme/v1/web/general/search/single/ (same a_bogus signing as the feed).
-     * Video cards sit in data[].aweme_info and are converted with the very same parser as the tab feed,
-     * so play url / 1080p gear / author / counts behave exactly like the home stream.
-     * offset starts at 0; pass the previous cursor for the next page.
+     * v7.7: Douyin web keyword search, ported from MyDouyin's Search / SearchGeneral (internal/dy/client.go).
+     *  - 视频 tab: /aweme/v1/web/search/item/  (first choice: it is held back by verification less often)
+     *  - 综合 tab: /aweme/v1/web/general/search/single/  (fallback; also yields 合集 / 分组 cards)
+     * Both answer status 0 with search_nil_info.search_nil_type=need_login or verify_check instead of an
+     * error code, so that block is read as well. searchId returned here carries the endpoint that was
+     * used ("v:<logid>" / "g:<logid>") so later pages keep paging the same one.
+     * Guest requests get status 2483 from both endpoints.
      */
     public SearchResult search(String keyword, int offset, String searchId) throws Exception {
-        SearchResult res = new SearchResult();
         String kw = keyword == null ? "" : keyword.trim();
-        if (kw.isEmpty()) { res.message = "搜索失败：关键词是空的"; return res; }
-        String body = get("/aweme/v1/web/general/search/single/",
-                "search_channel=aweme_general&enable_history=1&keyword=" + enc(kw)
-                        + "&search_source=normal_search&query_correct_type=1&is_filter_search=0&from_group_id="
-                        + "&offset=" + offset + "&count=10&need_filter_settings=0&list_type=single"
-                        + "&search_id=" + (searchId == null ? "" : searchId));
+        if (kw.isEmpty()) { SearchResult e = new SearchResult(); e.message = "搜索失败：关键词是空的"; return e; }
+        String sid = searchId == null ? "" : searchId;
+        if (sid.startsWith("g:")) return searchPages(kw, offset, sid.substring(2), true);
+        if (sid.startsWith("v:")) return searchPages(kw, offset, sid.substring(2), false);
+
+        SearchResult v = null, g = null;
+        String vErr = null, gErr = null;
+        try { v = searchPages(kw, offset, "", false); } catch (Exception ex) { vErr = String.valueOf(ex.getMessage()); }
+        if (v != null && !v.items.isEmpty()) return v;
+        try { g = searchPages(kw, offset, "", true); } catch (Exception ex) { gErr = String.valueOf(ex.getMessage()); }
+        if (g != null && !g.items.isEmpty()) return g;
+        if (v == null && g == null) {
+            com.sanhe.sv.diag.Diag.log("dy-search", "kw=" + kw + " off=" + offset + " video ERR " + vErr + " | general ERR " + gErr);
+            if (vErr != null) throw new Exception(vErr);
+            throw new Exception("搜索失败：抖音暂时没有返回内容，稍后再试");
+        }
+        boolean vLogin = v != null && v.loginRequired, gLogin = g != null && g.loginRequired;
+        boolean vVerify = v != null && v.verifyRequired, gVerify = g != null && g.verifyRequired;
+        SearchResult out = new SearchResult();
+        out.cursor = offset;
+        out.loginRequired = vLogin || gLogin;
+        out.verifyRequired = !out.loginRequired && (vVerify || gVerify);
+        out.statusCode = out.loginRequired ? 2483 : (v != null && v.statusCode != 0 ? v.statusCode : (g != null ? g.statusCode : 0));
+        if (out.loginRequired) out.message = SEARCH_NEED_LOGIN_MSG;
+        else if (out.verifyRequired) out.message = SEARCH_VERIFY_MSG;
+        else {
+            String m = (v != null && v.message != null && !v.message.isEmpty()) ? v.message
+                    : (g != null && g.message != null && !g.message.isEmpty()) ? g.message : "";
+            out.message = m.isEmpty() ? "没有找到相关视频，换个关键词试试" : m;
+        }
+        com.sanhe.sv.diag.Diag.log("dy-search", "kw=" + kw + " off=" + offset + " no result -> " + out.message
+                + " (v login=" + vLogin + " verify=" + vVerify + " status=" + (v == null ? -1 : v.statusCode)
+                + " | g login=" + gLogin + " verify=" + gVerify + " status=" + (g == null ? -1 : g.statusCode) + ")");
+        return out;
+    }
+
+    /** Fetches pages of one endpoint until a page carries playable videos (or paging ends / is refused). */
+    private SearchResult searchPages(String kw, int offset, String logid, boolean general) throws Exception {
+        SearchResult acc = null;
+        String lg = logid == null ? "" : logid;
+        int off = offset;
+        for (int i = 0; i < 4; i++) {
+            SearchResult r = searchOnce(kw, off, lg, general);
+            if (acc == null) acc = r;
+            else {
+                if (!r.items.isEmpty()) {
+                    acc.items.addAll(r.items);
+                    acc.message = "";
+                } else if (!r.hasMore && acc.items.isEmpty()) {
+                    acc.message = r.message;
+                }
+                acc.cursor = r.cursor; acc.hasMore = r.hasMore; acc.searchId = r.searchId;
+                acc.loginRequired = r.loginRequired; acc.verifyRequired = r.verifyRequired;
+                if (r.statusCode != 0) acc.statusCode = r.statusCode;
+            }
+            if (!r.items.isEmpty() || !r.hasMore || r.loginRequired || r.verifyRequired || r.statusCode != 0) break;
+            if (r.cursor <= off) break;
+            off = (int) r.cursor;
+            lg = r.searchId != null && r.searchId.length() > 2 ? r.searchId.substring(2) : "";
+        }
+        return acc;
+    }
+
+    /** One request to one endpoint. Never throws for a server-side refusal; only network errors bubble up. */
+    private SearchResult searchOnce(String kw, int offset, String logid, boolean general) throws Exception {
+        SearchResult res = new SearchResult();
+        StringBuilder q = new StringBuilder();
+        if (general) {
+            int first = offset == 0 ? 1 : 0;
+            q.append("search_channel=aweme_general&enable_history=").append(first)
+                    .append("&keyword=").append(enc(kw))
+                    .append("&search_source=normal_search&query_correct_type=1&is_filter_search=0&from_group_id=")
+                    .append("&offset=").append(offset).append("&count=10&need_filter_settings=").append(first)
+                    .append("&list_type=single");
+        } else {
+            q.append("search_channel=aweme_video_web&keyword=").append(enc(kw))
+                    .append("&search_source=normal_search&query_correct_type=1&is_filter_search=0")
+                    .append("&offset=").append(offset).append("&count=10");
+        }
+        if (logid != null && !logid.isEmpty()) q.append("&search_id=").append(enc(logid));
+        String body = get(general ? SEARCH_GENERAL_PATH : SEARCH_VIDEO_PATH, q.toString());
         JSONObject d;
         try { d = new JSONObject(body); } catch (Exception e) { throw new Exception("搜索失败：抖音暂时没有返回内容，稍后再试"); }
         int sc = d.optInt("status_code", 0);
-        res.statusCode = sc;
-        if (sc != 0) {
-            String msg = d.optString("status_msg", "");
-            res.loginRequired = sc == 2483 || sc == 8;
-            res.message = "搜索失败：" + (msg.isEmpty() ? ("抖音返回 status=" + sc) : msg);
+        JSONObject nil = d.optJSONObject("search_nil_info");
+        String nilType = nil == null ? "" : nil.optString("search_nil_type", "");
+        String nilItem = nil == null ? "" : nil.optString("search_nil_item", "");
+        String mode = general ? "general" : "video";
+        if (sc == 2483 || sc == 8) {
+            res.statusCode = 2483; res.loginRequired = true;
+            com.sanhe.sv.diag.Diag.log("dy-search", mode + " off=" + offset + " status=" + sc + " -> need login");
             return res;
         }
-        JSONArray data = d.optJSONArray("data");
-        if (data != null) {
-            for (int i = 0; i < data.length(); i++) {
-                JSONObject card = data.optJSONObject(i);
-                if (card == null) continue;
-                // type 1 = video card; other cards (user / live / challenge / ads) carry no aweme_info
-                JSONObject info = card.optJSONObject("aweme_info");
-                if (info == null) continue;
-                Item it = parseAweme(info);
-                if (it != null) res.items.add(it);
+        if (sc != 0) {
+            String msg = d.optString("status_msg", "");
+            res.statusCode = sc;
+            res.message = "搜索失败：" + (msg.isEmpty() ? ("抖音返回 status=" + sc) : msg);
+            com.sanhe.sv.diag.Diag.log("dy-search", mode + " off=" + offset + " status=" + sc + " msg=" + msg);
+            return res;
+        }
+        if ("need_login".equals(nilType)) {
+            res.statusCode = 2483; res.loginRequired = true;
+            com.sanhe.sv.diag.Diag.log("dy-search", mode + " off=" + offset + " status=0 nil=need_login/" + nilItem + " -> need login");
+            return res;
+        }
+        if ("verify_check".equals(nilType) || "verify_check".equals(nilItem)) {
+            res.verifyRequired = true;
+            res.message = SEARCH_VERIFY_MSG;
+            com.sanhe.sv.diag.Diag.log("dy-search", mode + " off=" + offset + " status=0 nil=verify_check -> verify");
+            return res;
+        }
+        java.util.HashSet<String> seen = new java.util.HashSet<>();
+        collectSearchEntries(d.optJSONArray("data"), seen, res.items);
+        collectSearchEntries(d.optJSONArray("aweme_list"), seen, res.items);
+        JSONObject extra = d.optJSONObject("extra");
+        String lid = extra != null ? extra.optString("logid", "") : d.optString("extra", "");
+        res.searchId = (general ? "g:" : "v:") + lid;
+        res.cursor = d.optLong("cursor", offset + res.items.size());
+        res.hasMore = d.optInt("has_more", 0) == 1 && res.cursor > offset;
+        com.sanhe.sv.diag.Diag.log("dy-search", mode + " off=" + offset + " status=0 items=" + res.items.size()
+                + " hasMore=" + res.hasMore + " cursor=" + res.cursor + " nil=" + nilType + (nilItem.isEmpty() ? "" : "/" + nilItem));
+        return res;
+    }
+
+    /**
+     * v7.7: one search card may hold videos in several places (ported from MyDouyin searchVideos):
+     * aweme_info (video card), aweme_list, aweme_mix_info.mix_items (合集 card) and
+     * sub_card_list[].card_info.aweme_info (grouped cards). Duplicates are dropped by aweme_id.
+     */
+    private static void collectSearchEntries(JSONArray arr, java.util.HashSet<String> seen, List<Item> out) {
+        if (arr == null) return;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject e = arr.optJSONObject(i);
+            if (e == null) continue;
+            addSearchAweme(e.optJSONObject("aweme_info"), seen, out);
+            JSONArray list = e.optJSONArray("aweme_list");
+            if (list != null) for (int k = 0; k < list.length(); k++) addSearchAweme(list.optJSONObject(k), seen, out);
+            JSONObject mix = e.optJSONObject("aweme_mix_info");
+            JSONArray mixItems = mix == null ? null : mix.optJSONArray("mix_items");
+            if (mixItems != null) for (int k = 0; k < mixItems.length(); k++) addSearchAweme(mixItems.optJSONObject(k), seen, out);
+            JSONArray subs = e.optJSONArray("sub_card_list");
+            if (subs != null) for (int k = 0; k < subs.length(); k++) {
+                JSONObject sc = subs.optJSONObject(k);
+                JSONObject ci = sc == null ? null : sc.optJSONObject("card_info");
+                if (ci != null) addSearchAweme(ci.optJSONObject("aweme_info"), seen, out);
             }
         }
-        res.cursor = d.optLong("cursor", offset + 10);
-        res.hasMore = d.optInt("has_more", 0) == 1;
-        res.searchId = d.optString("extra", "");
-        if (res.items.isEmpty() && data == null) res.message = "搜索没有返回结果";
-        return res;
+    }
+
+    private static void addSearchAweme(JSONObject info, java.util.HashSet<String> seen, List<Item> out) {
+        if (info == null) return;
+        try {
+            String id = info.optString("aweme_id", "");
+            if (!id.isEmpty() && !seen.add(id)) return;
+            Item it = parseAweme(info);
+            if (it != null) out.add(it);
+        } catch (Throwable ignored) {}
     }
 
     /** Play-gateway url for one video at a given quality tier ("1080p" / "720p" / "540p"). */

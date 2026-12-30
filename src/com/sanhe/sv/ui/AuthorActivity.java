@@ -107,7 +107,10 @@ public class AuthorActivity extends Activity implements FeedPage.Host, WorksList
     /** v5.9: leave the works page with the same transition as the search page. */
     private void finishSlide() {
         finish();
-        overridePendingTransition(com.sanhe.sv.R.anim.slide_out_right, com.sanhe.sv.R.anim.parallax_in);
+        // v7.7: overridePendingTransition(enterAnim, exitAnim) 的第一个参数是「进来的页面（下面的列表）」，
+        // 第二个是「退出的本页」。之前两个参数写反了 —— 本页只轻微右移、下面的列表却滑出去了。
+        // 正确：本页从左往右滑出（0 -> 100%p），下面的列表从 -22% 回到原位。
+        overridePendingTransition(com.sanhe.sv.R.anim.parallax_in, com.sanhe.sv.R.anim.slide_out_right);
     }
 
     @Override protected void onCreate(Bundle b) {
@@ -893,6 +896,7 @@ public class AuthorActivity extends Activity implements FeedPage.Host, WorksList
         try { page.animate().cancel(); page.onHide(); page.destroy(); } catch (Throwable ignored) {}
         try { root.removeView(page); } catch (Throwable ignored) {}
         page = null;
+        try { list.setVisibility(View.VISIBLE); topBar.setVisibility(View.VISIBLE); } catch (Throwable ignored) {}   // v7.6
     }
 
     /** 返回作品列表（保留已加载的列表和滚动位置）。v5.9: slides out to the right like SearchActivity. */
@@ -910,6 +914,9 @@ public class AuthorActivity extends Activity implements FeedPage.Host, WorksList
         list.animate().translationX(0f).setDuration(SLIDE_MS)
             .setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f)).start();
         topBar.setVisibility(View.VISIBLE);           // revealed under the leaving page
+        list.setVisibility(View.VISIBLE);             // v7.6: slideIn hid the list (GONE) — bring it back or 返回后黑屏
+        list.setAlpha(1f);
+        try { com.sanhe.sv.diag.Diag.dlog("play", "author", "closePlayer list->VISIBLE"); } catch (Throwable ignored) {}
         p.animate().cancel();
         p.animate().translationX(w).setDuration(SLIDE_MS)
             .setInterpolator(new android.view.animation.AccelerateInterpolator(1.4f))

@@ -1,8 +1,12 @@
 package com.sanhe.sv.ui;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
+import android.animation.ValueAnimator;
 import android.app.Dialog;
 import android.content.Context;
 import android.graphics.Color;
+import android.graphics.Rect;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
@@ -10,7 +14,11 @@ import android.os.Handler;
 import android.os.Looper;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
+import android.view.animation.AccelerateInterpolator;
+import android.view.animation.DecelerateInterpolator;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
@@ -47,19 +55,23 @@ public class CommentsDialog {
     private static final float AVATAR_DP = 36f;
 
     public static void show(Context ctx, final String platform, Item item, DouyinApi dy, KsApi ks) {
-        final Dialog d = new Dialog(ctx);
+        // v7.8: bottom sheet feel — slides up from the bottom on open, slides back down on close
+        // (tap outside / back / drag down); the dim behind fades in and out with it.
+        final SlideDismissDialog d = new SlideDismissDialog(ctx);
         d.requestWindowFeature(Window.FEATURE_NO_TITLE);
         final Handler main = new Handler(Looper.getMainLooper());
         final float density = ctx.getResources().getDisplayMetrics().density;
         int pad = dp(ctx, 16);
 
         // outer transparent frame: insets the rounded card from the screen edges so the corners are visible
-        FrameLayout outer = new FrameLayout(ctx);
+        // v7.8: SlideFrame also handles the drag-down-to-close gesture on the card.
+        final SlideFrame outer = new SlideFrame(ctx);
         outer.setBackgroundColor(Color.TRANSPARENT);
         outer.setPadding(dp(ctx, SIDE_INSET_DP), 0, dp(ctx, SIDE_INSET_DP), dp(ctx, BOTTOM_INSET_DP));
 
-        LinearLayout root = new LinearLayout(ctx);
+        final LinearLayout root = new LinearLayout(ctx);
         root.setOrientation(LinearLayout.VERTICAL);
+        root.setClickable(true);                     // v7.8: taps on the card never fall through to the dim area
         GradientDrawable card = new GradientDrawable();
         card.setShape(GradientDrawable.RECTANGLE);
         card.setColor(PANEL_BG);
@@ -114,13 +126,82 @@ public class CommentsDialog {
         root.addView(more, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
         d.setContentView(outer);
-        Window w = d.getWindow();
+        final Window w = d.getWindow();
+        final int winH = (int) (ctx.getResources().getDisplayMetrics().heightPixels * 0.72);
+        float targetDim = 0.6f;
         if (w != null) {
             w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-            w.setLayout(WindowManager.LayoutParams.MATCH_PARENT, (int) (ctx.getResources().getDisplayMetrics().heightPixels * 0.72));
+            w.setLayout(WindowManager.LayoutParams.MATCH_PARENT, winH);
             w.setGravity(Gravity.BOTTOM);
+            w.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            WindowManager.LayoutParams wl = w.getAttributes();
+            if (wl.dimAmount > 0.01f) targetDim = wl.dimAmount;
+            wl.dimAmount = 0f;                        // v7.8: starts fully clear, fades in with the slide
+            w.setAttributes(wl);
         }
         d.setCanceledOnTouchOutside(true);
+        outer.setWindow(w);
+        outer.setCard(root);
+        outer.setList(list);
+        outer.setTargetDim(targetDim);
+        outer.setTranslationY(winH);                  // start below the screen edge until the open animation runs
+
+        // v7.8: open = slide up 280ms (ease-out) + dim fades in; close = slide down 220ms (ease-in) + dim fades out.
+        final boolean[] closing = {false};
+        final Animator[] running = {null};
+        final int winHf = winH;
+        final float dimTarget = targetDim;
+        final Runnable startOpen = new Runnable() { @Override public void run() {
+            if (closing[0]) return;
+            final float from = outer.getHeight() > 0 ? Math.max(outer.getTranslationY(), 0f) : winHf;
+            ValueAnimator va = ValueAnimator.ofFloat(from, 0f);
+            va.setDuration(280);
+            va.setInterpolator(new DecelerateInterpolator(2.2f));
+            va.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() { @Override public void onAnimationUpdate(ValueAnimator a) {
+                float t = (Float) a.getAnimatedValue();
+                outer.setTranslationY(t);
+                outer.applyDim(dimTarget * (1f - t / winHf));
+            }});
+            running[0] = va;
+            va.start();
+        }};
+        final Runnable closeAnim = new Runnable() { @Override public void run() {
+            if (closing[0]) return;
+            closing[0] = true;
+            if (running[0] != null) { try { running[0].cancel(); } catch (Throwable ignored) {} }
+            float from = outer.getTranslationY();
+            float to = Math.max(outer.getHeight(), winHf);
+            ValueAnimator va = ValueAnimator.ofFloat(from, to);
+            va.setDuration(220);
+            va.setInterpolator(new AccelerateInterpolator(2.0f));
+            va.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() { @Override public void onAnimationUpdate(ValueAnimator a) {
+                float t = (Float) a.getAnimatedValue();
+                outer.setTranslationY(t);
+                outer.applyDim(dimTarget * Math.max(0f, 1f - t / winHf));
+            }});
+            va.addListener(new AnimatorListenerAdapter() { @Override public void onAnimationEnd(Animator a) {
+                try { d.dismissNow(); } catch (Throwable ignored) {}
+            }});
+            running[0] = va;
+            va.start();
+        }};
+        outer.setOnReleaseListener(new SlideFrame.OnRelease() { @Override public void onRelease(float translationY, float velocityY) {
+            // finger lifted after a drag: fling / drag far enough => close, otherwise settle back up
+            if (translationY > winHf * 0.18f || velocityY > 900f) { closeAnim.run(); return; }
+            ValueAnimator va = ValueAnimator.ofFloat(translationY, 0f);
+            long dur = Math.max(120L, (long) (220f * Math.min(1f, translationY / winHf)));
+            va.setDuration(dur);
+            va.setInterpolator(new DecelerateInterpolator(2f));
+            va.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() { @Override public void onAnimationUpdate(ValueAnimator a) {
+                float t = (Float) a.getAnimatedValue();
+                outer.setTranslationY(t);
+                outer.applyDim(dimTarget * (1f - t / winHf));
+            }});
+            running[0] = va;
+            va.start();
+        }});
+        d.onDismissRequest = closeAnim;
+        outer.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { closeAnim.run(); } });   // taps on the thin side/bottom inset
 
         // v6.7: 点评论者头像或名字 -> 该作者主页；返回时评论面板保持打开（Dialog 不关，滚动位置不变）
         final Context ui = unwrap(ctx);
@@ -190,6 +271,124 @@ public class CommentsDialog {
             loadMore(dy, platform, item, main, adapter, status, statusText, bar, list, more, cursor, hasMore, loading, false);
         }
         d.show();
+        outer.post(startOpen);
+    }
+
+    /** v7.8: Dialog whose dismiss() is routed to the slide-out animation instead of vanishing instantly. */
+    private static final class SlideDismissDialog extends Dialog {
+        Runnable onDismissRequest;
+        SlideDismissDialog(Context c) { super(c); }
+        @Override public void dismiss() {
+            if (onDismissRequest != null) onDismissRequest.run(); else dismissNow();
+        }
+        void dismissNow() {
+            onDismissRequest = null;
+            try { super.dismiss(); } catch (Throwable ignored) {}
+        }
+    }
+
+    /**
+     * v7.8: content frame of the comment sheet. Drag the card down (when the list is at its top, or from
+     * the title / empty area) to pull the sheet down; releasing either closes it or settles it back.
+     */
+    private static final class SlideFrame extends FrameLayout {
+        interface OnRelease { void onRelease(float translationY, float velocityY); }
+        private View card;
+        private ListView list;
+        private Window window;
+        private float targetDim = 0.6f;
+        private OnRelease release;
+        private final int slop;
+        private float downY, downX, startTrans, lastY, lastT, lastVelY;
+        private boolean dragging;
+        private float lastDimSet = -1f;
+
+        SlideFrame(Context c) {
+            super(c);
+            slop = ViewConfiguration.get(c).getScaledTouchSlop();
+        }
+        void setCard(View v) { card = v; }
+        void setList(ListView l) { list = l; }
+        void setWindow(Window w) { window = w; }
+        void setTargetDim(float d) { targetDim = d; }
+        void setOnReleaseListener(OnRelease r) { release = r; }
+
+        void applyDim(float d) {
+            if (window == null) return;
+            if (Math.abs(d - lastDimSet) < 0.008f) return;
+            lastDimSet = d;
+            try {
+                WindowManager.LayoutParams lp = (WindowManager.LayoutParams) window.getAttributes();
+                lp.dimAmount = d;
+                window.setAttributes(lp);
+            } catch (Throwable ignored) {}
+        }
+
+        private boolean touchOnList(float x, float y) {
+            if (list == null || list.getVisibility() != VISIBLE) return false;
+            int[] l = new int[2], s = new int[2];
+            list.getLocationOnScreen(l);
+            getLocationOnScreen(s);
+            // x/y are in this view's coordinates (untranslated during intercept), list rect in screen coords
+            float sx = s[0] + x, sy = s[1] + y;
+            return sx >= l[0] && sx <= l[0] + list.getWidth() && sy >= l[1] && sy <= l[1] + list.getHeight();
+        }
+
+        private boolean listAtTop() {
+            if (list == null || list.getVisibility() != VISIBLE) return true;
+            if (list.getChildCount() == 0) return true;
+            return list.getFirstVisiblePosition() == 0 && list.getChildAt(0).getTop() >= list.getPaddingTop() - 1;
+        }
+
+        @Override public boolean onInterceptTouchEvent(MotionEvent ev) {
+            switch (ev.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    downY = ev.getRawY(); downX = ev.getRawX();
+                    lastY = downY; lastT = System.currentTimeMillis(); lastVelY = 0f;
+                    startTrans = getTranslationY();
+                    dragging = false;
+                    break;
+                case MotionEvent.ACTION_MOVE: {
+                    float dy = ev.getRawY() - downY;
+                    float dx = Math.abs(ev.getRawX() - downX);
+                    if (dy > slop && dy > dx && startTrans <= 0.5f) {
+                        boolean onCard = card != null && ev.getY() >= card.getTop() && ev.getY() <= card.getBottom();
+                        if (onCard && (!touchOnList(ev.getX(), ev.getY()) || listAtTop())) {
+                            dragging = true;
+                            downY = ev.getRawY() - (getTranslationY() - startTrans);   // continuity
+                            return true;
+                        }
+                    }
+                    break;
+                }
+            }
+            return false;
+        }
+
+        @Override public boolean onTouchEvent(MotionEvent ev) {
+            if (!dragging) return super.onTouchEvent(ev);
+            switch (ev.getActionMasked()) {
+                case MotionEvent.ACTION_MOVE: {
+                    long now = System.currentTimeMillis();
+                    float y = ev.getRawY();
+                    float dt = now - lastT;
+                    if (dt > 0) { lastVelY = (y - lastY) / dt * 1000f; lastY = y; lastT = now; }   // px/s, +down
+                    float t = Math.max(0f, startTrans + (y - downY));
+                    setTranslationY(t);
+                    float h = Math.max(getHeight(), 1);
+                    applyDim(targetDim * Math.max(0f, 1f - t / h));
+                    break;
+                }
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL: {
+                    dragging = false;
+                    float t = getTranslationY();
+                    if (release != null) release.onRelease(t, ev.getActionMasked() == MotionEvent.ACTION_UP ? lastVelY : 0f);
+                    break;
+                }
+            }
+            return true;
+        }
     }
 
     static int dp(Context ctx, float v) {

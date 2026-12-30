@@ -5,6 +5,7 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.Rect;
 import android.graphics.RectF;
 import android.view.View;
 
@@ -35,7 +36,7 @@ public class IconView extends View {
     @Override protected void onDraw(Canvas cv) {
         float w = getWidth(), h = getHeight();
         if (type == PLAY) { drawPlay(cv, w, h); return; }
-        if (type == HEART) { drawSoftHeart(cv, w, h, false); return; }
+        if (type == HEART) { drawThumbsUp(cv, w, h); return; }   // v7.6: 白色竖拇指（参考图），已点赞 = 红色同款
         if (type == POOP) { drawTrash(cv, w, h); return; }     // v4.8: 垃圾 = lid + handle + tapered bin with three slots
         // plain icon, no outline (v2.1): the scaled-up black copy looked heavy on bright frames
         p.setStyle(Paint.Style.FILL);
@@ -107,6 +108,42 @@ public class IconView extends View {
         cv.drawPath(glyph, p);
     }
 
+    /**
+     * v7.6: 很赞 —— 按参考图：纯白实心竖拇指（左：竖直圆角手腕块；右：拇指朝上的手掌，右下斜收）。
+     * 未点赞 = 白色 inactiveColor，已点赞 = 同一形状的 activeColor 红。
+     * 坐标取自参考图 180x171 的轮廓比例。
+     */
+    private void drawThumbsUp(Canvas cv, float w, float h) {
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(active ? activeColor : inactiveColor);
+        // 左手腕：竖直圆角矩形
+        float s = Math.min(w / 180f, h / 171f);
+        float ox = (w - 180f * s) / 2f, oy = (h - 171f * s) / 2f;
+        float R = 5f * s;
+        cv.drawRoundRect(new RectF(ox + 11f * s, oy + 70f * s, ox + 46f * s, oy + 166f * s), R, R, p);
+        // 右手掌 + 拇指
+        Path hand = new Path();
+        hand.moveTo(ox + 58f * s, oy + 166f * s);
+        hand.lineTo(ox + 58f * s, oy + 76f * s);
+        hand.quadTo(ox + 58f * s, oy + 70f * s, ox + 64f * s, oy + 70f * s);
+        // 拇指左侧上坡：从手掌左上角斜着升到拇指尖
+        hand.cubicTo(ox + 75f * s, oy + 58f * s, ox + 86f * s, oy + 36f * s, ox + 88f * s, oy + 24f * s);
+        // 拇指尖（圆）
+        hand.cubicTo(ox + 89f * s, oy + 13f * s, ox + 104f * s, oy + 10f * s, ox + 108f * s, oy + 24f * s);
+        // 拇指右侧下来到虎口
+        hand.cubicTo(ox + 113f * s, oy + 42f * s, ox + 112f * s, oy + 58f * s, ox + 108f * s, oy + 70f * s);
+        // 手掌上沿向右到右上角
+        hand.lineTo(ox + 152f * s, oy + 70f * s);
+        hand.quadTo(ox + 160f * s, oy + 70f * s, ox + 159f * s, oy + 80f * s);
+        // 右边缘斜着往下（掌心右缘收窄）
+        hand.cubicTo(ox + 155f * s, oy + 105f * s, ox + 148f * s, oy + 145f * s, ox + 137f * s, oy + 161f * s);
+        hand.quadTo(ox + 133f * s, oy + 167f * s, ox + 125f * s, oy + 167f * s);
+        hand.lineTo(ox + 64f * s, oy + 167f * s);
+        hand.quadTo(ox + 58f * s, oy + 167f * s, ox + 58f * s, oy + 161f * s);
+        hand.close();
+        cv.drawPath(hand, p);
+    }
+
     private static Path heartPath(float w, float h) {
         float cx = w / 2f;
         Path pth = new Path();
@@ -165,29 +202,41 @@ public class IconView extends View {
     }
 
     /**
-     * v4.8: 看直播 — a bright red filled circle with bold white "LIVE" lettering, matching the reference
-     * picture (always red on white letters, regardless of active state).
+     * v7.7: 看直播角标 —— 按参考图的圆形 LIVE 徽章：三圈由浅到深的粉色同心圆（浅粉 #F2E4E3 → 中粉 #F2AEAD →
+     * 内粉 #F5787C）包住中心正红圆（#F7040A），红圆内是白色粗体大写 LIVE。整枚徽章直径约为图标格宽高的 77.5%，
+     * 红圆直径约 47.7%；文字宽约 34.8%、高约 13.2%（占整格比例，按参考图量得），水平方向按比例压窄以贴合参考图。
      */
     private void drawLive(Canvas cv, float w, float h) {
         float cx = w / 2f, cy = h / 2f;
-        float r = Math.min(w, h) * 0.47f;
+        float R = Math.min(w, h) * 0.387f;               // 徽章外圈半径（直径 = 0.775 × 格宽）
         p.setStyle(Paint.Style.FILL);
-        p.setColor(0xFFE8192C);
-        cv.drawCircle(cx, cy, r, p);
+        p.setColor(0xFFF2E4E3); cv.drawCircle(cx, cy, R, p);
+        p.setColor(0xFFF2AEAD); cv.drawCircle(cx, cy, R * 0.873f, p);
+        p.setColor(0xFFF5787C); cv.drawCircle(cx, cy, R * 0.726f, p);
+        p.setColor(0xFFF7040A); cv.drawCircle(cx, cy, R * 0.615f, p);
 
-        p.setColor(Color.WHITE);
-        p.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        p.setColor(0xFFFFFFFF);
+        p.setTypeface(android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT_BOLD, android.graphics.Typeface.BOLD));
+        p.setTextSkewX(0f);
         p.setTextAlign(Paint.Align.CENTER);
-        p.setTextSize(r * 1.0f);
-        // scale the lettering so "LIVE" spans about 84% of the circle's width
-        float target = r * 1.70f;
-        float tw = p.measureText("LIVE");
-        if (tw > 0f) p.setTextSize(p.getTextSize() * (target / tw));
-        Paint.FontMetrics fm = p.getFontMetrics();
-        float baseY = cy - (fm.ascent + fm.descent) / 2f;
-        cv.drawText("LIVE", cx, baseY, p);
+        p.setTextScaleX(1f);
+        p.setTextSize(R * 0.5f);
+        String txt = "LIVE";
+        Rect tb = new Rect();
+        p.getTextBounds(txt, 0, txt.length(), tb);
+        float th = tb.height();
+        if (th > 0f) p.setTextSize(p.getTextSize() * (R * 0.342f / th));   // 字高 = 0.342R（≈ 0.132 × 格宽）
+        p.getTextBounds(txt, 0, txt.length(), tb);
+        float tw = p.measureText(txt);
+        if (tw > 0f) p.setTextScaleX(R * 0.90f / tw);                       // 字宽 = 0.90R（≈ 0.348 × 格宽）
+        p.getTextBounds(txt, 0, txt.length(), tb);
+        float baseY = cy - (tb.top + tb.bottom) / 2f;                       // 以实际字形外框居中
+        cv.drawText(txt, cx, baseY, p);
+
+        p.setTextScaleX(1f);
         p.setTextAlign(Paint.Align.LEFT);
         p.setTypeface(android.graphics.Typeface.DEFAULT);
+        p.setColor(active ? activeColor : inactiveColor);
     }
 
     /** Video camera: rounded body with the lens triangle on the right. */

@@ -168,6 +168,9 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     private View frameMask;      // black overlay between the video surface and the cover: hides the previous clip until the new one paints
     private boolean videoError = false;
     private BurstView burstView;
+    // v7.8: in-app 「赞啦」 bubble that pops right above the like icon (was a system Toast at the screen bottom)
+    private TextView likeToastView;
+    private Runnable likeToastHideRun;
     private IconView playOverlay;
     private FrameLayout progressTrack;
     private View progressFill;   // long playback progress bar directly under the title (v2.2)
@@ -268,6 +271,8 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     private static final float BOOST_SPEED = 2.5f;
     private static final float SCRUB_SPAN = 0.8f;     // a drag of 80% of the screen width covers the whole clip
     private float lastSpan = 0f;                      // finger distance at the previous pinch event (px)
+    private float zoomLastFx = 0f, zoomLastFy = 0f;   // v7.8: focal point of the previous pinch event (two-finger drag = pan)
+    private boolean zoomHasFocus = false;
     private float downX, downY;
     private long downT;
 
@@ -868,6 +873,11 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             }
         });
         video.setProgressListener(new Runnable() { @Override public void run() {
+            // v7.6: 每 ~0.9s 给「下一条/下下条」预热响度增益（预取到本地就解本地文件，很快；已有缓存直接跳过）
+            try {
+                long nowW = android.os.SystemClock.uptimeMillis();
+                if (nowW - lastLoudWarmAt >= 900L) { lastLoudWarmAt = nowW; warmLoudAhead(); }
+            } catch (Throwable ignored) {}
             if (scrubActive || boosting) return;   // v4.4: the bar belongs to the finger / speed hold right now
             if (!frameShown) return;               // v4.9: while the next clip is still loading the player can still report the OLD clip's position — never paint that
             int dur = video.getDurationMs();
@@ -1067,6 +1077,28 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         burstView = new BurstView(c);
         content.addView(burstView, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
 
+        // v7.8: 「赞啦」 bubble — small dark pill with white text, placed just above the like icon (see showLikeToastAboveIcon)
+        likeToastView = new TextView(c);
+        likeToastView.setText("赞啦");
+        likeToastView.setTextColor(Color.WHITE);
+        likeToastView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        likeToastView.setGravity(Gravity.CENTER);
+        likeToastView.setIncludeFontPadding(false);
+        likeToastView.setPadding(dp(12), dp(6), dp(12), dp(6));
+        GradientDrawable ltd = new GradientDrawable();
+        ltd.setShape(GradientDrawable.RECTANGLE);
+        ltd.setColor(0xF0222228);
+        ltd.setCornerRadius(dp(16));
+        likeToastView.setBackground(ltd);
+        likeToastView.setVisibility(GONE);
+        likeToastView.setAlpha(0f);
+        likeToastView.setClickable(false);
+        likeToastView.setFocusable(false);
+        likeToastView.setElevation(dp(2));
+        LayoutParams ltlp = new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+        ltlp.gravity = Gravity.TOP | Gravity.START;
+        addView(likeToastView, ltlp);
+
         // centred translucent play badge shown only while the viewer has paused the clip
         playOverlay = new IconView(c, IconView.PLAY);
         playOverlay.setClickable(false);
@@ -1165,8 +1197,9 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         zoomResetBtn.setBackground(zb);
         zoomResetBtn.setVisibility(GONE);
         zoomResetBtn.setOnClickListener(new OnClickListener() { @Override public void onClick(View v) {
-            video.resetZoom();
+            video.animateResetZoom();          // v7.8: glide back to 1x
             updateZoomUi();
+            zoomResetBtn.postDelayed(zoomUiSync, 240);   // hide the pill once the glide has finished
         }});
         LayoutParams zlp = new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
         zlp.gravity = Gravity.START | Gravity.CENTER_VERTICAL;
@@ -1175,30 +1208,45 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
 
     }
 
-    /** Manual pinch: ratio of the current two-finger distance to the previous one, pivoting on the midpoint. */
+    /**
+     * v7.8: pinch handling. The span ratio and the focus midpoint are turned into a view-space
+     * zoom + two-finger pan on CropVideoView, which only updates GPU view properties (scale /
+     * translation) coalesced to one update per frame — no setTransform per touch event, no layout.
+     */
     private void pinchTouch(MotionEvent e) {
+        final int n = e.getPointerCount();
+        if (n < 2) { lastSpan = 0f; zoomHasFocus = false; return; }
         final int action = e.getActionMasked();
-        if (action == MotionEvent.ACTION_POINTER_UP || action == MotionEvent.ACTION_POINTER_DOWN
-                || action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-            lastSpan = 0f;                       // finger set changed: re-measure the baseline below
+        if (action == MotionEvent.ACTION_POINTER_UP || action == MotionEvent.ACTION_POINTER_DOWN) {
+            lastSpan = 0f; zoomHasFocus = false;         // finger set changed: re-measure the baseline (no jump)
         }
-        if (e.getPointerCount() < 2) { lastSpan = 0f; return; }
-        float dx = e.getX(0) - e.getX(1), dy = e.getY(0) - e.getY(1);
-        float span = (float) Math.sqrt(dx * dx + dy * dy);
-        float fx = (e.getX(0) + e.getX(1)) / 2f, fy = (e.getY(0) + e.getY(1)) / 2f;
-        if (lastSpan > 1f && span > 1f && mgr.current() != null) {
+        float sx = 0f, sy = 0f;
+        for (int i = 0; i < n; i++) { sx += e.getX(i); sy += e.getY(i); }
+        float fx = sx / n, fy = sy / n;
+        // span = mean distance of all fingers from the focal point (robust when a 3rd finger joins)
+        float span = 0f;
+        for (int i = 0; i < n; i++) { float dx = e.getX(i) - fx, dy = e.getY(i) - fy; span += (float) Math.sqrt(dx * dx + dy * dy); }
+        span /= n;
+        // two-finger drag: the picture follows the midpoint of the fingers
+        if (zoomHasFocus) video.panZoomBy(fx - zoomLastFx, fy - zoomLastFy);
+        if (lastSpan > 1f && span > 1f) {
             float factor = span / lastSpan;
-            if (Math.abs(factor - 1f) > 0.0005f) {
-                video.applyZoomGesture(fx, fy, factor);
-                updateZoomUi();
-            }
+            if (Math.abs(factor - 1f) > 0.0008f) video.zoomAbout(fx, fy, factor);
         }
         lastSpan = span;
+        zoomLastFx = fx; zoomLastFy = fy; zoomHasFocus = true;
+        updateZoomUi();
     }
+
+    private boolean zoomUiShown = false;
+    private final Runnable zoomUiSync = new Runnable() { @Override public void run() { updateZoomUi(); } };
 
     private void updateZoomUi() {
         if (zoomResetBtn == null || video == null) return;
-        zoomResetBtn.setVisibility(video.isZoomed() ? VISIBLE : GONE);
+        boolean show = video.isZoomed();
+        if (show == zoomUiShown && (zoomResetBtn.getVisibility() == VISIBLE) == show) return;   // v7.8: no setVisibility per move event
+        zoomUiShown = show;
+        zoomResetBtn.setVisibility(show ? VISIBLE : GONE);
     }
 
     private IconView addCell(LinearLayout bar, int type, String label, OnClickListener l) {
@@ -2234,6 +2282,39 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
      * Missing ones are downloaded in the background (next first, then next-next);
      * anything the viewer already swiped past is removed immediately.
      */
+    private long lastLoudWarmAt = 0L;
+
+    /**
+     * v7.6: 响度预分析。给「下 1~2 条」提前算增益：已预取到本地就解本地文件（几十~几百毫秒），
+     * 否则用播放地址在后台算；刷到那条时 onPrepared 直接命中缓存，第一帧就是归一后的音量。
+     * 只做后台 CPU/网络小事，任何失败都不影响播放；移动网络/待确认时不预取（与 Prefetcher 一致）。
+     */
+    private void warmLoudAhead() {
+        if (liveMode || mgr == null) return;
+        try {
+            if (mobileBlocked || mobileAsking || needMobileConsent()) return;
+            int idx = mgr.index;
+            int aheadMax = Prefetcher.aheadNow();
+            Map<String, String> hd = videoHeaders();
+            for (int i = idx + 1; i <= idx + aheadMax && i < mgr.items.size(); i++) {
+                Item it = mgr.items.get(i);
+                if (it == null || it.playUrl == null || it.playUrl.isEmpty()) continue;
+                String key = it.key();
+                if (com.sanhe.sv.media.LoudnessProbe.cacheGet(key) != null) continue;
+                File f = prefetcher == null ? null : prefetcher.completed(it);
+                String u;
+                Map<String, String> h;
+                if (f != null) { u = "file://" + f.getAbsolutePath(); h = null; }
+                else {
+                    List<String> c = MediaUrls.candidates(it);
+                    u = (c == null || c.isEmpty()) ? it.playUrl : c.get(0);
+                    h = hd;
+                }
+                com.sanhe.sv.media.LoudnessProbe.warmUp(getContext(), key, u, h);
+            }
+        } catch (Throwable ignored) {}
+    }
+
     private void refreshPrefetch() {
         if (prefetcher == null) return;
         if (!visible) return;
@@ -2251,6 +2332,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         for (int i = idx + 1; i <= idx + Prefetcher.aheadNow() && i < mgr.items.size(); i++) ahead.add(mgr.items.get(i));
         Item prev = (idx > 0 && idx - 1 < mgr.items.size()) ? mgr.items.get(idx - 1) : null;   // v4.7: keep the previous file for an instant swipe-back
         prefetcher.setWindow(prev, cur, ahead);
+        warmLoudAhead();   // v7.6: 窗口一动就顺手给后面的片子预热响度增益（有缓存/在算的会直接跳过）
     }
 
     // ---------------- FeedManager.Callback ----------------
@@ -3555,9 +3637,11 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             if (!zooming) {
                 zooming = true;
                 lastSpan = 0f;
+                zoomHasFocus = false;
                 pendingAdvance = false;
                 if (dragging) { dragging = false; resetPosition(); }
                 if (vt != null) { vt.recycle(); vt = null; }
+                if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);   // v7.8: pinch owns the gesture
             }
             if (animating) return true;
             if (peekPrepared) resetPosition();
@@ -3567,7 +3651,14 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         if (zooming) {
             // one finger already lifted (or left over): swallow the rest of this gesture until everything is up
             lastSpan = 0f;
-            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) zooming = false;
+            zoomHasFocus = false;
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                zooming = false;
+                if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(false);
+                video.settleZoom();               // v7.8: fingers up -> ease back if only slightly zoomed
+                updateZoomUi();
+                if (zoomResetBtn != null) zoomResetBtn.postDelayed(zoomUiSync, 170);
+            }
             return true;
         }
         if (action == MotionEvent.ACTION_DOWN) {
@@ -3849,7 +3940,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         if (liked) {
             popIcon(likeIcon, likeIcon.getParent() instanceof View ? (View) likeIcon.getParent() : likeIcon, 1.45f);
             burstFrom(likeIcon, true);
-            toast("赞啦");   // v6.7: 用户要求点赞提示统一为「赞啦」
+            showLikeToastAboveIcon("赞啦");   // v7.8: 用户要求「赞啦」显示在点赞图标的正上方（应用内小气泡，不再用系统 Toast）
         } else {
             View cell = likeIcon.getParent() instanceof View ? (View) likeIcon.getParent() : likeIcon;
             cell.animate().cancel(); cell.setScaleX(1f); cell.setScaleY(1f);
@@ -3864,7 +3955,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         likeIcon.setActive(false);
         popIcon(dislikeIcon, dislikeIcon.getParent() instanceof View ? (View) dislikeIcon.getParent() : dislikeIcon, 1.5f);
         burstFrom(dislikeIcon, false);
-        toast("不再推荐");   // v5.3: 用户要求「垃圾」后的提示改成这三个字
+        showLikeToastAboveIcon("不推荐");   // v7.8: 用户要求「垃圾」提示改成「不推荐」，和「赞啦」一样显示在点赞图标正上方
         main.postDelayed(new Runnable() { @Override public void run() {
             if (mgr.current() == it) goNext();
         }}, 320);
@@ -3907,6 +3998,50 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         float cx = a[0] - b[0] + anchor.getWidth() / 2f;
         float cy = a[1] - b[1] + anchor.getHeight() / 2f;
         burstView.burst(cx, cy, like);
+    }
+
+    /**
+     * v7.8: 「赞啦」 pops up right above the like icon — horizontally centred on the icon, its bottom
+     * edge a few dp above the icon's top edge; fades in, holds briefly, fades out. Positioned in this
+     * page's own coordinates from the icon's live location, so it follows the column wherever it sits.
+     */
+    private void showLikeToastAboveIcon(String text) {
+        if (likeToastView == null || likeIcon == null) return;
+        if (text != null) likeToastView.setText(text);
+        int w = likeToastView.getWidth(), h = likeToastView.getHeight();
+        if (w == 0 || h == 0) {
+            likeToastView.measure(MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED),
+                    MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED));
+            w = likeToastView.getMeasuredWidth(); h = likeToastView.getMeasuredHeight();
+        }
+        int[] a = new int[2], b = new int[2];
+        likeIcon.getLocationInWindow(a);
+        getLocationInWindow(b);
+        int cx = a[0] - b[0] + likeIcon.getWidth() / 2;      // like icon centre (this page's coordinates)
+        int iconTop = a[1] - b[1];                           // like icon top edge
+        int left = cx - w / 2;
+        int minLeft = dp(4), maxLeft = Math.max(minLeft, getWidth() - w - dp(4));
+        if (left < minLeft) left = minLeft;
+        if (left > maxLeft) left = maxLeft;
+        int top = iconTop - h - dp(8);                       // 8dp above the icon
+        if (top < dp(4)) top = dp(4);
+        LayoutParams lp = (LayoutParams) likeToastView.getLayoutParams();
+        lp.gravity = Gravity.TOP | Gravity.START;
+        lp.leftMargin = left; lp.topMargin = top;
+        likeToastView.setLayoutParams(lp);
+        likeToastView.animate().cancel();
+        if (likeToastHideRun != null) removeCallbacks(likeToastHideRun);
+        likeToastView.setVisibility(VISIBLE);
+        likeToastView.setAlpha(0f);
+        likeToastView.animate().alpha(1f).setDuration(110).start();
+        likeToastHideRun = new Runnable() { @Override public void run() {
+            if (likeToastView == null) return;
+            likeToastView.animate().cancel();
+            likeToastView.animate().alpha(0f).setDuration(190).withEndAction(new Runnable() { @Override public void run() {
+                if (likeToastView != null && likeToastView.getAlpha() <= 0.01f) likeToastView.setVisibility(GONE);
+            }}).start();
+        }};
+        postDelayed(likeToastHideRun, 750);
     }
 
     /** "很赞" / "评论" show the real number when the feed gave us one (> 0), otherwise the plain word. */

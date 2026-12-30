@@ -50,6 +50,7 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
     private int audioGen = 0;            // bumped whenever the clip / player changes; stale probe results are dropped
     private int appliedBoostMb = 0;
     private float appliedVolume = 1f;
+    private int loudAppliedGen = -1;     // v7.6: 这一路音频已经应用过增益的 gen（避免 cached + async 重复应用）
     private String clipKey = "";         // v6.7: 响度归一的缓存键（视频 key），由 FeedPage 在 setSource 前设置
     private final Handler main = new Handler(Looper.getMainLooper());
     private Runnable progressTick;
@@ -57,16 +58,28 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
     /** If the player says "prepared + started" but no frame callback arrives within this delay, treat it as first frame anyway. */
     private static final long FIRST_FRAME_FALLBACK_MS = 900;
 
-    // pinch zoom state: zoomM is an extra view-space transform composed on top of the fit matrix
+    // ---- v7.8: pinch zoom ----
+    // Zooming is now done by scaling / translating the TextureView itself (plain RenderNode properties,
+    // pivot fixed at 0,0), NOT by calling TextureView.setTransform() on every finger event any more:
+    // setTransform pushes a new texture-layer matrix into RenderThread several times per frame and made
+    // the pinch lag behind the fingers.  Mapping of a view-space point p:  p' = zoom * p + (zoomTx, zoomTy).
+    // The letterbox fit matrix is still applied with setTransform (applyCrop) and stays untouched.
     public static final float MIN_ZOOM = 1f, MAX_ZOOM = 5f;
-    private final Matrix zoomM = new Matrix();
-    private float zoom = 1f;
+    private float zoom = 1f, zoomTx = 0f, zoomTy = 0f;
+    private boolean zoomApplyPosted = false;
+    private android.animation.ValueAnimator zoomAnim;
+    private final Runnable zoomApplyRun = new Runnable() { @Override public void run() {
+        zoomApplyPosted = false;
+        applyZoomProps();
+    }};
 
     public CropVideoView(Context c) {
         super(c);
         setSurfaceTextureListener(this);
         setOpaque(true);
         setVisibility(View.VISIBLE);
+        setPivotX(0f);            // v7.8: scale/translate maths assumes pivot at the top-left corner
+        setPivotY(0f);
     }
 
     private final Runnable fallbackFrame = new Runnable() { @Override public void run() {
@@ -266,6 +279,7 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
         enhancer = null;
         appliedBoostMb = 0;
         appliedVolume = 1f;
+        loudAppliedGen = -1;
         if (e != null) {
             try { e.setEnabled(false); } catch (Throwable ignored) {}
             try { e.release(); } catch (Throwable ignored) {}
@@ -275,35 +289,55 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
         }
     }
 
-    /** v6.0: ask the background probe for this clip's loudness, then apply it only if the same clip is still loaded. */
+    /** v7.6: 缓存里已有这一条的增益 → 在第一帧出声之前就应用（预取/预热阶段通常已经算好）。 */
+    private void applyCachedLoudness(MediaPlayer m) {
+        if (m == null) return;
+        final String u = url;
+        if (u == null || u.isEmpty()) return;
+        final String ck = clipKey == null || clipKey.isEmpty() ? u : clipKey;
+        final com.sanhe.sv.media.LoudnessProbe.Result cached = com.sanhe.sv.media.LoudnessProbe.cacheGet(ck);
+        if (cached != null) applyLoudness(m, audioGen, u, cached, "pre");
+    }
+
+    /** v6.0/v7.6: ask the background probe for this clip's loudness, then apply it only if the same clip is still loaded. */
     private void startLoudnessProbe(final MediaPlayer m, final String u, final Map<String, String> hd) {
         if (u == null || u.isEmpty()) return;
         final int gen = audioGen;
         final String ck = clipKey == null || clipKey.isEmpty() ? u : clipKey;   // v6.7: 按视频 key 缓存
         final com.sanhe.sv.media.LoudnessProbe.Result cached = com.sanhe.sv.media.LoudnessProbe.cacheGet(ck);
-        if (cached != null) { applyLoudness(m, gen, u, cached); return; }
+        if (cached != null) { applyLoudness(m, gen, u, cached, "cache"); return; }
         try {
             com.sanhe.sv.media.LoudnessProbe.submit(getContext(), ck, u, hd, new com.sanhe.sv.media.LoudnessProbe.Callback() {
                 @Override public void done(final com.sanhe.sv.media.LoudnessProbe.Result r) {
                     main.post(new Runnable() { @Override public void run() {
-                        if (gen != audioGen || player != m || !prepared) return;   // clip already changed -> discard
-                        applyLoudness(m, gen, u, r);
+                        if (gen != audioGen || player != m || !prepared) return;   // clip already changed -> result stays cached for next time
+                        applyLoudness(m, gen, u, r, "async");
                     } });
                 }
             });
         } catch (Throwable ignored) {}
     }
 
-    private void applyLoudness(MediaPlayer m, int gen, String u, com.sanhe.sv.media.LoudnessProbe.Result r) {
+    /**
+     * v7.6: 应用增益。
+     *   gain<0（太响）：MediaPlayer.setVolume 衰减；
+     *   gain>0（太轻）：LoudnessEnhancer（挂在这个 MediaPlayer 的 audioSessionId 上）提升，并回读 getTargetGain/getEnabled 写日志确认。
+     * 同一路音频（gen）只应用一次（pre/cache/async 谁先到谁生效）。
+     */
+    private void applyLoudness(MediaPlayer m, int gen, String u, com.sanhe.sv.media.LoudnessProbe.Result r, String src) {
+        if (gen != audioGen) return;
+        if (loudAppliedGen == gen) return;
+        final String ck = clipKey == null || clipKey.isEmpty() ? u : clipKey;
         if (r == null || !r.ok) {
-            try { com.sanhe.sv.diag.Diag.dlog("audio", "loud", "skip url=" + com.sanhe.sv.diag.Diag.urlForLog(u) + " note=" + (r == null ? "null" : r.note)); } catch (Throwable ignored) {}
+            try { com.sanhe.sv.diag.Diag.dlog("audio", "skip", "key=" + ck + " src=" + src + " note=" + (r == null ? "null" : r.note) + " (保持原音量)"); } catch (Throwable ignored) {}
             return;
         }
         try {
             float vol = r.volume <= 0f ? 1f : (r.volume > 1f ? 1f : r.volume);
-            m.setVolume(vol, vol);              // before: 1.0 (system default) -> after: attenuation for loud clips
+            m.setVolume(vol, vol);              // 1.0 = 原音量；<1 = 衰减
             appliedVolume = vol;
         } catch (Throwable ignored) {}
+        float enhGot = -1f; boolean enhOn = false; String enhErr = "";
         if (r.boostMb > 0) {
             try {
                 if (enhancer != null) { try { enhancer.release(); } catch (Throwable ignored) {} enhancer = null; }
@@ -311,15 +345,18 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
                 enhancer.setTargetGain(r.boostMb);
                 enhancer.setEnabled(true);
                 appliedBoostMb = r.boostMb;
-            } catch (Throwable t) {
-                try { com.sanhe.sv.diag.Diag.dlog("audio", "loud", "enhancer failed " + t); } catch (Throwable ignored) {}
-            }
+                try { enhGot = enhancer.getTargetGain(); } catch (Throwable ignored) {}
+                try { enhOn = enhancer.getEnabled(); } catch (Throwable ignored) {}
+            } catch (Throwable t) { enhErr = " enhancerErr=" + t; appliedBoostMb = 0; }
         }
+        loudAppliedGen = gen;
         try {
-            com.sanhe.sv.diag.Diag.dlog("audio", "loud", "url=" + com.sanhe.sv.diag.Diag.urlForLog(u)
-                    + " before: rms=" + fmtDb(r.rmsDb) + "dB peak=" + fmtDb(r.peakDb) + "dB"
-                    + " -> after: gain=" + fmtDb(r.gainDb) + "dB boost=" + appliedBoostMb + "mB volume=" + fmt2(appliedVolume)
-                    + " sampled=" + r.sampledMs + "ms segs=" + r.segments + " took=" + r.tookMs + "ms" + (r.note.isEmpty() ? "" : " note=" + r.note));
+            com.sanhe.sv.diag.Diag.dlog("audio", "loud", "APPLIED key=" + ck + " src=" + src
+                    + " lufs=" + fmtDb(r.lufsDb) + " rms=" + fmtDb(r.rmsDb) + " peak=" + fmtDb(r.peakDb)
+                    + " -> gain=" + fmtDb(r.gainDb) + "dB boost=" + appliedBoostMb + "mB vol=" + fmt2(appliedVolume)
+                    + (r.boostMb > 0 ? (" enhTarget=" + fmtDb(enhGot) + "mB enhEnabled=" + enhOn) : "")
+                    + " sampled=" + r.sampledMs + "ms segs=" + r.segments + " took=" + r.tookMs + "ms"
+                    + (r.note.isEmpty() ? "" : " note=" + r.note) + enhErr);
         } catch (Throwable ignored) {}
     }
 
@@ -361,8 +398,9 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
                     if (startPosMs > 0) {        // v3.5: resume where the expired link left off
                         try { m.seekTo(startPosMs); } catch (Throwable ignored) {}
                     }
+                    applyCachedLoudness(m);                // v7.6: 增益已知就赶在第一帧出声前应用
                     if (wantPlay) { try { m.start(); } catch (Throwable ignored) {} }
-                    startLoudnessProbe(m, url, headers);   // v6.0: loudness normalisation (background, never blocks playback)
+                    startLoudnessProbe(m, url, headers);   // v6.0/v7.6: loudness normalisation (background, never blocks playback)
                     // Safety net: if the rendering callback never arrives shortly after start,
                     // reveal the surface anyway so the UI can never stay stuck on the spinner.
                     main.removeCallbacks(fallbackFrame);
@@ -422,8 +460,7 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
         float s = Math.min(sx, sy);
         Matrix m = new Matrix();
         m.setScale(videoW * s / w, videoH * s / h, w / 2f, h / 2f);
-        if (zoom > MIN_ZOOM) m.postConcat(zoomM);     // pinch zoom on top of the fitted frame
-        setTransform(m);
+        setTransform(m);              // letterbox fit only — the pinch zoom is applied on the view (applyZoomProps)
     }
 
     /** Current pinch zoom factor (1 = original size, up to 5). */
@@ -431,32 +468,123 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
 
     public boolean isZoomed() { return zoom > MIN_ZOOM + 0.001f; }
 
+    /** v7.8: push the current zoom state onto the view as scale/translation (GPU RenderNode properties). */
+    private void applyZoomProps() {
+        if (zoom <= MIN_ZOOM + 0.0001f) {
+            if (getScaleX() != 1f) setScaleX(1f);
+            if (getScaleY() != 1f) setScaleY(1f);
+            if (getTranslationX() != 0f) setTranslationX(0f);
+            if (getTranslationY() != 0f) setTranslationY(0f);
+            return;
+        }
+        setScaleX(zoom); setScaleY(zoom);
+        setTranslationX(zoomTx); setTranslationY(zoomTy);
+    }
+
+    /** v7.8: coalesce to one property update per frame (touch events can arrive faster than the display refreshes). */
+    private void scheduleZoomApply() {
+        if (zoomApplyPosted) return;
+        zoomApplyPosted = true;
+        postOnAnimation(zoomApplyRun);
+    }
+
+    /** Keep the zoomed picture covering the whole view: no blank edges while panning. */
+    private void clampZoomPan() {
+        int w = getWidth(), h = getHeight();
+        if (w > 0) {
+            float minX = w * (1f - zoom);
+            if (zoomTx > 0f) zoomTx = 0f;
+            if (zoomTx < minX) zoomTx = minX;
+        }
+        if (h > 0) {
+            float minY = h * (1f - zoom);
+            if (zoomTy > 0f) zoomTy = 0f;
+            if (zoomTy < minY) zoomTy = minY;
+        }
+    }
+
+    private void cancelZoomAnim() {
+        if (zoomAnim != null) { try { zoomAnim.cancel(); } catch (Throwable ignored) {} zoomAnim = null; }
+    }
+
     /**
-     * Apply one pinch step: scale the picture about the focal point (view coordinates, px).
-     * factor > 1 zooms in, < 1 zooms out; the result is clamped to [1x, 5x] and kept
-     * after the fingers lift (no auto snap-back).
+     * v7.8: one pinch step — scale the picture about the focal point (view coordinates, px) without
+     * any layout pass. factor > 1 zooms in, < 1 zooms out; clamped to [1x, 5x].
      */
-    public void applyZoomGesture(float focusX, float focusY, float factor) {
+    public void zoomAbout(float focusX, float focusY, float factor) {
+        if (zoomAnim != null) cancelZoomAnim();
         if (!(factor > 0f) || Float.isNaN(factor) || Float.isInfinite(factor)) return;
         float target = zoom * factor;
         if (target < MIN_ZOOM) target = MIN_ZOOM;
         if (target > MAX_ZOOM) target = MAX_ZOOM;
         float df = target / zoom;
-        if (Math.abs(df - 1f) < 0.0005f) return;
-        if (target <= MIN_ZOOM + 0.0001f) { resetZoom(); return; }
-        Matrix z = new Matrix();
-        z.setScale(df, df, focusX, focusY);
-        zoomM.postConcat(z);
+        if (Math.abs(df - 1f) < 0.00001f) return;
+        // the content point under the focus stays under the focus:  t' = f + df * (t - f)
+        zoomTx = focusX + df * (zoomTx - focusX);
+        zoomTy = focusY + df * (zoomTy - focusY);
         zoom = target;
-        applyCrop();
+        if (zoom <= MIN_ZOOM + 0.0001f) { zoom = MIN_ZOOM; zoomTx = 0f; zoomTy = 0f; }
+        else clampZoomPan();
+        scheduleZoomApply();
     }
 
-    /** Back to the original fitted size. */
+    /** v7.8: two-finger drag while zoomed — move the picture with the fingers. No-op at 1x. */
+    public void panZoomBy(float dx, float dy) {
+        if (zoom <= MIN_ZOOM + 0.0001f) return;
+        if (dx == 0f && dy == 0f) return;
+        if (zoomAnim != null) cancelZoomAnim();
+        zoomTx += dx; zoomTy += dy;
+        clampZoomPan();
+        scheduleZoomApply();
+    }
+
+    private void animateZoomTo(float toZoom, float toTx, float toTy, long durMs) {
+        cancelZoomAnim();
+        final float z0 = zoom, x0 = zoomTx, y0 = zoomTy;
+        if (Math.abs(toZoom - z0) < 0.0005f && Math.abs(toTx - x0) < 0.5f && Math.abs(toTy - y0) < 0.5f) {
+            zoom = toZoom; zoomTx = toTx; zoomTy = toTy; applyZoomProps();
+            return;
+        }
+        final android.animation.ValueAnimator va = android.animation.ValueAnimator.ofFloat(0f, 1f);
+        va.setDuration(durMs);
+        va.setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f));
+        va.addUpdateListener(new android.animation.ValueAnimator.AnimatorUpdateListener() {
+            @Override public void onAnimationUpdate(android.animation.ValueAnimator an) {
+                if (zoomAnim != an) return;
+                float t = ((Float) an.getAnimatedValue()).floatValue();
+                zoom = z0 + (toZoom - z0) * t;
+                zoomTx = x0 + (toTx - x0) * t;
+                zoomTy = y0 + (toTy - y0) * t;
+                if (zoom <= MIN_ZOOM + 0.0001f) { zoom = MIN_ZOOM; zoomTx = 0f; zoomTy = 0f; }
+                applyZoomProps();
+            }
+        });
+        va.addListener(new android.animation.AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(android.animation.Animator a) {
+                if (zoomAnim == va) zoomAnim = null;
+            }
+        });
+        zoomAnim = va;
+        va.start();
+    }
+
+    /** v7.8: fingers lifted — a barely-there zoom (below 1.03x) eases back to the fitted size, a real zoom stays. */
+    public void settleZoom() {
+        if (zoomAnim != null) return;
+        if (zoom > MIN_ZOOM + 0.0001f && zoom < 1.03f) animateZoomTo(MIN_ZOOM, 0f, 0f, 130L);
+    }
+
+    /** Back to the original fitted size (immediately — used when the clip changes). */
     public void resetZoom() {
-        boolean had = zoom != MIN_ZOOM || !zoomM.isIdentity();
-        zoom = MIN_ZOOM;
-        zoomM.reset();
-        if (had) applyCrop();
+        cancelZoomAnim();
+        boolean had = zoom != MIN_ZOOM || zoomTx != 0f || zoomTy != 0f || getScaleX() != 1f || getTranslationX() != 0f || getTranslationY() != 0f;
+        zoom = MIN_ZOOM; zoomTx = 0f; zoomTy = 0f;
+        if (had) applyZoomProps();
+    }
+
+    /** v7.8: the 「还原」 button — glide back to the fitted size instead of snapping. */
+    public void animateResetZoom() {
+        if (zoom > MIN_ZOOM + 0.0001f) animateZoomTo(MIN_ZOOM, 0f, 0f, 190L);
     }
 
     @Override protected void onSizeChanged(int w, int h, int oldw, int oldh) {
@@ -497,6 +625,7 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
     public void destroy() {
         released = true;
         wantPlay = false;
+        cancelZoomAnim();
         progressTick = null;
         frameTick = null;
         main.removeCallbacks(tick);
