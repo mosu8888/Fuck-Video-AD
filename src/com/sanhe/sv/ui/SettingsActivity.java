@@ -159,7 +159,8 @@ public class SettingsActivity extends Activity {
         top.addView(name, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         TextView status = new TextView(this);
         if (logged) status.setText("已登录");
-        else if (hasCookie) status.setText("已保存 · 未检测到登录字段");
+        // v5.3: 只有游客字段（如 B站 的 buvid3 / 小红书 的匿名 web_session）不算已保存 —— 明说未登录、请重新登录
+        else if (hasCookie) status.setText("未登录 · 请重新登录");
         else status.setText("未登录 · 游客");
         status.setTextColor(logged ? 0xFF3DDC84 : (hasCookie ? 0xFFFFB74D : 0xFF8A8A8E));
         status.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
@@ -181,6 +182,10 @@ public class SettingsActivity extends Activity {
             if (t > 0) sb.append("\n获取时间 ").append(new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA).format(new Date(t)));
             String f = store == null ? "" : store.cookieFile(p);
             if (f != null && !f.isEmpty()) sb.append("\n日志文件 sherror/").append(f);
+            if (!logged) {
+                if (Cookies.BV.equals(p)) sb.append("\n（当前只有游客 Cookie，如 buvid3，不含 SESSDATA —— 不算登录，点「重新登录」扫码即可）");
+                else sb.append("\n（当前保存的 Cookie 里没有登录字段 —— 不算登录，请点「重新登录」）");
+            }
         } else {
             sb.append(loggedOrGuestNote(p));
         }

@@ -50,7 +50,7 @@ public class XhsApi {
         String ck = cookie();
         if (ck.isEmpty()) throw new XhsError("小红书需登录：我的 → Cookie → 小红书 → 去登录", true);
         if (Cookies.loginKeyFoundPublic(PLATFORM, ck) == null)
-            throw new XhsError("小红书需登录：我的 → Cookie → 小红书 → 去登录", true);
+            throw new XhsError("小红书的 Cookie 不是登录态（游客会话）：请到 我的 → Cookie → 小红书 → 去登录，登录成功后会自动返回", true);
     }
 
     /** Maps an API error code onto the message shown on the page. */
@@ -71,6 +71,10 @@ public class XhsApi {
         requireLogin();
         String web = null;
         try { web = com.sanhe.sv.net.XhsWebFeed.nextFeedJson(16000L); } catch (Throwable t) { web = null; }
+        if (web == null && com.sanhe.sv.net.XhsWebFeed.lastWasLoginRedirect()) {
+            // v5.1: 页面被跳到登录墙 = cookie 不是登录态（游客/过期）。直连接口在未登录下必然失败，直接如实提示，不再空等。
+            throw new XhsError("小红书要求重新登录：当前 Cookie 不是登录态或已过期。请到 我的 → Cookie → 小红书 → 去登录，登录成功会自动返回（不要用游客状态）", true);
+        }
         if (web != null && !web.isEmpty()) {
             try {
                 List<Item> got = parseText(web, "data", "feeds", true);

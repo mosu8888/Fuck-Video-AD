@@ -84,6 +84,40 @@ public class Store {
         return false;
     }
 
+    // ---------- v5.3: 冷启动快启缓存（本机，仅记住「上次真正出画面」的那条：视频信息 + 当时的播放地址） ----------
+    /** 出首帧时记下这条视频和实际起播用的地址；下次冷启动先拿它直接起播，不用等列表接口。 */
+    public synchronized void saveQuickStart(Item it, String url) {
+        if (it == null || url == null || !url.startsWith("http") || it.id == null || it.id.isEmpty()) return;
+        try {
+            JSONObject o = it.toJson();
+            o.put("qsUrl", url);
+            sp.edit().putString("qs_" + it.platform, o.toString()).putLong("qs_t_" + it.platform, System.currentTimeMillis()).apply();
+        } catch (Throwable ignored) {}
+    }
+
+    /** 取快启缓存；超过 maxAgeMs 或地址里的签名快过期（<60s）就不要了，返回 null。 */
+    public synchronized Item quickStart(String platform, long maxAgeMs) {
+        try {
+            String s = sp.getString("qs_" + platform, "");
+            if (s == null || s.isEmpty()) return null;
+            long t = sp.getLong("qs_t_" + platform, 0L);
+            long now = System.currentTimeMillis();
+            if (t <= 0 || now - t > maxAgeMs || now < t - 60000L) return null;
+            JSONObject o = new JSONObject(s);
+            Item it = Item.fromJson(o);
+            String url = o.optString("qsUrl", "");
+            if (url.isEmpty() || it.id.isEmpty()) return null;
+            long exp = com.sanhe.sv.net.MediaUrls.expiresAtMs(url);
+            if (exp > 0 && exp - now < 60000L) return null;
+            it.playUrl = url;
+            return it;
+        } catch (Throwable e) { return null; }
+    }
+
+    public synchronized void clearQuickStart(String platform) {
+        sp.edit().remove("qs_" + platform).remove("qs_t_" + platform).apply();
+    }
+
     /** Toggles like. Returns true if the item is liked after the call. */
     public synchronized boolean toggleLike(Item it) {
         JSONArray a = likedArray();
@@ -243,6 +277,14 @@ public class Store {
     }
 
     public synchronized int watchedCount(String platform) { return wset(platform).size(); }
+
+    /** v5.1: 后台线程预热 —— 把喜欢列表与各平台的已看集合提前读进内存，免得第一次 bind 时在主线程读盘/拆串。 */
+    public synchronized void warm() {
+        try { likedArray(); } catch (Throwable ignored) {}
+        for (String p : new String[]{"dy", "ks", "bv", "xhs", "dylive", "kslive", "bvlive"}) {
+            try { wset(p); } catch (Throwable ignored) {}
+        }
+    }
 
     public synchronized void clearWatched() {
         watchedMem.clear();

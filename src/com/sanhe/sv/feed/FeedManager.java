@@ -95,6 +95,8 @@ public class FeedManager {
         }
         if (items.isEmpty()) { load(6); return; }
         int remaining = items.size() - 1 - index;
+        // v5.3: 队列里只有冷启动快启那 1 条时，后台仍按首批 6 条去拉，节奏不变
+        if (remaining <= 0 && items.size() == 1) { load(6); return; }
         if (remaining <= 3) load(3);     // v3.3: 6 -> 3 rhythm: the next batch starts as soon as the viewer reaches the 3rd-to-last clip
     }
 

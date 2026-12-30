@@ -59,7 +59,8 @@ public final class Prefetcher {
         this.disabled = "bv".equals(platform);   // v2.6: B站 clips are 60–250 MB mp4s -> play straight from the CDN, do not cache them
         String ns = namespace == null ? "" : namespace.trim();
         this.dir = new File(app.getCacheDir(), "vpf_" + platform + (ns.isEmpty() ? "" : "_" + ns));
-        LocalStream.init(app);                    // v2.5: loopback streaming out of the prefetch dir
+        // v5.1: LocalStream.init 只在第一次真正要预取时才做（见 loop()）：它要 bind 一个本地 ServerSocket，
+        // 以前在构造时（主线程、每个 tab 一次）就跑，会拖慢冷启动建页。
         // v4.0: the leftover-file wipe moved off the constructor (it runs on the UI thread while the feed starts);
         // the worker thread does it once before its first download.
         needWipe = true;
@@ -231,6 +232,7 @@ public final class Prefetcher {
     }
 
     private void loop(int myGen) {
+        if (!disabled) { try { LocalStream.init(app); } catch (Throwable ignored) {} }   // v5.1: 后台线程里再起本地回环服务
         while (true) {
             Item task;
             synchronized (lock) {

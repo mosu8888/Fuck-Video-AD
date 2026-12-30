@@ -11,16 +11,18 @@ public class SvApp extends Application {
         try { Diag.install(this); } catch (Throwable ignored) {}
         Diag.log("App", "onCreate");
         com.sanhe.sv.diag.Diag.boot("App.onCreate");
-        try { com.sanhe.sv.ui.ImageLoader.init(this); } catch (Throwable ignored) {}       // v4.7: cover disk cache dir (no I/O yet)
-        try { com.sanhe.sv.data.GuestCache.init(this); } catch (Throwable ignored) {}        // v4.7: cached guest tokens (loaded lazily off the main thread)
-        // v4.0: warm the shared prefs on a worker thread so the first main-thread read does not touch the disk
+        // v5.1: 冷启动重活全部丢到后台线程：SharedPreferences 预热、封面缓存目录、游客 token 缓存、已看/喜欢记录
+        // （都只是建对象/读盘，不碰网络；之前 ImageLoader.init 与 GuestCache.init 的 getSharedPreferences 是在主线程做的）
         try {
             final android.content.Context c = getApplicationContext();
             Thread t = new Thread(new Runnable() { @Override public void run() {
+                try { com.sanhe.sv.ui.ImageLoader.init(c); } catch (Throwable ignored) {}
+                try { com.sanhe.sv.data.GuestCache.init(c); } catch (Throwable ignored) {}
                 try { com.sanhe.sv.data.Store.get(c); } catch (Throwable ignored) {}
                 try { com.sanhe.sv.data.LocalStream.init(c); } catch (Throwable ignored) {}
-                try { com.sanhe.sv.data.GuestCache.get("warm", ""); } catch (Throwable ignored) {}   // v4.7: read the guest-token prefs file off the main thread
-                com.sanhe.sv.diag.Diag.boot("bg warm-up (Store + LocalStream) done");
+                try { com.sanhe.sv.data.GuestCache.get("warm", ""); } catch (Throwable ignored) {}
+                try { com.sanhe.sv.data.Store.get().warm(); } catch (Throwable ignored) {}
+                com.sanhe.sv.diag.Diag.boot("bg warm-up (Store + watched + LocalStream) done");
             }}, "boot-warm");
             t.setDaemon(true);
             t.start();

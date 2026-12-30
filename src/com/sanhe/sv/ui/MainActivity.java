@@ -275,6 +275,26 @@ public class MainActivity extends Activity implements FeedPage.Host {
         });
         updateBottomIcons();
         select(0);
+        // v5.1: 启动页不再等首批推荐 / 首帧 —— 第一帧画面（底部平台栏 + 「正在加载…」占位）画出来就滑走。
+        // 只保留 260ms 的最短展示（防闪一下）；网络、解析、起播全部在主页里异步继续。
+        try {
+            final android.view.ViewTreeObserver vto = rootView.getViewTreeObserver();
+            vto.addOnPreDrawListener(new android.view.ViewTreeObserver.OnPreDrawListener() {
+                private boolean hit = false;
+                @Override public boolean onPreDraw() {
+                    // v5.3: 这个回调每画一帧都会来 —— 之前 vto.isAlive() 在派发中为 false、监听器没摘掉，
+                    // 结果每帧都打一条 [Boot] first draw 并重复 post dismissSplash，日志被刷屏两千行、把别的诊断全冲掉。
+                    if (hit) return true;
+                    hit = true;
+                    try { rootView.getViewTreeObserver().removeOnPreDrawListener(this); } catch (Throwable ignored) {}
+                    long shown = android.os.SystemClock.uptimeMillis() - splashStartUptime;
+                    long wait = Math.max(0L, 260L - shown);
+                    com.sanhe.sv.diag.Diag.boot("first draw (+" + shown + "ms after splash) -> splash leaves in " + wait + "ms");
+                    uiTick.postDelayed(new Runnable() { @Override public void run() { dismissSplash(); } }, wait);
+                    return true;
+                }
+            });
+        } catch (Throwable ignored) {}
     }
 
     /** v3.4: polls the first tab while the launch screen is showing. */
@@ -319,8 +339,9 @@ public class MainActivity extends Activity implements FeedPage.Host {
         // v4.0: build the other two tabs in the background order (nicely staggered) now that the feed is visible
         // v4.7: 250/900 -> 1200/2600 ms after the splash is gone, so building the other two tabs no longer
         // competes with the first clip's start and first seconds of playback
-        uiTick.postDelayed(new Runnable() { @Override public void run() { ensurePage(1); } }, 1200);
-        uiTick.postDelayed(new Runnable() { @Override public void run() { ensurePage(2); } }, 2600);
+        // v5.1: 启动页现在很早滑走，另两个 tab 的建页再往后放一点（2.0s / 3.8s），不和首批解析、首帧抢主线程
+        uiTick.postDelayed(new Runnable() { @Override public void run() { ensurePage(1); } }, 2000);
+        uiTick.postDelayed(new Runnable() { @Override public void run() { ensurePage(2); } }, 3800);
     }
 
     /** v4.0: build a tab's page on first need (tab 0 at once, the others after the splash). */

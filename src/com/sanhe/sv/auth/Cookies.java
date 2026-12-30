@@ -25,14 +25,15 @@ import java.util.Map;
 public final class Cookies {
     private Cookies() {}
 
-    public static final String DY = "dy", KS = "ks", BV = "bv", XHS = "xhs";
-    public static final String[] PLATFORMS = {DY, KS, BV, XHS};
+    public static final String DY = "dy", KS = "ks", BV = "bv", XHS = "xhs", WB = "wb";
+    public static final String[] PLATFORMS = {DY, KS, BV, XHS, WB};
 
     public static String label(String p) {
         if (DY.equals(p)) return "抖音";
         if (KS.equals(p)) return "快手";
         if (BV.equals(p)) return "B站";
         if (XHS.equals(p)) return "小红书";
+        if (WB.equals(p)) return "微博";
         return p;
     }
 
@@ -42,6 +43,7 @@ public final class Cookies {
         if (KS.equals(p)) return "kuaishou";
         if (BV.equals(p)) return "bilibili";
         if (XHS.equals(p)) return "xhs";
+        if (WB.equals(p)) return "weibo";
         return "other";
     }
 
@@ -60,6 +62,8 @@ public final class Cookies {
         if (KS.equals(p)) return "https://m.kuaishou.com/";
         if (BV.equals(p)) return "https://passport.bilibili.com/login";
         if (XHS.equals(p)) return "https://www.xiaohongshu.com/explore";
+        // v5.0: 微博 —— passport 统一登录页（手机 UA），登录后跳回 m.weibo.cn
+        if (WB.equals(p)) return "https://passport.weibo.com/sso/signin?entry=miniblog&source=miniblog&url=https%3A%2F%2Fm.weibo.cn%2F";
         return "about:blank";
     }
 
@@ -68,6 +72,7 @@ public final class Cookies {
         if (KS.equals(p)) return "https://www.kuaishou.com/";
         if (DY.equals(p)) return "https://www.douyin.com/";
         if (XHS.equals(p)) return "https://www.xiaohongshu.com/";
+        if (WB.equals(p)) return "https://m.weibo.cn/";
         return "";
     }
 
@@ -95,8 +100,12 @@ public final class Cookies {
                 "https://www.iesdouyin.com/", "https://passport.douyin.com/", "https://sso.douyin.com/", "https://www.douyin.com/login_page"};
         if (KS.equals(p)) return new String[]{"https://www.kuaishou.com/", "https://m.kuaishou.com/", "https://v.m.kuaishou.com/",
                 "https://passport.kuaishou.com/", "https://id.kuaishou.com/", "https://live.kuaishou.com/"};
-        if (BV.equals(p)) return new String[]{"https://www.bilibili.com/", "https://passport.bilibili.com/", "https://m.bilibili.com/"};
+        // v5.3: B站 SESSDATA / DedeUserID / bili_jct 都在 .bilibili.com 域（HttpOnly），www / passport / api / m 站各扫一遍
+        if (BV.equals(p)) return new String[]{"https://www.bilibili.com/", "https://passport.bilibili.com/", "https://passport.bilibili.com/login",
+                "https://api.bilibili.com/", "https://m.bilibili.com/", "https://www.bilibili.com/account/history"};
         if (XHS.equals(p)) return new String[]{"https://www.xiaohongshu.com/", "https://www.xiaohongshu.com/explore", "https://edith.xiaohongshu.com/", "https://m.xiaohongshu.com/"};
+        if (WB.equals(p)) return new String[]{"https://m.weibo.cn/", "https://weibo.com/", "https://www.weibo.com/", "https://passport.weibo.com/",
+                "https://login.sina.com.cn/", "https://h5.video.weibo.com/", "https://video.weibo.com/"};
         return new String[0];
     }
 
@@ -105,8 +114,9 @@ public final class Cookies {
         // v5.0: 抖音认 sessionid/sessionid_ss/sid_tt/uid_tt 任一；快手认 web_st/web_ph/userId/passToken 任一
         if (DY.equals(p)) return new String[]{"sessionid", "sessionid_ss", "sid_tt", "uid_tt"};
         if (KS.equals(p)) return new String[]{"kuaishou.server.web_st", "kuaishou.server.web_ph", "userId", "passToken"};
-        if (BV.equals(p)) return new String[]{"SESSDATA"};
+        if (BV.equals(p)) return new String[]{"SESSDATA", "DedeUserID", "bili_jct"};
         if (XHS.equals(p)) return new String[]{"web_session"};
+        if (WB.equals(p)) return new String[]{"SUB", "SUBP", "SSOLoginState", "ALF"};
         return new String[0];
     }
 
@@ -116,6 +126,7 @@ public final class Cookies {
         if (KS.equals(p)) return new String[]{"kuaishou.server.web_st", "kuaishou.server.web_ph", "userId", "passToken", "did", "kuaishou.smart_captcha"};
         if (BV.equals(p)) return new String[]{"SESSDATA", "bili_jct", "DedeUserID", "buvid3"};
         if (XHS.equals(p)) return new String[]{"web_session", "a1", "webId", "xsecuid"};
+        if (WB.equals(p)) return new String[]{"SUB", "SUBP", "SSOLoginState", "ALF", "XSRF-TOKEN", "_T_WM", "M_WEIBOCN_PARAMS"};
         return new String[0];
     }
 
@@ -133,6 +144,26 @@ public final class Cookies {
 
     static String loginKeyFound(String p, String header) {
         Map<String, String> m = parse(header);
+        if (XHS.equals(p)) {
+            // v5.1: 小红书给游客也下发匿名 web_session（以 030037 开头），旧判定把游客当已登录，
+            // 结果隐藏 WebView 打开 /explore 仍被跳到登录页、一条 feed 都截不到（黑屏）。
+            // 真登录：cookie 里有 xsecuid，或 web_session 已换成非游客会话（不以 030037 开头）。
+            String xsec = m.get("xsecuid");
+            if (xsec != null && !xsec.isEmpty()) return "xsecuid";
+            String ws = m.get("web_session");
+            if (ws == null || ws.isEmpty()) return null;
+            if (ws.startsWith("030037")) return null;
+            return "web_session";
+        }
+        if (BV.equals(p)) {
+            // v5.3: 游客也会拿到 buvid3/buvid4 等字段 —— 只有真正的登录回调才写 SESSDATA（HttpOnly, .bilibili.com）。
+            // 光有 buvid3 不算登录；没有 SESSDATA 时，DedeUserID + bili_jct 两个都在才认。
+            String sd = m.get("SESSDATA");
+            if (sd != null && !sd.isEmpty()) return "SESSDATA";
+            String du = m.get("DedeUserID"), jc = m.get("bili_jct");
+            if (du != null && !du.isEmpty() && jc != null && !jc.isEmpty()) return "DedeUserID";
+            return null;
+        }
         for (String k : loginKeys(p)) {
             String v = m.get(k);
             if (v != null && !v.isEmpty()) return k;
@@ -142,6 +173,9 @@ public final class Cookies {
 
     /** Public alias used by the UI. */
     public static String loginKeyFoundPublic(String p, String header) { return loginKeyFound(p, header); }
+
+    /** v5.3: the login cookie names checked for this platform (public alias for the login page). */
+    public static String[] loginKeysPublic(String p) { return loginKeys(p); }
 
     /** The interesting cookie names that are present, e.g. "web_session, a1, webId". */
     public static String keyFields(String p, String header) {
@@ -174,6 +208,7 @@ public final class Cookies {
         LinkedHashMap<String, String> all = new LinkedHashMap<>();
         try {
             CookieManager cm = CookieManager.getInstance();
+            try { cm.flush(); } catch (Throwable ignored) {}   // v5.3: 先把 WebView 的 cookie 落盘再读
             for (String url : domains(p)) {
                 String c = null;
                 try { c = cm.getCookie(url); } catch (Throwable ignored) {}
@@ -204,6 +239,14 @@ public final class Cookies {
         LinkedHashMap<String, String> m = collectFromWeb(ctx, p);
         if (m.isEmpty()) return "";
         String h = join(m);
+        // v5.3: 只有游客字段（如 B站 的 buvid3）时，绝不用它覆盖之前已经有效的登录 Cookie
+        if (loginKeyFound(p, h) == null) {
+            String prev = header(p);
+            if (loginKeyFound(p, prev) != null) {
+                Diag.log("Cookies", "save " + p + " skipped: guest-only jar would overwrite a valid login cookie");
+                return prev;
+            }
+        }
         Store s = Store.get(ctx);
         if (s != null) s.setCookie(p, h);
         String path = writeLog(ctx, p, h);

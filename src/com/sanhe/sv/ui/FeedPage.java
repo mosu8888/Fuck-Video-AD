@@ -122,6 +122,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     private LinearLayout stateBox;
     private String xhsLastCookie = "";      // v4.8: cookie seen on the last 小红书 onShow()
     private TextView stateText;
+    private TextView loadHint;      // v5.1: 启动骨架占位文字（加载第一批时显示在画面中央，不挡手势）
     private FrameLayout loadBadge;      // centre spinner in a white translucent rounded box (no text)
     private FrameLayout peekLoadBadge;  // same badge on the neighbour placeholder while the next batch loads
     private TextView authorView;
@@ -219,6 +220,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     private String showingKey = null;
     private boolean visible = false;
     private boolean userPaused = false;
+    private boolean bgWasPlaying = false;   // v5.2: the clip was playing when the app went to the background -> resume on return
     private boolean frameShown = false;   // current clip has already painted its first frame
     private boolean buffering = false;    // player reports buffering
     private int bottomInset = 0;
@@ -259,6 +261,10 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     // v2.5: author profile page mode + clip we started from (its own replay is always allowed once)
     private boolean profileMode = false;
     private String seedKey = "";
+    // v5.3: 冷启动快启 —— 上一次出过画面的那条视频 + 起播地址（本机缓存，30 分钟内有效）
+    private static final long QUICK_START_MS = 30L * 60 * 1000;
+    private String lastHandedUrl = "";
+    private boolean quickSeeded = false;
     private boolean dyMain = false;      // v3.2: the 小抖 tab's own home feed (video + live toggle live here)
     private boolean liveTab = false;     // v3.4: 小抖 / 小快 / 小B home feeds all get a 看直播 toggle
 
@@ -306,9 +312,32 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
                 // v5.0: 登录后优先用隐藏 WebView 打开已登录的抖音推荐页，截获页面自己签名的 tab/feed 响应
                 //（跟账号兴趣相关）；截不到/超时就退回下面的通用 tab/feed，并写日志。
                 if (com.sanhe.sv.net.DouyinWebFeed.usable()) {
+                    // v5.4: 网页截获要是没抓住，之前要空等 14 s 才退回通用接口（日志里首条 15 s 就是这么来的）。
+                    // 现在只给网页截获 2.5 s 的优先窗口：截到就用（跟着账号兴趣走）；没截到先用通用 tab/feed 起播，
+                    // 通用接口也失败再回头等网页截获剩下的时间。
+                    try {
+                        String body = com.sanhe.sv.net.DouyinWebFeed.nextFeedJson(2500L);
+                        if (body != null) {
+                            List<Item> got = com.sanhe.sv.net.DouyinApi.parseWebBody(body);
+                            if (got != null && !got.isEmpty()) {
+                                com.sanhe.sv.diag.Diag.log("DyWeb", "feed ok items=" + got.size());
+                                return got;
+                            }
+                        }
+                        com.sanhe.sv.diag.Diag.log("DyWeb", "web feed not captured in 2.5s, racing generic tab/feed");
+                    } catch (Throwable t) {
+                        com.sanhe.sv.diag.Diag.log("sherror", "dy web feed failed: " + t + ", fallback to generic tab/feed");
+                    }
+                }
+                List<Item> first = null;
+                Throwable firstErr = null;
+                try { first = api.feed(); } catch (Throwable t) { firstErr = t; }
+                if (first != null && !first.isEmpty()) return first;
+                if (com.sanhe.sv.net.DouyinWebFeed.usable()) {
+                    // 通用接口也空手：再给网页截获一点时间（已登录时这条通常才是跟账号兴趣相关的推荐）
                     try {
                         for (int k = 0; k < 2; k++) {
-                            String body = com.sanhe.sv.net.DouyinWebFeed.nextFeedJson(k == 0 ? 14000L : 7000L);
+                            String body = com.sanhe.sv.net.DouyinWebFeed.nextFeedJson(k == 0 ? 6000L : 5000L);
                             if (body == null) break;
                             List<Item> got = com.sanhe.sv.net.DouyinApi.parseWebBody(body);
                             if (got != null && !got.isEmpty()) {
@@ -316,12 +345,12 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
                                 return got;
                             }
                         }
-                        com.sanhe.sv.diag.Diag.log("sherror", "dy web feed empty/timeout, fallback to generic tab/feed");
                     } catch (Throwable t) {
-                        com.sanhe.sv.diag.Diag.log("sherror", "dy web feed failed: " + t + ", fallback to generic tab/feed");
+                        com.sanhe.sv.diag.Diag.log("sherror", "dy web feed failed: " + t);
                     }
                 }
-                return api.feed();
+                if (firstErr != null) throw (firstErr instanceof Exception ? (Exception) firstErr : new Exception(firstErr));
+                return first;
             } };
         } else if ("ks".equals(platform)) {
             final KsApi api = new KsApi();
@@ -380,6 +409,17 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             if ("dy".equals(platform)) DouyinApi.upgradeLegacy(seed);
             seedKey = seed.key();
             mgr.seed(seed);
+        } else if (customSrc == null && !profileMode && !"dylive".equals(platform) && !"kslive".equals(platform) && !"bvlive".equals(platform)) {
+            // v5.3: 冷启动先把上次那条 + 起播地址塞进队列（不等网络）。onShow 时直接 bind/setSource，
+            // 启动页还在时播放器就开始 prepare；列表接口在后台跑完再把后面的队列补上。
+            try {
+                Item q = store.quickStart(platform, QUICK_START_MS);
+                if (q != null) {
+                    quickSeeded = true;
+                    videoMgr.seed(q);
+                    com.sanhe.sv.diag.Diag.boot("quickstart seed " + platform + " key=" + q.key());
+                }
+            } catch (Throwable ignored) {}
         }
     }
 
@@ -413,6 +453,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         boolean hostBar = host != null && host.showsLoadingInIconBar() && !landscapeNow;
         if (host != null) host.onLoadingState(visible && show && !landscapeNow);
         loadBadge.setVisibility(show && !hostBar ? VISIBLE : GONE);
+        if (loadHint != null) loadHint.setVisibility(show && mgr.current() == null ? VISIBLE : GONE);   // v5.1
     }
 
     /** Bottom transient line: only error messages stay as words; loading states use the spinner badge instead. */
@@ -727,8 +768,16 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
                 }});
             }
             @Override public void onFirstFrame() {
-                com.sanhe.sv.diag.Diag.boot("first frame");
+                com.sanhe.sv.diag.Diag.boot("first frame" + (quickSeeded ? " (quickstart)" : ""));
                 frameShown = true; buffering = false; videoError = false;
+                // v5.3: 记下这次真正出画面的那条 + 起播地址，下次冷启动直接起播
+                if (!liveMode && !profileMode && seedKey.isEmpty()) {
+                    try {
+                        Item qi = mgr == null ? null : mgr.current();
+                        if (qi != null && qi.key().equals(showingKey) && lastHandedUrl != null && lastHandedUrl.startsWith("http"))
+                            store.saveQuickStart(qi, lastHandedUrl);
+                    } catch (Throwable ignored) {}
+                }
                 liveUserSwitch = false; liveSwitchTries = 0;
                 resumeMs = 0;                                // v3.5: the resumed position has been reached
                 cancelWatchdog();
@@ -966,6 +1015,17 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             if (mobileBlocked && NetState.isMobile(getContext())) { askMobile(); return; }   // v4.9: ask again
             if (mgr.error != null || mgr.ended) { mgr.retry(); }
         }});
+
+        // v5.1: 启动骨架占位 —— 启动页不再等首批网络结果，滑走后这里显示「正在加载…」（不接收触摸，手势照常）
+        loadHint = new TextView(c);
+        loadHint.setText("正在加载…");
+        loadHint.setTextColor(0x99FFFFFF);
+        loadHint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        loadHint.setGravity(Gravity.CENTER);
+        loadHint.setClickable(false);
+        loadHint.setFocusable(false);
+        loadHint.setVisibility(GONE);
+        content.addView(loadHint, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER));
 
         // centre loading badge (white translucent rounded box + spinner icon only, never takes touches)
         loadBadge = makeLoadingBadge();
@@ -1640,7 +1700,13 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             askMobile();
         } else {
             onNetworkGate();
+            // v5.2: coming back from the background on Wi-Fi (or on mobile data already agreed to) — the page was
+            // only frozen by onHide(), so continue the SAME clip from where it stopped (never restart / skip).
+            if (bgWasPlaying && visible && !needMobileConsent() && !blocked() && !userPaused && mgr.current() != null) {
+                video.play();
+            }
         }
+        bgWasPlaying = false;
         // v4.2: if the clip failed while this tab was in the background (no error report is written then),
         // retry the link / glide on to the next one right away instead of showing a dead frame for 20 s.
         if (!frameShown && videoError && showingKey != null && !refreshing && !mgr.loading) onClipUnplayable(showingKey);
@@ -1723,6 +1789,8 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
 
     public void onHide() {
         boolean was = visible;
+        // v5.2: remember whether the clip was running so onShow() can continue it (Wi-Fi / already-agreed mobile data)
+        bgWasPlaying = visible && !userPaused && !blocked() && mgr != null && mgr.current() != null && (video.isPlaying() || frameShown);
         visible = false;
         mobileBlocked = false; pausedByGate = false;   // v5.0: mobileOk survives a tab switch / trip to the background
         // v3.2: only a page that was actually on screen may clear the host's indicators — otherwise
@@ -2530,6 +2598,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         }
         video.setLooping(!liveMode);                // v3.3: live rooms stop at the end instead of looping a stale buffer
         com.sanhe.sv.diag.Diag.log("Feed", "start " + it.platform + " key=" + showingKey + " cached=" + (cached != null) + " live=" + liveMode);
+        lastHandedUrl = first;
         video.setSource(first, playingCached ? null : vh);   // hides the old clip's frame until the new one renders (and resets zoom to 1x)
         com.sanhe.sv.diag.Diag.boot("setSource done cached=" + playingCached);
         updateZoomUi();
@@ -2557,6 +2626,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         moreText.setVisibility(GONE);
         video.setStartPositionMs(resumeMs);          // v3.5: resume position (0 for a normal start)
         com.sanhe.sv.diag.Diag.log("Feed", "startUrl key=" + showingKey + " resumeMs=" + resumeMs);
+        lastHandedUrl = url == null ? "" : url;
         video.setSource(url, videoHeaders());
         if (visible && !userPaused && !blocked()) video.play();
         updateLoadingBadge();
@@ -3314,7 +3384,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         likeIcon.setActive(false);
         popIcon(dislikeIcon, dislikeIcon.getParent() instanceof View ? (View) dislikeIcon.getParent() : dislikeIcon, 1.5f);
         burstFrom(dislikeIcon, false);
-        toast("垃圾！不再推这个作者和话题");
+        toast("不再推荐");   // v5.3: 用户要求「垃圾」后的提示改成这三个字
         main.postDelayed(new Runnable() { @Override public void run() {
             if (mgr.current() == it) goNext();
         }}, 320);

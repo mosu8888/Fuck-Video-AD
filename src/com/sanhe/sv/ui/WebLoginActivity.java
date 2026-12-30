@@ -45,6 +45,18 @@ public class WebLoginActivity extends Activity {
     private String curTitle = "";
     private boolean fellBack = false;     // v5.0: 快手首页被风控拦截时已切到备用首页
     private boolean loggedOnce = false;
+    private String baseLoginFp = "";       // v5.3: login-key fingerprint already in the WebView jar before this login opened
+    private boolean riskHinted = false;    // v5.3: B站 风控/验证码提示只给一次
+    private boolean waitHinted = false;    // v5.3: "still no login field" hint only once
+    private final Runnable waitHint = new Runnable() { @Override public void run() {
+        if (done || waitHinted) return;
+        waitHinted = true;
+        if (Cookies.loginKeyFoundPublic(platform, Cookies.join(Cookies.collectFromWeb(WebLoginActivity.this, platform))) != null) return;
+        if ("bv".equals(platform)) {
+            hint.setText("还没检测到登录字段（SESSDATA）。如果页面已显示登录成功，请点右下角「已登录，保存并返回」；如果一直卡在验证码，请在页面里改用「扫码登录」。");
+            hint.setBackgroundColor(0xFFFFF3CD);
+        }
+    }};
     private final Handler h = new Handler(Looper.getMainLooper());
     private final Runnable poll = new Runnable() {
         @Override public void run() {
@@ -91,6 +103,8 @@ public class WebLoginActivity extends Activity {
         hint = new TextView(this);
         if ("ks".equals(platform)) {
             hint.setText("在下面这个网页里登录「" + label + "」。进页面后点页面里的「登录」，登录完成会自动返回。（检测字段：" + Cookies.primaryKey(platform) + "）");
+        } else if ("bv".equals(platform)) {
+            hint.setText("在下面这个网页里登录「B站」。登录成功（出现 SESSDATA）会自动返回。若密码登录一直转圈或弹验证码过不去，请点页面上的「扫码登录」用 B站 手机客户端扫码。只拿到 buvid3 这类游客字段不算登录。");
         } else hint.setText("在下面这个网页里登录「" + label + "」。登录成功后会自动返回，并提示「已获取登录信息」。（检测字段：" + Cookies.primaryKey(platform) + "）");
         hint.setTextColor(0xFF444444);
         hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
@@ -157,6 +171,17 @@ public class WebLoginActivity extends Activity {
                     }
                     return;
                 }
+                // v5.3: B站 登录页风控 / 验证码 —— 提示改扫码登录，并写一份 sherror 记录（URL + 字段名，不含值）
+                if ("bv".equals(platform) && looksRisk(url, curTitle) && !riskHinted) {
+                    riskHinted = true;
+                    Diag.log("WebLogin", "bv risk page url=" + url + " title=" + curTitle);
+                    hint.setText("B站 弹出了验证/风控页面，密码登录可能过不去：请点页面上的「扫码登录」用 B站 手机客户端扫码；扫码后还不自动返回就点右下角「已登录，保存并返回」。");
+                    hint.setBackgroundColor(0xFFFFF3CD);
+                    final String at = url;
+                    new Thread(new Runnable() { @Override public void run() {
+                        Cookies.writeFailLog(WebLoginActivity.this, platform, at, "bilibili risk/captcha page; title=" + curTitle);
+                    }}).start();
+                }
                 h.postDelayed(new Runnable() { @Override public void run() { checkLogin(); } }, 1200);
             }
         });
@@ -196,9 +221,24 @@ public class WebLoginActivity extends Activity {
 
         setContentView(root);
         applyInsets(root);
+        try { baseLoginFp = loginFp(); } catch (Throwable ignored) {}
         web.loadUrl(Cookies.loginUrl(platform));
         Diag.log("WebLogin", "open " + platform + " " + Cookies.loginUrl(platform));
         h.postDelayed(poll, 1500);
+        h.postDelayed(waitHint, 25000);
+    }
+
+    /** v5.3: hash of the login-key values currently in the WebView jar (never logged, never shown). */
+    private String loginFp() {
+        try {
+            LinkedHashMap<String, String> m = Cookies.collectFromWeb(this, platform);
+            StringBuilder sb = new StringBuilder();
+            for (String k : Cookies.loginKeysPublic(platform)) {
+                String v = m.get(k);
+                if (v != null) sb.append(k).append('=').append(v).append(';');
+            }
+            return Integer.toHexString(sb.toString().hashCode()) + ":" + sb.length();
+        } catch (Throwable t) { return ""; }
     }
 
     private void applyInsets(View root) {
@@ -227,8 +267,22 @@ public class WebLoginActivity extends Activity {
             String header = Cookies.join(m);
             if (header.isEmpty()) return;
             boolean in = Cookies.loginKeyFoundPublic(platform, header) != null;
-            if (in) saveNow(false);
+            if (!in) return;
+            if ("bv".equals(platform) && !baseLoginFp.isEmpty() && baseLoginFp.equals(loginFp())) {
+                // 页面上还是打开前就有的那套旧 cookie（可能是上一轮留下的），不是这次登录写的新回调 -> 不自动保存
+                return;
+            }
+            saveNow(false);
         } catch (Throwable t) { Diag.log("WebLogin", "check failed " + t); }
+    }
+
+    /** v5.3: B站 验证码 / 风控页特征（地址或标题）。 */
+    private static boolean looksRisk(String url, String title) {
+        String t = (title == null ? "" : title).toLowerCase();
+        String u = (url == null ? "" : url).toLowerCase();
+        return t.contains("验证") || t.contains("风控") || t.contains("人机") || t.contains("安全")
+                || t.contains("captcha") || t.contains("verify")
+                || u.contains("captcha") || u.contains("geetest") || u.contains("risk") || u.contains("verify");
     }
 
     /** v5.0: 快手安全校验拦截页（标题/地址特征）。 */
@@ -262,12 +316,19 @@ public class WebLoginActivity extends Activity {
         }
         // 真正保存（写本地 + sherror 日志）放在校验通过之后，避免未登录的游客 cookie 覆盖掉原来的登录态
         try { header = Cookies.saveFromWeb(this, platform); } catch (Throwable t) { header = ""; }
+        // v5.1: cookie 变了 -> 丢掉旧的隐藏 WebView（它可能还停在上一次被跳到登录页的地址），下次用新 cookie 重开
+        try {
+            if ("xhs".equals(platform)) com.sanhe.sv.net.XhsWebFeed.reset();
+            else if ("dy".equals(platform)) com.sanhe.sv.net.DouyinWebFeed.reset();
+        } catch (Throwable ignored) {}
         done = true;
         loggedOnce = true;
         h.removeCallbacks(poll);
+        h.removeCallbacks(waitHint);
         try { CookieManager.getInstance().flush(); } catch (Throwable ignored) {}
-        com.sanhe.sv.diag.Diag.log("WebLogin", "saved " + platform + " logged=" + logged + " manual=" + manual);
-        Toast.makeText(this, logged ? "已获取登录信息" : "已保存 Cookie（未检测到登录字段）", Toast.LENGTH_SHORT).show();
+        com.sanhe.sv.diag.Diag.log("WebLogin", "saved " + platform + " logged=" + logged + " manual=" + manual
+                + " fields=" + Cookies.keyFields(platform, Cookies.header(platform)));
+        Toast.makeText(this, logged ? "已获取登录信息" : "未检测到登录字段，没有保存", Toast.LENGTH_SHORT).show();
         try {
             Intent out = new Intent();
             out.putExtra(EXTRA_PLATFORM, platform);
@@ -292,6 +353,7 @@ public class WebLoginActivity extends Activity {
         done = true;
         loggedOnce = true;
         h.removeCallbacks(poll);
+        h.removeCallbacks(waitHint);
         try { if (web != null) { web.stopLoading(); web.destroy(); } } catch (Throwable ignored) {}
         super.onDestroy();
     }

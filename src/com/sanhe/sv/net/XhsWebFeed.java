@@ -38,6 +38,10 @@ public final class XhsWebFeed {
     private static WebView web;
     private static Handler main;
     private static String currentUrl = "";
+    private static String cookieFp = "";                 // v5.1: cookie fingerprint the hidden page was built with
+    private static volatile boolean loginRedirect = false;   // v5.1: page landed on the login wall instead of /explore
+    private static volatile String lastUrl = "";
+    private static volatile boolean lastLoginWall = false;    // v5.1: the most recent nextFeedJson() ended on the login wall
 
     /** Injected before the page's own scripts (onPageStarted) and again on finish as a safety net. */
     private static final String HOOK = "(function(){"
@@ -48,7 +52,8 @@ public final class XhsWebFeed {
             + "try{var _o=XMLHttpRequest.prototype.open,_s=XMLHttpRequest.prototype.send;"
             + "XMLHttpRequest.prototype.open=function(m,u){try{this.__u=u;}catch(e){}return _o.apply(this,arguments);};"
             + "XMLHttpRequest.prototype.send=function(){var x=this;try{x.addEventListener('load',function(){try{if(x.status===200&&want(x.responseText))post('feed',x.responseText);}catch(e){}});}catch(e){}return _s.apply(this,arguments);};}catch(e){}"
-            + "window.__xhsNext=function(){try{window.scrollTo(0,document.body.scrollHeight);window.scrollBy(0,-120);}catch(e){}};"
+            // v5.1: 小红书 explore 是内部滚动容器，window.scrollTo 不一定触发加载 -> 把所有能滚的容器都滚到底并派发 scroll
+            + "window.__xhsNext=function(){try{var all=document.querySelectorAll('*');for(var i=0;i<all.length;i++){var e=all[i];try{if(e.scrollHeight&&e.clientHeight&&e.scrollHeight>e.clientHeight+60&&e.clientHeight>120){e.scrollTop=e.scrollHeight;try{e.dispatchEvent(new Event('scroll'));}catch(_){}}}catch(_){}}try{window.scrollTo(0,document.body.scrollHeight);window.dispatchEvent(new Event('scroll'));}catch(_){}try{window.dispatchEvent(new WheelEvent('wheel',{deltaY:1200,bubbles:true}));}catch(_){}}catch(e){}};"
             + "})();";
 
     private static final class Bridge {
@@ -87,7 +92,15 @@ public final class XhsWebFeed {
                 Diag.log("XhsWeb", "ensureWeb failed " + t);
                 return null;
             }
-            if (!HOME.equals(currentUrl)) openTarget(HOME);
+            // v5.1: 登录后 cookie 变了 -> 重建隐藏页面，确保新 cookie（尤其 web_session）被带上
+            String nowCk = String.valueOf(Cookies.header(XHS_PF));
+            if (!nowCk.equals(cookieFp)) {
+                Diag.log("XhsWeb", "cookie changed, rebuilding hidden page");
+                resetAndWait();
+                try { if (!ensureWeb(ctx)) return null; } catch (Throwable t) { return null; }
+            }
+            lastLoginWall = false;
+            if (!HOME.equals(currentUrl) || loginRedirect) { loginRedirect = false; openTarget(HOME); }
             long deadline = android.os.SystemClock.uptimeMillis() + timeoutMs;
             long lastNudge = 0;
             synchronized (LOCK) {
@@ -96,6 +109,11 @@ public final class XhsWebFeed {
                         String body = captured.get(served);
                         served++;
                         return body;
+                    }
+                    if (loginRedirect) {
+                        lastLoginWall = true;
+                        Diag.log("XhsWeb", "redirected to login wall (" + lastUrl + "), captured=" + captured.size() + " — login cookie missing/expired");
+                        return null;
                     }
                     long now = android.os.SystemClock.uptimeMillis();
                     if (now >= deadline) break;
@@ -106,8 +124,37 @@ public final class XhsWebFeed {
                     try { LOCK.wait(300); } catch (InterruptedException e) { break; }
                 }
             }
-            Diag.log("XhsWeb", "timeout waiting for homefeed, captured=" + captured.size() + " served=" + served);
+            Diag.log("XhsWeb", "timeout waiting for homefeed, captured=" + captured.size() + " served=" + served + " url=" + lastUrl);
             return null;
+        }
+    }
+
+    private static final String XHS_PF = "xhs";
+
+    /** True when the last homefeed attempt ended on xiaohongshu's login wall (cookie not logged in / expired). */
+    public static boolean lastWasLoginRedirect() { return lastLoginWall; }
+
+    /** v5.1: true when the saved cookie carries a real (non-guest) xiaohongshu session. */
+    public static boolean hasRealLogin() {
+        return Cookies.loginKeyFoundPublic(XHS_PF, Cookies.header(XHS_PF)) != null;
+    }
+
+    /** v5.1: blocks until the old hidden WebView is really gone (so the rebuilt one picks up the new cookie). */
+    private static void resetAndWait() {
+        reset();
+        final Object done = new Object();
+        final boolean[] fin = new boolean[1];
+        Handler h = new Handler(Looper.getMainLooper());
+        h.post(new Runnable() { @Override public void run() {
+            synchronized (done) { fin[0] = true; done.notifyAll(); }
+        }});
+        synchronized (done) {
+            long end = android.os.SystemClock.uptimeMillis() + 2000L;
+            while (!fin[0]) {
+                long left = end - android.os.SystemClock.uptimeMillis();
+                if (left <= 0) break;
+                try { done.wait(left); } catch (InterruptedException e) { break; }
+            }
         }
     }
 
@@ -200,19 +247,37 @@ public final class XhsWebFeed {
                 cm.setAcceptCookie(true);
                 cm.setAcceptThirdPartyCookies(w, true);
                 String ck = Cookies.header("xhs");
+                int n = 0;
                 for (java.util.Map.Entry<String, String> e : Cookies.parse(ck).entrySet()) {
-                    String line = e.getKey() + "=" + e.getValue() + "; path=/";
+                    // v5.1: 必须带 domain=.xiaohongshu.com —— 只写 host cookie 时，页面发往 edith.xiaohongshu.com 的
+                    // homefeed 请求不带登录态，页面就会把 /explore 跳到登录页（日志里 captured=0 的直接原因）。
+                    String line = e.getKey() + "=" + e.getValue() + "; domain=.xiaohongshu.com; path=/";
                     cm.setCookie("https://www.xiaohongshu.com/", line);
+                    cm.setCookie("https://edith.xiaohongshu.com/", line);
+                    n++;
                 }
                 cm.flush();
+                Diag.log("XhsWeb", "cookie fields set=" + n + " fp=" + Integer.toHexString(ck.hashCode()));
             } catch (Throwable t) { Diag.log("XhsWeb", "cookie set failed " + t); }
+            cookieFp = String.valueOf(Cookies.header(XHS_PF));
+            loginRedirect = false;
+            lastUrl = "";
             w.setWebViewClient(new WebViewClient() {
                 @Override public void onPageStarted(WebView v, String url, android.graphics.Bitmap fav) {
+                    lastUrl = url == null ? "" : url;
+                    if (url != null && url.contains("/login")) { loginRedirect = true; Diag.log("XhsWeb", "page started on login " + url); }
                     try { v.evaluateJavascript(HOOK, null); } catch (Throwable ignored) {}
                 }
                 @Override public void onPageFinished(WebView v, String url) {
-                    Diag.log("XhsWeb", "page finished " + url);
+                    lastUrl = url == null ? "" : url;
+                    boolean login = url != null && url.contains("/login");
+                    if (login) loginRedirect = true;
+                    Diag.log("XhsWeb", "page finished " + url + (login ? " [LOGIN WALL]" : ""));
                     try { v.evaluateJavascript(HOOK, null); } catch (Throwable ignored) {}
+                    if (!login) {
+                        // 已登录的 explore 页面自己会发 homefeed；若 1.2s 后还没截到，主动催一次滚动
+                        try { v.evaluateJavascript("window.__xhsNext&&window.__xhsNext();", null); } catch (Throwable ignored) {}
+                    }
                 }
             });
             web = w;
