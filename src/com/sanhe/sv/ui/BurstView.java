@@ -64,7 +64,7 @@ public class BurstView extends View {
                 p.vy = (float) Math.sin(ang) * sp - 60 * d;
                 p.kind = BLOB;
                 p.size = (9 + rnd.nextFloat() * 12) * d;
-                int[] cols = {0xFF8B5A2B, 0xFFA0522D, 0xFF6B4423, 0xFFB5651D, 0xFF7A4A1E};
+                int[] cols = {0xFFFFFFFF, 0xFFE2E2E6, 0xFFC4C4C9, 0xFFA8A8AE};   // v4.8: neutral white/grey to match the 垃圾 bin
                 p.color = cols[rnd.nextInt(cols.length)];
                 p.maxLife = 0.6f + rnd.nextFloat() * 0.4f;
                 p.vr = (rnd.nextFloat() - 0.5f) * 400;

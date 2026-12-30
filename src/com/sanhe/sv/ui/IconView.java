@@ -35,7 +35,8 @@ public class IconView extends View {
     @Override protected void onDraw(Canvas cv) {
         float w = getWidth(), h = getHeight();
         if (type == PLAY) { drawPlay(cv, w, h); return; }
-        if (type == HEART || type == POOP) { drawSoftHeart(cv, w, h, type == POOP); return; }
+        if (type == HEART) { drawSoftHeart(cv, w, h, false); return; }
+        if (type == POOP) { drawTrash(cv, w, h); return; }     // v4.8: 垃圾 = lid + handle + tapered bin with three slots
         // plain icon, no outline (v2.1): the scaled-up black copy looked heavy on bright frames
         p.setStyle(Paint.Style.FILL);
         p.setColor(active ? activeColor : inactiveColor);
@@ -67,6 +68,42 @@ public class IconView extends View {
         p.setStyle(Paint.Style.FILL);
         // v3.5: flat glyph like 评论 (no drop shadow / outline) — plain white, red when active
         p.setColor(active ? activeColor : inactiveColor);
+        cv.drawPath(glyph, p);
+    }
+
+    /**
+     * v4.8: 垃圾 (dislike) — a plain white trash can matching the reference picture: a wide rounded lid with a
+     * small rounded handle on top, a tapered body with rounded bottom corners and three rounded vertical slots
+     * punched out of it (so the video shows through, like the teal slots in the reference). Same white as
+     * 评论 / 很赞; turns the shared active red once tapped (same behaviour as before).
+     */
+    private void drawTrash(Canvas cv, float w, float h) {
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(active ? activeColor : inactiveColor);
+        // handle (small rounded nub on the lid)
+        cv.drawRoundRect(new RectF(w * 0.395f, h * 0.045f, w * 0.605f, h * 0.27f), w * 0.06f, w * 0.06f, p);
+        // lid (wide rounded bar)
+        cv.drawRoundRect(new RectF(w * 0.075f, h * 0.205f, w * 0.925f, h * 0.325f), w * 0.06f, w * 0.06f, p);
+        // body: tapered trapezoid, rounded bottom corners
+        float top = h * 0.385f, bot = h * 0.945f;
+        float tL = w * 0.175f, tR = w * 0.825f, bL = w * 0.235f, bR = w * 0.775f;
+        float r = w * 0.055f;
+        Path body = new Path();
+        body.moveTo(tL, top);
+        body.lineTo(tR, top);
+        body.lineTo(bR, bot - r);
+        body.quadTo(bR, bot, bR - r, bot);
+        body.lineTo(bL + r, bot);
+        body.quadTo(bL, bot, bL, bot - r);
+        body.close();
+        // three rounded slots
+        Path slots = new Path();
+        float sw = w * 0.070f, sTop = h * 0.475f, sBot = h * 0.815f;
+        float[] cxs = {w * 0.375f, w * 0.50f, w * 0.625f};
+        for (float cx : cxs) slots.addRoundRect(new RectF(cx - sw / 2f, sTop, cx + sw / 2f, sBot), sw / 2f, sw / 2f, Path.Direction.CW);
+        Path glyph;
+        try { glyph = new Path(); glyph.op(body, slots, Path.Op.DIFFERENCE); } catch (Throwable t) { glyph = body; }
+        if (glyph.isEmpty()) glyph = body;
         cv.drawPath(glyph, p);
     }
 
@@ -126,22 +163,30 @@ public class IconView extends View {
         cv.drawRoundRect(new RectF(r - t, top, r, bot), t * 0.5f, t * 0.5f, p);
     }
 
-    /** "LIVE" broadcast: a centre dot with two signal arcs on each side. */
+    /**
+     * v4.8: 看直播 — a bright red filled circle with bold white "LIVE" lettering, matching the reference
+     * picture (always red on white letters, regardless of active state).
+     */
     private void drawLive(Canvas cv, float w, float h) {
         float cx = w / 2f, cy = h / 2f;
-        cv.drawCircle(cx, cy, w * 0.105f, p);
-        p.setStyle(Paint.Style.STROKE);
-        p.setStrokeCap(Paint.Cap.ROUND);
-        float sw = w * 0.085f;
-        p.setStrokeWidth(sw);
-        RectF r1 = new RectF(cx - w * 0.26f, cy - w * 0.26f, cx + w * 0.26f, cy + w * 0.26f);
-        cv.drawArc(r1, -42, 84, false, p);
-        cv.drawArc(r1, 138, 84, false, p);
-        RectF r2 = new RectF(cx - w * 0.42f, cy - w * 0.42f, cx + w * 0.42f, cy + w * 0.42f);
-        cv.drawArc(r2, -42, 84, false, p);
-        cv.drawArc(r2, 138, 84, false, p);
-        p.setStrokeCap(Paint.Cap.BUTT);
+        float r = Math.min(w, h) * 0.47f;
         p.setStyle(Paint.Style.FILL);
+        p.setColor(0xFFE8192C);
+        cv.drawCircle(cx, cy, r, p);
+
+        p.setColor(Color.WHITE);
+        p.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        p.setTextAlign(Paint.Align.CENTER);
+        p.setTextSize(r * 1.0f);
+        // scale the lettering so "LIVE" spans about 84% of the circle's width
+        float target = r * 1.70f;
+        float tw = p.measureText("LIVE");
+        if (tw > 0f) p.setTextSize(p.getTextSize() * (target / tw));
+        Paint.FontMetrics fm = p.getFontMetrics();
+        float baseY = cy - (fm.ascent + fm.descent) / 2f;
+        cv.drawText("LIVE", cx, baseY, p);
+        p.setTextAlign(Paint.Align.LEFT);
+        p.setTypeface(android.graphics.Typeface.DEFAULT);
     }
 
     /** Video camera: rounded body with the lens triangle on the right. */
