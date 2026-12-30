@@ -65,13 +65,14 @@ public class WebLoginActivity extends Activity {
     private boolean xWaitHinted = false;
     private String lastError = "";
     private int xProbeTries = 0;
+    private int conCount = 0;   // v7.3: X 控制台消息计数（限 40 条，避免刷屏）
     private int gBlockCount = 0;           // v6.5: 被拦掉的 Google/Apple 第三方登录请求数（日志限量）
     private final Runnable waitHint = new Runnable() { @Override public void run() {
         if (done || waitHinted) return;
         waitHinted = true;
         if (Cookies.loginKeyFoundPublic(platform, Cookies.join(Cookies.collectFromWeb(WebLoginActivity.this, platform))) != null) return;
         if ("x".equals(platform)) {
-            hint.setText("还没检测到 auth_token。如果下面页面一直加载不出来或按钮点不动：点底部「浏览器登录」用 Chrome 登录 x.com，回来点「粘贴 Cookie」粘贴；或换 VPN 节点重试，或点上面的「检测登录」。");
+            hint.setText("还没检测到 auth_token。页面一直加载不出来或按钮点不动：换 VPN 节点后点「重试」，或点「检测登录」；也可以在其他浏览器登录 x.com 后点底部「粘贴 Cookie」（auth_token、ct0）。");
             hint.setBackgroundColor(0xFFFFF3CD);
             return;
         }
@@ -143,7 +144,7 @@ public class WebLoginActivity extends Activity {
         } else if ("bv".equals(platform)) {
             hint.setText("在下面这个网页里登录「B站」。登录成功（出现 SESSDATA）会自动返回。若密码登录一直转圈或弹验证码过不去，请点页面上的「扫码登录」用 B站 手机客户端扫码。只拿到 buvid3 这类游客字段不算登录。");
         } else if ("x".equals(platform)) {
-            hint.setText("推荐：点底部「浏览器登录」用 Chrome 登录 x.com，回来点「粘贴 Cookie」粘贴 auth_token 和 ct0。也可以直接在下面网页用 X 账号 + 密码 + 两步验证登录（Google / Apple 登录已屏蔽，别点）。");
+            hint.setText("直接在下面网页用 X 账号（用户名/手机号/邮箱）+ 密码 + 两步验证安全码登录，成功会自动返回。页面上的「使用 Google / Apple 登录」已屏蔽，别点。实在登不上：在别的浏览器登录 x.com 后点底部「粘贴 Cookie」（auth_token、ct0）。");
         } else hint.setText("在下面这个网页里登录「" + label + "」。登录成功后会自动返回，并提示「已获取登录信息」。（检测字段：" + Cookies.primaryKey(platform) + "）");
         if (fresh) hint.setText("已清掉旧的「" + label + "」Cookie。请用另一个账号登录（手机号 / 扫码），登录成功后会自动返回。");
         hint.setTextColor(0xFF444444);
@@ -225,6 +226,8 @@ public class WebLoginActivity extends Activity {
         if ("x".equals(platform)) {
             try { ws.setJavaScriptCanOpenWindowsAutomatically(false); } catch (Throwable ignored) {}
             try { ws.setSupportMultipleWindows(false); } catch (Throwable ignored) {}
+            try { ws.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW); } catch (Throwable ignored) {}
+            try { ws.setGeolocationEnabled(false); } catch (Throwable ignored) {}
         }
         ws.setCacheMode(WebSettings.LOAD_DEFAULT);
         // v4.8: "normal phone browser" user agent — plain WebView UA with "wv" removed
@@ -232,7 +235,8 @@ public class WebLoginActivity extends Activity {
         try {
             String ua = ws.getUserAgentString();
             // v5.0: 快手/B站 用 Chrome 手机 UA（移动版页面）；抖音/小红书 继续电脑 UA
-            if (Cookies.wantsDesktopUa(platform)) ua = Cookies.UA_DESKTOP;
+            // v7.3: X 也用完整桌面 Chrome UA —— 默认 WebView UA（含 wv）会被 X 识别成内置浏览器，登录页只剩灰按钮
+            if (Cookies.wantsDesktopUa(platform) || "x".equals(platform)) ua = Cookies.UA_DESKTOP;
             else ua = Cookies.UA_MOBILE;
             ws.setUserAgentString(ua);
         } catch (Throwable ignored) {}
@@ -367,6 +371,10 @@ public class WebLoginActivity extends Activity {
                     injectXNoThirdPartyLogin();
                     h.postDelayed(new Runnable() { @Override public void run() { injectXNoThirdPartyLogin(); } }, 900);
                     h.postDelayed(new Runnable() { @Override public void run() { injectXNoThirdPartyLogin(); } }, 2500);
+                    // v7.3: 诊断 —— 页面加载后记录 readyState / 按钮 disabled 状态 / __INITIAL_STATE__，排查灰按钮
+                    final String du = url;
+                    h.postDelayed(new Runnable() { @Override public void run() { probeXDiag("t1.5", du); } }, 1500);
+                    h.postDelayed(new Runnable() { @Override public void run() { probeXDiag("t5", du); } }, 5000);
                 }
                 h.postDelayed(new Runnable() { @Override public void run() { checkLogin(); } }, 300);
                 h.postDelayed(new Runnable() { @Override public void run() { checkLogin(); } }, 1200);
@@ -380,6 +388,18 @@ public class WebLoginActivity extends Activity {
             @Override public void onProgressChanged(WebView v, int p) { if (bar != null) bar.setProgress(p); }
             @Override public void onReceivedTitle(WebView v, String title) {
                 if (title != null) curTitle = title;
+            }
+            // v7.3: 把页面控制台报错记进 debug_x 日志（之前看不到 X 登录页 JS 哪里挂了）
+            @Override public boolean onConsoleMessage(android.webkit.ConsoleMessage cm) {
+                try {
+                    if ("x".equals(platform) && cm != null && conCount < 40) {
+                        String m = cm.message() == null ? "" : cm.message();
+                        if (m.length() > 160) m = m.substring(0, 160);
+                        conCount++;
+                        Diag.dlog("x", "login", "console[" + cm.messageLevel() + "] " + Diag.urlForLog(cm.sourceId()) + ":" + cm.lineNumber() + " " + m);
+                    }
+                } catch (Throwable ignored) {}
+                return false;
             }
         });
         root.addView(web, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
@@ -416,30 +436,13 @@ public class WebLoginActivity extends Activity {
             paste.setSingleLine(true);
             GradientDrawable pbg = new GradientDrawable();
             pbg.setCornerRadius(dp(18));
-            pbg.setColor(0xFFFE2C55);   // v6.5: X 登录以「粘贴 Cookie」为主入口，做成主按钮色
+            pbg.setColor(0xFF3A3A3E);   // v7.3: 粘贴只作兜底入口（灰色），主按钮交给「已登录，保存并返回」
             paste.setBackground(pbg);
             paste.getPaint().setFakeBoldText(true);
             paste.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { showPasteDialog(); } });
             LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            plp.rightMargin = dp(6);
+            plp.rightMargin = dp(8);
             btnRow.addView(paste, plp);
-            // v7.1: 用系统浏览器登录 X（浏览器里 X 页面正常），登录完回到这里点「粘贴 Cookie」或直接点本按钮旁的 Paste
-            TextView browser = new TextView(this);
-            browser.setText("浏览器登录");
-            browser.setTextColor(0xFFFFFFFF);
-            browser.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-            browser.setGravity(Gravity.CENTER);
-            browser.setPadding(dp(10), dp(10), dp(10), dp(10));
-            browser.setSingleLine(true);
-            GradientDrawable bbg = new GradientDrawable();
-            bbg.setCornerRadius(dp(18));
-            bbg.setColor(0xFF2F6FED);
-            browser.setBackground(bbg);
-            browser.setContentDescription("在浏览器中打开 X 登录");
-            browser.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { openXInBrowser(); } });
-            LinearLayout.LayoutParams blp2 = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            blp2.rightMargin = dp(6);
-            btnRow.addView(browser, blp2);
         }
         TextView save = new TextView(this);
         save.setText("已登录，保存并返回");
@@ -451,7 +454,7 @@ public class WebLoginActivity extends Activity {
         save.setPadding(dp(16), dp(10), dp(16), dp(10));
         GradientDrawable sbg = new GradientDrawable();
         sbg.setCornerRadius(dp(18));
-        sbg.setColor("x".equals(platform) ? 0xFF3A3A3E : 0xFFFE2C55);
+        sbg.setColor(0xFFFE2C55);
         save.setBackground(sbg);
         save.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { saveNow(true); } });
         LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -624,6 +627,12 @@ public class WebLoginActivity extends Activity {
     private void onBlockedThirdPartyLogin(final String url) {
         try { Diag.dlog("x", "login", "blocked third-party login url=" + Diag.urlForLog(url)); } catch (Throwable ignored) {}
         try { Diag.log("WebLogin", "x blocked third-party login " + Diag.urlForLog(url)); } catch (Throwable ignored) {}
+        // v7.3: 拦掉后不能把 WebView 留在 accounts.google.com 的空白页 —— 回到 x.com 登录页
+        if (web != null && (url == null || isThirdPartyLoginUrl(url))) {
+            h.postDelayed(new Runnable() { @Override public void run() {
+                try { if (web != null && !done && curUrl != null && isThirdPartyLoginUrl(curUrl)) web.loadUrl("https://x.com/i/flow/login"); } catch (Throwable ignored) {}
+            } }, 350);
+        }
         runOnUiThread(new Runnable() { @Override public void run() {
             try {
                 hint.setBackgroundColor(0xFFFFF3CD);
@@ -644,7 +653,7 @@ public class WebLoginActivity extends Activity {
     /** v6.5: 在 X 登录页注入 JS：隐藏 Google / Apple 登录按钮与 GSI iframe，拦截它们的点击和 window.open。 */
     private void injectXNoThirdPartyLogin() {
         if (!"x".equals(platform) || done || web == null) return;
-        final String js = "(function(){try{\n var w=window;\n if(w.__shxNoG) { return 'already'; }\n w.__shxNoG=1;\n try{\n  var oo=w.open;\n  w.open=function(u){var s=String(u||'');if(/accounts\\.google\\.com|google\\.com\\/gsi|gsi\\/|appleid\\.apple\\.com|idmsa\\.apple\\.com/i.test(s)){try{w.SHX&&w.SHX.noG()}catch(e){}return null;}return oo.apply(w,arguments);};\n }catch(e){}\n try{\n  var st=document.createElement('style');st.id='shx-nog';\n  st.textContent='iframe[src*=\"accounts.google.com\"],iframe[src*=\"gsi\"],iframe[src*=\"appleid.apple.com\"],iframe[title*=\"Google\" i],iframe[title*=\"Apple\" i]{display:none!important;visibility:hidden!important;width:0!important;height:0!important;pointer-events:none!important}';\n  document.documentElement.appendChild(st);\n }catch(e){}\n var RX=/sign in with google|continue with google|use google|google\\s*(登录|登入|帐号|账号)|使用\\s*google|用\\s*google|sign in with apple|continue with apple|use apple|使用\\s*apple|apple\\s*(登录|登入|帐号|账号)/i;\n function isBad(el){try{var g=el.getAttribute?el.getAttribute.bind(el):null;var t=((g&&(g('aria-label')||g('data-testid')||g('title')||''))||'')+' '+(el.innerText||el.textContent||'');t=t.replace(/\\s+/g,' ').trim();return t.length>0&&t.length<90&&RX.test(t);}catch(e){return false;}}\n function allRoots(root,acc){try{var els=root.querySelectorAll('*');for(var i=0;i<els.length;i++){var el=els[i];if(el.shadowRoot){acc.push(el.shadowRoot);allRoots(el.shadowRoot,acc);}}}catch(e){}}\n function hide(el){try{var n=el;for(var i=0;i<4&&n&&n!==document.body;i++){var nn=n.parentElement;if(!nn)break;var cnt=nn.querySelectorAll('button,a,[role=\"button\"],input[type=\"button\"],input[type=\"submit\"]').length;if(cnt>2)break;n=nn;}n.style.setProperty('display','none','important');n.style.setProperty('visibility','hidden','important');n.style.setProperty('pointer-events','none','important');n.setAttribute('data-shx-hidden','1');}catch(e){}}\n function sweepRoot(root){try{var els=root.querySelectorAll('button,a,[role=\"button\"],input[type=\"button\"],input[type=\"submit\"],[data-testid]');for(var i=0;i<els.length;i++){var el=els[i];if(el.getAttribute&&el.getAttribute('data-shx-hidden'))continue;if(isBad(el)){hide(el);try{w.SHX&&w.SHX.hid()}catch(x){}}}var fr=root.querySelectorAll('iframe');for(var j=0;j<fr.length;j++){var src=String(fr[j].src||'');if(/accounts\\.google\\.com|gsi|appleid\\.apple\\.com/i.test(src)){var pp=fr[j].parentElement;if(pp)pp.style.setProperty('display','none','important');fr[j].style.setProperty('display','none','important');}}}catch(e){}}\n function sweep(){try{sweepRoot(document);var roots=[];allRoots(document,roots);for(var i=0;i<roots.length;i++)sweepRoot(roots[i]);}catch(e){}}\n document.addEventListener('click',function(e){try{var t=e.target;for(var i=0;i<5&&t&&t.nodeType===1;i++){if(isBad(t)){e.preventDefault();e.stopPropagation();try{w.SHX&&w.SHX.noG()}catch(x){}return false;}t=(t.parentElement||null);}}catch(x){}},true);\n try{var mo=new MutationObserver(function(){sweep();});mo.observe(document.documentElement,{childList:true,subtree:true});}catch(e){}\n sweep();setTimeout(sweep,800);setTimeout(sweep,2000);setTimeout(sweep,4500);\n return 'ok';\n}catch(e){return 'err:'+e;}})()";
+        final String js = "(function(){try{\n var w=window;\n if(w.__shxNoG) { return 'already'; }\n w.__shxNoG=1;\n try{\n  var oo=w.open;\n  w.open=function(u){var s=String(u||'');if(/accounts\\.google\\.com|google\\.com\\/gsi|gsi\\/|appleid\\.apple\\.com|idmsa\\.apple\\.com/i.test(s)){try{w.SHX&&w.SHX.noG()}catch(e){}return null;}return oo.apply(w,arguments);};\n }catch(e){}\n try{\n  var st=document.createElement('style');st.id='shx-nog';\n  st.textContent='iframe[src*=\"accounts.google.com\"],iframe[src*=\"gsi\"],iframe[src*=\"appleid.apple.com\"],iframe[title*=\"Google\" i],iframe[title*=\"Apple\" i]{display:none!important;visibility:hidden!important;width:0!important;height:0!important;pointer-events:none!important}';\n  document.documentElement.appendChild(st);\n }catch(e){}\n var RX=/sign in with google|continue with google|use google|google\\s*(登录|登入|帐号|账号)|使用\\s*google|用\\s*google|sign in with apple|continue with apple|use apple|使用\\s*apple|apple\\s*(登录|登入|帐号|账号)/i;\n function isBad(el){try{var g=el.getAttribute?el.getAttribute.bind(el):null;var t=((g&&(g('aria-label')||g('data-testid')||g('title')||''))||'')+' '+(el.innerText||el.textContent||'');t=t.replace(/\\s+/g,' ').trim();return t.length>0&&t.length<90&&RX.test(t);}catch(e){return false;}}\n function allRoots(root,acc){try{var els=root.querySelectorAll('*');for(var i=0;i<els.length;i++){var el=els[i];if(el.shadowRoot){acc.push(el.shadowRoot);allRoots(el.shadowRoot,acc);}}}catch(e){}}\n function hide(el){try{var n=el;n.style.setProperty('display','none','important');n.style.setProperty('visibility','hidden','important');n.style.setProperty('pointer-events','none','important');n.setAttribute('data-shx-hidden','1');}catch(e){}}\n function sweepRoot(root){try{var els=root.querySelectorAll('button,a,[role=\"button\"],input[type=\"button\"],input[type=\"submit\"],[data-testid]');for(var i=0;i<els.length;i++){var el=els[i];if(el.getAttribute&&el.getAttribute('data-shx-hidden'))continue;if(isBad(el)){hide(el);try{w.SHX&&w.SHX.hid()}catch(x){}}}var fr=root.querySelectorAll('iframe');for(var j=0;j<fr.length;j++){var src=String(fr[j].src||'');if(/accounts\\.google\\.com|gsi|appleid\\.apple\\.com/i.test(src)){var pp=fr[j].parentElement;if(pp)pp.style.setProperty('display','none','important');fr[j].style.setProperty('display','none','important');}}}catch(e){}}\n function sweep(){try{sweepRoot(document);var roots=[];allRoots(document,roots);for(var i=0;i<roots.length;i++)sweepRoot(roots[i]);}catch(e){}}\n document.addEventListener('click',function(e){try{var t=e.target;for(var i=0;i<5&&t&&t.nodeType===1;i++){if(isBad(t)){e.preventDefault();e.stopPropagation();try{w.SHX&&w.SHX.noG()}catch(x){}return false;}t=(t.parentElement||null);}}catch(x){}},true);\n try{var mo=new MutationObserver(function(){sweep();});mo.observe(document.documentElement,{childList:true,subtree:true});}catch(e){}\n sweep();setTimeout(sweep,800);setTimeout(sweep,2000);setTimeout(sweep,4500);\n return 'ok';\n}catch(e){return 'err:'+e;}})()";
         try {
             web.evaluateJavascript(js, new ValueCallback<String>() {
                 @Override public void onReceiveValue(String v) {
@@ -755,6 +764,24 @@ public class WebLoginActivity extends Activity {
         try { if (failBox != null) failBox.setVisibility(View.GONE); } catch (Throwable ignored) {}
     }
 
+    /** v7.3: X 登录页诊断 —— 记下 URL、readyState、__INITIAL_STATE__、各按钮文字/disabled/aria-disabled。 */
+    private void probeXDiag(final String tag, final String url) {
+        if (done || web == null || !"x".equals(platform)) return;
+        final String js = "(function(){try{"
+                + "var b=document.body;var o={u:String(location.href),rs:String(document.readyState),init:(typeof window.__INITIAL_STATE__),txt:b?((b.innerText||'').trim().length):-1,sc:document.scripts.length,btns:[]};"
+                + "var a=document.querySelectorAll('button,[role=\"button\"],input[type=\"submit\"],a');"
+                + "for(var i=0;i<a.length&&o.btns.length<12;i++){var e=a[i];var t=String((e.innerText||e.getAttribute('aria-label')||e.value||'')).replace(/\\s+/g,' ').trim().slice(0,18);"
+                + "if(!t)continue;o.btns.push(t+'|dis='+(e.disabled===true)+'|ad='+(e.getAttribute('aria-disabled')||'-')+'|tab='+(e.getAttribute('tabindex')||'-'));}"
+                + "return JSON.stringify(o);}catch(e){return 'ERR '+e}})()";
+        try {
+            web.evaluateJavascript(js, new ValueCallback<String>() {
+                @Override public void onReceiveValue(String value) {
+                    try { Diag.dlog("x", "login", "diag " + tag + " url=" + Diag.urlForLog(url) + " " + (value == null ? "null" : value)); } catch (Throwable ignored) {}
+                }
+            });
+        } catch (Throwable ignored) {}
+    }
+
     /** 看完页面内容：如果正文是空的（白屏），提示「已提交安全码，正在确认登录…」并多检测几轮 cookie。 */
     private void probeXBlank(final String url) {
         if (done || web == null) return;
@@ -822,29 +849,13 @@ public class WebLoginActivity extends Activity {
         try {
             new android.app.AlertDialog.Builder(this)
                     .setTitle("登录 X")
-                    .setMessage("推荐：点「用浏览器登录 X」，在 Chrome 里登录 x.com，回来后点「粘贴 Cookie」粘贴 auth_token 和 ct0，最稳。\n\n也可以留在本页用 X 账号 + 密码 + 两步验证登录（Google / Apple 登录已屏蔽）。")
-                    .setPositiveButton("粘贴 Cookie（推荐）", new android.content.DialogInterface.OnClickListener() {
+                    .setMessage("推荐直接在下面网页里用 X 账号 + 密码 + 两步验证安全码登录，成功会自动保存并返回（已改用桌面版 Chrome UA 打开，Google / Apple 登录已屏蔽）。\n\n如果页面按钮点不动、登不进去：点「粘贴 Cookie」，用其他浏览器（电脑 Chrome 按 F12，或手机 Kiwi 浏览器）登录 x.com 后把 auth_token、ct0 粘进来。")
+                    .setPositiveButton("粘贴 Cookie", new android.content.DialogInterface.OnClickListener() {
                         @Override public void onClick(android.content.DialogInterface d, int w) { showPasteDialog(); }
                     })
-                    .setNeutralButton("用浏览器登录 X", new android.content.DialogInterface.OnClickListener() {
-                        @Override public void onClick(android.content.DialogInterface d, int w) { openXInBrowser(); }
-                    })
-                    .setNegativeButton("留在网页里登录", null)
+                    .setNegativeButton("好的，在网页里登录", null)
                     .show();
         } catch (Throwable ignored) {}
-    }
-
-    /** v7.1: 用系统浏览器（Chrome 等）打开 X 登录 —— 浏览器里 X 的登录页是正常的；登录完回到这里点「粘贴 Cookie」。 */
-    private void openXInBrowser() {
-        try {
-            Intent it = new Intent(Intent.ACTION_VIEW, Uri.parse("https://x.com/i/flow/login"));
-            it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            startActivity(it);
-            try { Diag.dlog("x", "login", "open in system browser"); } catch (Throwable ignored) {}
-            Toast.makeText(this, "已用浏览器打开 x.com，登录后回到这里点「粘贴 Cookie」", Toast.LENGTH_LONG).show();
-        } catch (Throwable t) {
-            Toast.makeText(this, "没有可用的浏览器，请直接在下面网页里登录或粘贴 Cookie", Toast.LENGTH_LONG).show();
-        }
     }
 
     /** 「粘贴 Cookie」：手动把浏览器里登录 x.com 后的 Cookie 粘进来（auth_token + ct0）。 */
@@ -853,7 +864,7 @@ public class WebLoginActivity extends Activity {
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(20), dp(8), dp(20), dp(4));
         TextView tip = new TextView(this);
-        tip.setText("最稳的方式。步骤：1) 用 Chrome 打开 x.com 登录（账号 + 密码 + 两步验证）；2) 电脑 Chrome 按 F12 → Application → Cookies → https://x.com，或手机用 Kiwi/Via 等能看 Cookie 的浏览器；3) 复制 auth_token 和 ct0 两个值，按 auth_token=...; ct0=... 的格式粘贴到下框。只保存在本机，不会上传。");
+        tip.setText("在别的浏览器登录 x.com 后把 Cookie 粘进来：\n1) 手机用 Kiwi 浏览器（支持 Chrome 扩展，可装 Cookie 查看扩展）或 Via 等能看 Cookie 的浏览器登录 x.com；电脑 Chrome 则按 F12 → Application → Cookies → https://x.com。\n2) 找到 auth_token 和 ct0 两行，复制它们的值。\n3) 按 auth_token=...; ct0=... 的格式粘贴到下框。\n只保存在本机，不会上传。");
         tip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         tip.setTextColor(0xFF555555);
         box.addView(tip, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));

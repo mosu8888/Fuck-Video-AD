@@ -1360,7 +1360,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         // frame (same bottom edge). Landscape or pages without a host bar keep the old edge gap.
         int barBottom;
         if (barTop <= 0) barBottom = bottom + dp(land ? 10 : 26);
-        else if (bottomBarGap >= 0) barBottom = barTop - dp(7);   // v7.1: 左右按钮列下移，底边与正中的当前源图标(46dp*1.28)底边对齐
+        else if (bottomBarGap >= 0) barBottom = bottom + bottomBarGap;   // v7.3: 左右按钮列下移到最底，底边与正中当前源图标外框的底部横线对齐（=bottomInset+ICON_BOTTOM_GAP_DP，和底栏框同一条底线）
         else barBottom = barTop + dp(14);
         // v4.0 experiment: how far the frame boxes are stretched below their buttons (to the screen bottom)
         int frameExtra = 0;

@@ -183,6 +183,12 @@ public final class Cookies {
             if (du != null && !du.isEmpty() && jc != null && !jc.isEmpty()) return "DedeUserID";
             return null;
         }
+        if (X.equals(p)) {
+            // v7.3: X 只认 auth_token —— ct0 匿名游客会话也可能有，光有 ct0 不算登录
+            String at = m.get("auth_token");
+            if (at != null && !at.isEmpty()) return "auth_token";
+            return null;
+        }
         for (String k : loginKeys(p)) {
             String v = m.get(k);
             if (v != null && !v.isEmpty()) return k;
