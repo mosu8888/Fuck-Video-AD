@@ -537,6 +537,53 @@ public final class Diag {
         return null;
     }
 
+    // ---------------- v4.8: cookie log files (cookie_<platform>_vNN_yyyyMMdd_HHmmss.txt) ----------------
+
+    public static String verTagNow() { try { return verTag(); } catch (Throwable t) { return "v0"; } }
+    public static String stampNow() { try { return stamp(); } catch (Throwable t) { return "0"; } }
+
+    public static String versionNameNow() {
+        try {
+            PackageInfo pi = appCtx.getPackageManager().getPackageInfo(appCtx.getPackageName(), 0);
+            return pi.versionName == null ? "?" : pi.versionName;
+        } catch (Throwable t) { return "?"; }
+    }
+
+    /** v4.8: writes a cookie dump into the sherror folder (same fallback chain as every other report). */
+    public static String saveCookieLog(String name, String body) {
+        try {
+            if (appCtx == null) return null;
+            return saveReport(appCtx, name, body);
+        } catch (Throwable t) { return null; }
+    }
+
+    /** v4.8: removes an earlier cookie dump wherever it was written. Never throws. */
+    public static void deleteCookieLog(Context ctx, String name) {
+        if (ctx == null || name == null || name.isEmpty()) return;
+        try {
+            File root = Environment.getExternalStorageDirectory();
+            if (root != null) {
+                File f = new File(new File(root, "sherror"), name);
+                if (f.exists()) f.delete();
+            }
+        } catch (Throwable ignored) {}
+        if (Build.VERSION.SDK_INT >= 29) {
+            try {
+                ctx.getContentResolver().delete(MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                        MediaStore.MediaColumns.DISPLAY_NAME + "=? AND " + MediaStore.MediaColumns.RELATIVE_PATH + " LIKE ?",
+                        new String[]{name, Environment.DIRECTORY_DOWNLOADS + "/sherror/%"});
+            } catch (Throwable ignored) {}
+        }
+        try {
+            File base = ctx.getExternalFilesDir(null);
+            if (base != null) { File f = new File(new File(base, "sherror"), name); if (f.exists()) f.delete(); }
+        } catch (Throwable ignored) {}
+        try {
+            File base = ctx.getFilesDir();
+            if (base != null) { File f = new File(new File(base, "sherror"), name); if (f.exists()) f.delete(); }
+        } catch (Throwable ignored) {}
+    }
+
     private static boolean writeBytes(File f, byte[] data) {
         FileOutputStream fo = null;
         try {

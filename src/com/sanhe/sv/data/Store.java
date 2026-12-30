@@ -42,6 +42,20 @@ public class Store {
     // ---------- cookies ----------
     public synchronized String cookie(String platform) { return sp.getString("cookie_" + platform, ""); }
     public synchronized void setCookie(String platform, String value) { sp.edit().putString("cookie_" + platform, value == null ? "" : value.trim()).apply(); }
+    // v4.8: bookkeeping for the WebView login (shown on the settings page + the sherror cookie dump)
+    public synchronized void setCookieMeta(String platform, String fileName, long timeMs, int count, boolean loggedIn) {
+        sp.edit().putString("cookie_file_" + platform, fileName == null ? "" : fileName)
+                .putLong("cookie_time_" + platform, timeMs)
+                .putInt("cookie_count_" + platform, count)
+                .putBoolean("cookie_logged_" + platform, loggedIn).apply();
+    }
+    public synchronized void clearCookieMeta(String platform) {
+        sp.edit().remove("cookie_file_" + platform).remove("cookie_time_" + platform)
+                .remove("cookie_count_" + platform).remove("cookie_logged_" + platform).apply();
+    }
+    public synchronized String cookieFile(String platform) { return sp.getString("cookie_file_" + platform, ""); }
+    public synchronized long cookieTime(String platform) { return sp.getLong("cookie_time_" + platform, 0L); }
+    public synchronized int cookieCount(String platform) { return sp.getInt("cookie_count_" + platform, 0); }
 
     // ---------- liked list ----------
     private synchronized JSONArray likedArray() {

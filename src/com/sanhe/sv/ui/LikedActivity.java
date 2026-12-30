@@ -68,6 +68,25 @@ public class LikedActivity extends Activity {
         title.getPaint().setFakeBoldText(true);
         title.setGravity(Gravity.CENTER);
         head.addView(title, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, dp(52), Gravity.CENTER));
+        // v4.8: 设置 entry (top right): login / cookies for 抖音 · 快手 · B站 · 小红书
+        TextView settings = new TextView(this);
+        settings.setText("设置");
+        settings.setTextColor(Color.WHITE);
+        settings.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        settings.setGravity(Gravity.CENTER);
+        settings.setPadding(dp(12), dp(8), dp(12), dp(8));
+        android.graphics.drawable.GradientDrawable sgbg = new android.graphics.drawable.GradientDrawable();
+        sgbg.setCornerRadius(dp(16));
+        sgbg.setColor(0xFF2E2E33);
+        settings.setBackground(sgbg);
+        settings.setContentDescription("设置");
+        settings.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) {
+            try { startActivity(new Intent(LikedActivity.this, SettingsActivity.class)); }
+            catch (Throwable t) { android.widget.Toast.makeText(LikedActivity.this, "打不开设置", android.widget.Toast.LENGTH_SHORT).show(); }
+        }});
+        FrameLayout.LayoutParams stlp = new FrameLayout.LayoutParams(dp(60), dp(32), Gravity.END | Gravity.CENTER_VERTICAL);
+        stlp.rightMargin = dp(10);
+        head.addView(settings, stlp);
         col.addView(head, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(52)));
 
         countView = new TextView(this);

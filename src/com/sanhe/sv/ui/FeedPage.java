@@ -111,6 +111,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     private ImageView cover;
     private CropVideoView video;
     private LinearLayout stateBox;
+    private String xhsLastCookie = "";      // v4.8: cookie seen on the last 小红书 onShow()
     private TextView stateText;
     private FrameLayout loadBadge;      // centre spinner in a white translucent rounded box (no text)
     private FrameLayout peekLoadBadge;  // same badge on the neighbour placeholder while the next batch loads
@@ -275,18 +276,24 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             src = customSrc;
         } else if ("dy".equals(platform)) {
             final DouyinApi api = new DouyinApi();
+            // v4.8: cookie captured by the in-app WebView login (empty string = guest)
+            api.setCookie(com.sanhe.sv.auth.Cookies.header("dy"));
             dyApi = api;
             src = new FeedManager.Source() { @Override public List<Item> rawBatch() throws Exception { return api.feed(); } };
         } else if ("ks".equals(platform)) {
             final KsApi api = new KsApi();
+            api.setCookie(com.sanhe.sv.auth.Cookies.header("ks"));
             ksApi = api;
             src = new FeedManager.Source() { @Override public List<Item> rawBatch() throws Exception { return api.feed(); } };
         } else if ("bv".equals(platform)) {
             final com.sanhe.sv.net.BiliApi api = new com.sanhe.sv.net.BiliApi();
             src = new FeedManager.Source() { @Override public List<Item> rawBatch() throws Exception { return api.feed(); } };
+        } else if ("xhs".equals(platform)) {
+            final com.sanhe.sv.net.XhsApi api = new com.sanhe.sv.net.XhsApi();
+            src = new FeedManager.Source() { @Override public List<Item> rawBatch() throws Exception { return api.feed(); } };
         } else {
             src = new FeedManager.Source() { @Override public List<Item> rawBatch() throws Exception {
-                throw new Exception("小红书必须登录才能看推荐，暂未开放");
+                throw new Exception("小红书需登录：我的 → 设置 → 小红书 → 去登录");
             } };
         }
         videoMgr = new FeedManager(platform, src, new FeedManager.Callback() {
@@ -1451,6 +1458,11 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         mgr.start();
         if (!profileMode) mgr.pruneWatchedAhead(store);
         mgr.ensurePrefetch();     // seeded replay (from 「我的」) has no batch yet: line up the next 3 right away
+        // v4.8: back from 我的 → 设置 → 小红书 登录 with a fresh cookie: drop the old error and ask again
+        if ("xhs".equals(platform) && !profileMode && mgr.error != null && !mgr.loading) {
+            String ck = com.sanhe.sv.auth.Cookies.header("xhs");
+            if (!ck.equals(xhsLastCookie)) { xhsLastCookie = ck; mgr.retry(); }
+        }
         render();
         Item c = mgr.current();
         if (c != null) {
@@ -1739,7 +1751,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             updateZoomUi();
             if (mgr.error != null) {
                 stateBox.setVisibility(VISIBLE);
-                stateText.setText(mgr.error + (platform.equals("xhs") ? "" : "\n点这里重试"));
+                stateText.setText(mgr.error + "\n点这里重试");   // v4.8: 小红书 errors (需登录/签名) retry too — after signing in, tapping re-requests
             } else if (mgr.ended) {
                 stateBox.setVisibility(VISIBLE);
                 stateText.setText(liveMode ? "暂时没有更多直播了，点这里刷新" : "暂时没有更多视频了，点这里刷新");
@@ -1972,6 +1984,8 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         if ("dy".equals(platform)) return com.sanhe.sv.net.Http.map("User-Agent", DouyinApi.UA, "Referer", "https://www.douyin.com/");
         if ("ks".equals(platform)) return com.sanhe.sv.net.Http.map("User-Agent", KsApi.UA, "Referer", "https://www.kuaishou.com/");
         if ("bv".equals(platform)) return com.sanhe.sv.net.Http.map("User-Agent", com.sanhe.sv.net.BiliApi.UA, "Referer", com.sanhe.sv.net.BiliApi.REFERER);
+        // v4.8: 小红书 video CDN wants the phone browser UA and the site as Referer
+        if ("xhs".equals(platform)) return com.sanhe.sv.net.Http.map("User-Agent", com.sanhe.sv.net.XhsApi.UA, "Referer", com.sanhe.sv.net.XhsApi.REFERER);
         return null;
     }
 
@@ -1980,6 +1994,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         if (profileMode) return;
         if (liveMode) { toast("直播暂不支持进主播主页"); return; }
         if ("bv".equals(platform)) { toast("B站暂时看不了博主主页"); return; }
+        if ("xhs".equals(platform)) { toast("小红书暂时看不了博主主页"); return; }
         Item it = mgr.current();
         if (it == null) return;
         Context c = getContext();
@@ -2007,6 +2022,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         if ("dy".equals(platform)) return com.sanhe.sv.net.Http.map("User-Agent", DouyinApi.UA, "Referer", "https://www.douyin.com/");
         if ("ks".equals(platform)) return com.sanhe.sv.net.Http.map("User-Agent", KsApi.UA);
         if ("bv".equals(platform)) return com.sanhe.sv.net.Http.map("User-Agent", com.sanhe.sv.net.BiliApi.UA, "Referer", com.sanhe.sv.net.BiliApi.REFERER);
+        if ("xhs".equals(platform)) return com.sanhe.sv.net.Http.map("User-Agent", com.sanhe.sv.net.XhsApi.UA, "Referer", com.sanhe.sv.net.XhsApi.REFERER);
         return null;
     }
 
@@ -2014,6 +2030,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     private String hostName() {
         if ("ks".equals(platform)) return "快手主播";
         if ("bv".equals(platform)) return "B站主播";
+        if ("xhs".equals(platform)) return "小红书作者";
         return "抖音主播";
     }
 

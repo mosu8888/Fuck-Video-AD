@@ -27,8 +27,9 @@ import com.sanhe.sv.data.Store;
 
 /** Two vertical swipe feeds (抖音 / 快手); the only platform switcher is the icon pair at the lower left (v2.3: top tab strip removed). */
 public class MainActivity extends Activity implements FeedPage.Host {
-    private static final String[] PLATFORMS = {"dy", "ks", "bv"};
-    private static final String[] LABELS = {"小抖", "小快", "小B"};
+    // v4.8: fourth tab 小红 (小红书)
+    private static final String[] PLATFORMS = {"dy", "ks", "bv", "xhs"};
+    private static final String[] LABELS = {"小抖", "小快", "小B", "小红"};
     private static final int TAB_COUNT = PLATFORMS.length;
 
     private final FeedPage[] pages = new FeedPage[TAB_COUNT];
@@ -106,7 +107,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
         bottomIcons = new FrameLayout(this);
         // v3.2: quiet hairline frame around the whole bottom tab row (three platform icons)
         bottomIcons.setBackground(FeedPage.frameBox(20, getResources().getDisplayMetrics().density));
-        final int[] iconRes = {R.drawable.ic_tab_douyin, R.drawable.ic_tab_kuaishou, R.drawable.ic_tab_bilibili};
+        final int[] iconRes = {R.drawable.ic_tab_douyin, R.drawable.ic_tab_kuaishou, R.drawable.ic_tab_bilibili, R.drawable.ic_tab_xiaohongshu};
         // v3.5: three identical 46dp squares on one baseline (vertically centred in the 58dp bar), the
         // selected one gets a white ring drawn 4dp outside its square (same square size, never scaled).
         for (int i = 0; i < TAB_COUNT; i++) {
@@ -158,6 +159,8 @@ public class MainActivity extends Activity implements FeedPage.Host {
         tabSpinner.setVisibility(View.GONE);
         FrameLayout.LayoutParams splp = new FrameLayout.LayoutParams(dp(ICON_DP), dp(ICON_DP), Gravity.CENTER);
         bottomIcons.addView(tabSpinner, splp);
+        // v4.8: with four tabs the selected icon sits in slot 1 (half a cell left of the bar centre)
+        if (TAB_COUNT > 3) tabSpinner.setTranslationX(-dp(CELL_DP) / 2f);
 
         // v3.0: pause mark on the same selected-icon slot (dark translucent disc + two white bars)
         tabPaused = new PauseBadge(this);
@@ -165,9 +168,10 @@ public class MainActivity extends Activity implements FeedPage.Host {
         tabPaused.setVisibility(View.GONE);
         FrameLayout.LayoutParams pplp = new FrameLayout.LayoutParams(dp(ICON_DP), dp(ICON_DP), Gravity.CENTER);
         bottomIcons.addView(tabPaused, pplp);
+        if (TAB_COUNT > 3) tabPaused.setTranslationX(-dp(CELL_DP) / 2f);
 
         // three slots wide, centred along the bottom edge; the playback progress bar sits right underneath (inside FeedPage)
-        FrameLayout.LayoutParams bilp = new FrameLayout.LayoutParams(dp(CELL_DP * 3), dp(BAR_H_DP), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        FrameLayout.LayoutParams bilp = new FrameLayout.LayoutParams(dp(CELL_DP * TAB_COUNT), dp(BAR_H_DP), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
         bilp.bottomMargin = FRAMES_TO_BOTTOM ? 0 : dp(ICON_BOTTOM_GAP_DP);
         root.addView(bottomIcons, bilp);
         // v3.4: on narrow screens the tab bar shrinks so it never touches the left / right columns (always >= 12dp clear)
@@ -176,7 +180,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
                 int w = r - l, h = b - t;
                 if (w <= 0 || bottomIcons == null) return;
                 boolean land = w > h;     // v3.5: was inverted (portrait counted as landscape)
-                int full = dp(CELL_DP * 3), avail = Math.max(dp(CELL_DP), w - dp(160));
+                int full = dp(CELL_DP * TAB_COUNT), avail = Math.max(dp(CELL_DP), w - dp(140));
                 float sc = (land || avail >= full) ? 1f : (avail / (float) full);
                 if (Math.abs(bottomIcons.getScaleX() - sc) > 0.001f) {
                     bottomIcons.setPivotX(bottomIcons.getWidth() / 2f);
@@ -442,7 +446,10 @@ public class MainActivity extends Activity implements FeedPage.Host {
         if (i == cur) return 1;
         int n = 0;
         for (int k = 0; k < i; k++) if (k != cur) n++;
-        return n == 0 ? 0 : 2;
+        if (TAB_COUNT <= 3) return n == 0 ? 0 : 2;
+        // v4.8: four tabs — the selected icon keeps slot 1, the others fill slots 0, 2, 3 in platform order
+        final int[] rest = {0, 2, 3};
+        return rest[Math.min(n, rest.length - 1)];
     }
 
     private float targetTx(int i) { return slotOf(i) * dp(CELL_DP); }

@@ -113,7 +113,7 @@ public class BiliApi {
                     + "&qn=64&fnval=1&fnver=0&fourk=0&platform=html5&high_quality=1";
             // v3.2: playurl and view both want the guest fingerprint cookie (buvid3/buvid4)
             Map<String, String> h = Http.map("User-Agent", UA, "Referer", REFERER);
-            String ck = guestCookie();
+            String ck = fullCookie();
             if (!ck.isEmpty()) h.put("Cookie", ck);
             Http.Resp r = Http.get(url, h);
             JSONObject d = new JSONObject(r.body);
@@ -134,6 +134,16 @@ public class BiliApi {
     private static String guestCookie = "";
 
     /** Guest fingerprint cookie (buvid3/buvid4) handed out by /x/frontend/finger/spi — no login needed. */
+    /** v4.8: guest buvid cookie + the login cookie from 我的 → 设置 → B站 (SESSDATA, bili_jct ...). */
+    public static synchronized String fullCookie() {
+        String g = guestCookie();
+        String u = "";
+        try { u = com.sanhe.sv.auth.Cookies.header("bv"); } catch (Throwable ignored) {}
+        if (u == null || u.isEmpty()) return g;
+        if (g == null || g.isEmpty()) return u;
+        return g + "; " + u;
+    }
+
     public static synchronized String guestCookie() {
         if (!guestCookie.isEmpty()) return guestCookie;
         // v4.7: buvid3/buvid4 is a device cookie — reuse the cached pair across launches
@@ -170,7 +180,7 @@ public class BiliApi {
         String url = "https://api.bilibili.com/x/web-interface/search/type?search_type=video&keyword="
                 + java.net.URLEncoder.encode(kw, "UTF-8") + "&page=" + Math.max(1, page) + "&page_size=20&order=totalrank";
         java.util.Map<String, String> h = Http.map("User-Agent", UA, "Referer", REFERER, "Accept", "application/json");
-        String ck = guestCookie();
+        String ck = fullCookie();
         if (!ck.isEmpty()) h.put("Cookie", ck);
         Http.Resp r = Http.get(url, h);
         JSONObject d = new JSONObject(r.body);
@@ -244,7 +254,7 @@ public class BiliApi {
         String url = "https://api.bilibili.com/x/web-interface/search/type?search_type=video&keyword="
                 + java.net.URLEncoder.encode(kw, "UTF-8") + "&page=" + Math.max(1, page) + "&page_size=20&order=totalrank";
         java.util.Map<String, String> h = Http.map("User-Agent", UA, "Referer", REFERER, "Accept", "application/json");
-        String ck = guestCookie();
+        String ck = fullCookie();
         if (!ck.isEmpty()) h.put("Cookie", ck);
         Http.Resp r = Http.get(url, h);
         JSONObject d = new JSONObject(r.body);
@@ -288,7 +298,7 @@ public class BiliApi {
     /** Guest fingerprint header (UA + Referer + buvid cookie). */
     private static java.util.Map<String, String> webHeaders() {
         java.util.Map<String, String> h = Http.map("User-Agent", UA, "Referer", REFERER, "Accept", "application/json");
-        String ck = guestCookie();
+        String ck = fullCookie();
         if (!ck.isEmpty()) h.put("Cookie", ck);
         return h;
     }
@@ -472,7 +482,7 @@ public class BiliApi {
             // v3.2 fix: /x/web-interface/view answers 412 (anti-crawler) without a buvid cookie, which
             // used to make cidOf() return 0 and every search result drop out. Send the guest cookie.
             Map<String, String> h = Http.map("User-Agent", UA, "Referer", REFERER);
-            String ck = guestCookie();
+            String ck = fullCookie();
             if (!ck.isEmpty()) h.put("Cookie", ck);
             Http.Resp r = Http.get("https://api.bilibili.com/x/web-interface/view?bvid=" + bvid, h);
             JSONObject d = new JSONObject(r.body);
