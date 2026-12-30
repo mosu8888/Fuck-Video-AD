@@ -15,6 +15,7 @@ import android.view.View;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -95,23 +96,31 @@ public class AuthorActivity extends Activity implements FeedPage.Host, WorksList
         topBar = new LinearLayout(this);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
-        topBar.setPadding(dp(6), dp(4), dp(12), dp(4));
+        topBar.setPadding(dp(2), dp(2), dp(12), dp(2));   // v5.7: left inset now comes from the icon's own touch box
         GradientDrawable bg = new GradientDrawable();
         bg.setShape(GradientDrawable.RECTANGLE);
         bg.setColor(0x66000000);
         bg.setCornerRadius(dp(20));
         topBar.setBackground(bg);
 
-        TextView back = new TextView(this);
-        back.setText("‹ 返回");
-        back.setTextColor(Color.WHITE);
-        back.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-        back.setPadding(dp(10), dp(8), dp(10), dp(8));
+        // v5.7: text "返回" removed — only a chevron icon, sized to the same height as the title text
+        // (15sp) and vertically centred on the same line; the 44dp square stays as the touch target.
+        int titlePx = Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 15f, getResources().getDisplayMetrics()));
+        int touchPx = dp(44);
+        int iconPx = titlePx;
+        int iconPad = Math.max(0, (touchPx - iconPx) / 2);
+        ImageView back = new ImageView(this);
+        back.setImageResource(com.sanhe.sv.R.drawable.ic_back_chevron);
+        back.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        back.setPadding(iconPad, iconPad, iconPad, iconPad);
+        back.setContentDescription("返回");
         back.setClickable(true);
         back.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) {
             if (page != null) closePlayer(); else finish();
         }});
-        topBar.addView(back);
+        LinearLayout.LayoutParams blpBack = new LinearLayout.LayoutParams(touchPx, touchPx);
+        blpBack.gravity = Gravity.CENTER_VERTICAL;
+        topBar.addView(back, blpBack);
 
         titleView = new TextView(this);
         titleView.setText(authorName + " · 作品");
@@ -119,7 +128,10 @@ public class AuthorActivity extends Activity implements FeedPage.Host, WorksList
         titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         titleView.setSingleLine(true);
         titleView.setEllipsize(TextUtils.TruncateAt.END);
+        titleView.setIncludeFontPadding(false);                 // v5.7: glyphs centred on the bar's CENTER_VERTICAL axis
+        titleView.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        tlp.gravity = Gravity.CENTER_VERTICAL;
         tlp.leftMargin = dp(2);
         topBar.addView(titleView, tlp);
 
