@@ -249,6 +249,7 @@ public class FeedManager {
         } catch (Throwable t) {
             err = friendly(t);
             if (t instanceof com.sanhe.sv.net.XhsApi.XhsError) needLoginErr = ((com.sanhe.sv.net.XhsApi.XhsError) t).needLogin;
+            if (t instanceof com.sanhe.sv.net.FeedError) needLoginErr = ((com.sanhe.sv.net.FeedError) t).needLogin;
             // v3.7: every batch failure lands in sherror/error_*.txt
             try { com.sanhe.sv.diag.Diag.error("feed-" + platform, "rawBatch failed (want=" + want + "): " + err, t); } catch (Throwable ignored) {}
             try { com.sanhe.sv.diag.Diag.dlog(platform, "feed", "rawBatch THREW " + t.getClass().getSimpleName() + ": " + err); } catch (Throwable ignored) {}
@@ -292,6 +293,7 @@ public class FeedManager {
     public static String friendly(Throwable t) {
         String m = t.getMessage() == null ? "" : t.getMessage();
         if (m.contains("小红书")) return m;
+        if (m.startsWith("微博") || m.startsWith("X ")) return m;   // v6.2: 微博 / X 的错误文案原样显示（自带「点这里重试」）
         if (m.startsWith("搜索") || m.startsWith("抖音搜索") || m.startsWith("快手搜索") || m.startsWith("B站搜索") || m.startsWith("B站用户搜索") || m.startsWith("B站UP主") || m.startsWith("抖音直播")) return m;   // v2.7/v3.2: show these words as they are
         if (t instanceof java.net.UnknownHostException || t instanceof java.net.ConnectException) return "网络连不上，请检查网络后重试";
         if (t instanceof java.net.SocketTimeoutException) return "网络超时了，点这里重试";

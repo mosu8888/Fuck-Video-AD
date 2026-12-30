@@ -28,8 +28,11 @@ import com.sanhe.sv.data.Store;
 /** Two vertical swipe feeds (抖音 / 快手); the only platform switcher is the icon pair at the lower left (v2.3: top tab strip removed). */
 public class MainActivity extends Activity implements FeedPage.Host {
     // v4.8: fourth tab 小红 (小红书)
-    private static final String[] PLATFORMS = {"dy", "ks", "bv", "xhs"};
-    private static final String[] LABELS = {"小抖", "小快", "小B", "小红"};
+    // v6.2: 微博（小博）+ X（小X）接入底栏；小红书由 Cookies.SHOW_XHS 开关控制，默认隐藏
+    private static final String[] PLATFORMS = com.sanhe.sv.auth.Cookies.SHOW_XHS
+            ? new String[]{"dy", "ks", "bv", "xhs", "wb", "x"} : new String[]{"dy", "ks", "bv", "wb", "x"};
+    private static final String[] LABELS = com.sanhe.sv.auth.Cookies.SHOW_XHS
+            ? new String[]{"小抖", "小快", "小B", "小红", "小博", "小X"} : new String[]{"小抖", "小快", "小B", "小博", "小X"};
     private static final int TAB_COUNT = PLATFORMS.length;
 
     private final FeedPage[] pages = new FeedPage[TAB_COUNT];
@@ -107,7 +110,9 @@ public class MainActivity extends Activity implements FeedPage.Host {
         bottomIcons = new FrameLayout(this);
         // v3.2: quiet hairline frame around the whole bottom tab row (three platform icons)
         bottomIcons.setBackground(FeedPage.frameBox(20, getResources().getDisplayMetrics().density));
-        final int[] iconRes = {R.drawable.ic_tab_douyin, R.drawable.ic_tab_kuaishou, R.drawable.ic_tab_bilibili, R.drawable.ic_tab_xiaohongshu};
+        final int[] iconRes = com.sanhe.sv.auth.Cookies.SHOW_XHS
+                ? new int[]{R.drawable.ic_tab_douyin, R.drawable.ic_tab_kuaishou, R.drawable.ic_tab_bilibili, R.drawable.ic_tab_xiaohongshu, R.drawable.ic_tab_weibo, R.drawable.ic_tab_x}
+                : new int[]{R.drawable.ic_tab_douyin, R.drawable.ic_tab_kuaishou, R.drawable.ic_tab_bilibili, R.drawable.ic_tab_weibo, R.drawable.ic_tab_x};
         // v3.5: three identical 46dp squares on one baseline (vertically centred in the 58dp bar), the
         // selected one gets a white ring drawn 4dp outside its square (same square size, never scaled).
         for (int i = 0; i < TAB_COUNT; i++) {
@@ -167,7 +172,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
         FrameLayout.LayoutParams splp = new FrameLayout.LayoutParams(dp(ICON_DP), dp(ICON_DP), Gravity.CENTER);
         bottomIcons.addView(tabSpinner, splp);
         // v4.8: with four tabs the selected icon sits in slot 1 (half a cell left of the bar centre)
-        if (TAB_COUNT > 3) tabSpinner.setTranslationX(-dp(CELL_DP) / 2f);
+        if (TAB_COUNT > 3) tabSpinner.setTranslationX(-((TAB_COUNT - 1) / 2f - 1f) * dp(CELL_DP));   // v6.2: 选中图标在 slot 1，相对整条居中位置算偏移
 
         // v3.0: pause mark on the same selected-icon slot (dark translucent disc + two white bars)
         tabPaused = new PauseBadge(this);
@@ -175,7 +180,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
         tabPaused.setVisibility(View.GONE);
         FrameLayout.LayoutParams pplp = new FrameLayout.LayoutParams(dp(ICON_DP), dp(ICON_DP), Gravity.CENTER);
         bottomIcons.addView(tabPaused, pplp);
-        if (TAB_COUNT > 3) tabPaused.setTranslationX(-dp(CELL_DP) / 2f);
+        if (TAB_COUNT > 3) tabPaused.setTranslationX(-((TAB_COUNT - 1) / 2f - 1f) * dp(CELL_DP));
 
         // three slots wide, centred along the bottom edge; the playback progress bar sits right underneath (inside FeedPage)
         FrameLayout.LayoutParams bilp = new FrameLayout.LayoutParams(dp(CELL_DP * TAB_COUNT), dp(BAR_H_DP), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
@@ -504,8 +509,9 @@ public class MainActivity extends Activity implements FeedPage.Host {
         for (int k = 0; k < i; k++) if (k != cur) n++;
         if (TAB_COUNT <= 3) return n == 0 ? 0 : 2;
         // v4.8: four tabs — the selected icon keeps slot 1, the others fill slots 0, 2, 3 in platform order
-        final int[] rest = {0, 2, 3};
-        return rest[Math.min(n, rest.length - 1)];
+        // v6.2: 通用化（5 个 / 6 个 tab）：选中占 slot 1，其余依次填 0, 2, 3, 4, ...
+        int slot = n == 0 ? 0 : n + 1;
+        return Math.min(slot, TAB_COUNT - 1);
     }
 
     private float targetTx(int i) { return slotOf(i) * dp(CELL_DP); }

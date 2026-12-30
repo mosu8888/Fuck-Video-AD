@@ -54,6 +54,8 @@ public final class Downloader {
         if ("ks".equals(p)) return "快手";
         if ("bv".equals(p)) return "B站";
         if ("xhs".equals(p)) return "小红书";
+        if ("wb".equals(p)) return "微博";
+        if ("x".equals(p)) return "X";
         return "视频";
     }
 
@@ -182,8 +184,17 @@ public final class Downloader {
                 c.setConnectTimeout(15000);
                 c.setReadTimeout(30000);
                 boolean bv = "bv".equals(it.platform);
-                c.setRequestProperty("User-Agent", dy ? DouyinApi.UA : (bv ? com.sanhe.sv.net.BiliApi.UA : KsApi.UA));
-                c.setRequestProperty("Referer", dy ? "https://www.douyin.com/" : (bv ? com.sanhe.sv.net.BiliApi.REFERER : "https://www.kuaishou.com/"));
+                // v6.2: 微博 / X 的视频 CDN 要带对应 UA 和来源页，否则 403
+                if ("wb".equals(it.platform)) {
+                    c.setRequestProperty("User-Agent", com.sanhe.sv.net.WeiboApi.UA);
+                    c.setRequestProperty("Referer", com.sanhe.sv.net.WeiboApi.REFERER);
+                } else if ("x".equals(it.platform)) {
+                    c.setRequestProperty("User-Agent", com.sanhe.sv.net.XApi.UA);
+                    c.setRequestProperty("Referer", com.sanhe.sv.net.XApi.REFERER);
+                } else {
+                    c.setRequestProperty("User-Agent", dy ? DouyinApi.UA : (bv ? com.sanhe.sv.net.BiliApi.UA : KsApi.UA));
+                    c.setRequestProperty("Referer", dy ? "https://www.douyin.com/" : (bv ? com.sanhe.sv.net.BiliApi.REFERER : "https://www.kuaishou.com/"));
+                }
                 c.setRequestProperty("Accept", "*/*");
                 int code = c.getResponseCode();
                 if (code == 200) {

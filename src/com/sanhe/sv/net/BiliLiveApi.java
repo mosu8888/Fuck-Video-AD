@@ -168,7 +168,7 @@ public class BiliLiveApi {
         try {
             long tReq = android.os.SystemClock.uptimeMillis();
             Http.Resp r = Http.get(PLAY + it.id + (NetState.mobile() ? "&qn=250" : ""), Http.map("User-Agent", BiliApi.UA, "Referer", "https://live.bilibili.com/" + it.id, "Accept", "application/json, text/plain, */*"));
-            com.sanhe.sv.diag.Diag.dlog("bvlive", "live", "playurl room=" + it.id + " HTTP " + r.code + " len=" + (r.body == null ? 0 : r.body.length()) + " in " + (android.os.SystemClock.uptimeMillis() - tReq) + "ms");
+            com.sanhe.sv.diag.Diag.dlog("live", "bvlive", "playurl room=" + it.id + " HTTP " + r.code + " len=" + (r.body == null ? 0 : r.body.length()) + " in " + (android.os.SystemClock.uptimeMillis() - tReq) + "ms");
             if (r.code != 200) return "";
             JSONObject d = new JSONObject(r.body).optJSONObject("data");
             JSONObject info = d == null ? null : d.optJSONObject("playurl_info");
@@ -220,7 +220,7 @@ public class BiliLiveApi {
             // answering host first; anything that did not answer in time keeps its static order behind the winners.
             long tProbe = android.os.SystemClock.uptimeMillis();
             List<String> fast = probeOrder(all);
-            try { com.sanhe.sv.diag.Diag.dlog("bvlive", "live", "candidates flv=" + flv.size() + " hls=" + hls.size() + " fmp4=" + fmp4.size() + " probe=" + (android.os.SystemClock.uptimeMillis() - tProbe) + "ms first=" + (fast.isEmpty() ? "-" : com.sanhe.sv.diag.Diag.urlForLog(fast.get(0))) + " qn=" + qn); } catch (Throwable ignored) {}
+            try { com.sanhe.sv.diag.Diag.dlog("live", "bvlive", "candidates flv=" + flv.size() + " hls=" + hls.size() + " fmp4=" + fmp4.size() + " probe=" + (android.os.SystemClock.uptimeMillis() - tProbe) + "ms first=" + (fast.isEmpty() ? "-" : com.sanhe.sv.diag.Diag.urlForLog(fast.get(0))) + " qn=" + qn); } catch (Throwable ignored) {}
             it.quality = qnName(qn > 0 ? qn : 0);
             it.badge = (it.quality.isEmpty() ? "" : it.quality) + (it.viewers.isEmpty() ? "" : (it.quality.isEmpty() ? "" : " · ") + it.viewers);
             if (fast.isEmpty()) fast = all;

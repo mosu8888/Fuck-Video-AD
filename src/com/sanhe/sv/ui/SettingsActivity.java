@@ -119,13 +119,14 @@ public class SettingsActivity extends Activity {
         intro.setPadding(dp(4), dp(2), dp(4), dp(12));
         list.addView(intro);
 
-        for (String p : Cookies.PLATFORMS) list.addView(card(p));
+        // v6.2: 小红书入口隐藏（Cookies.SHOW_XHS=false 时不在设置页出现）；微博 / X 显示
+        for (String p : Cookies.visiblePlatforms()) list.addView(card(p));
 
         // v6.0: 调试日志开关（默认关闭）
         list.addView(dbgCard());
 
         TextView foot = new TextView(this);
-        foot.setText("没有登录＝游客模式：小抖 / 小快 / 小B 照常能刷；小红书推荐流必须登录（接口另有签名校验，当前版本尚未打通）。\nCookie 失效时重新登录一次即可。");
+        foot.setText("没有登录＝游客模式：小抖 / 小快 / 小B 照常能刷；小博（微博）和小X（X）的推荐流必须登录，未登录时会提示去登录。\nCookie 失效时重新登录一次即可。");
         foot.setTextColor(0xFF77777C);
         foot.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         foot.setLineSpacing(dp(3), 1f);
@@ -346,6 +347,8 @@ public class SettingsActivity extends Activity {
 
     private String loggedOrGuestNote(String p) {
         if (Cookies.XHS.equals(p)) return "小红书推荐流需要登录后才有数据（未登录时接口只返回登录页）。";
+        if (Cookies.WB.equals(p)) return "微博推荐视频流需要登录（游客请求会被要求登录，返回 ok:-100）。登录后小博 tab 自动取流。";
+        if (Cookies.X.equals(p)) return "X 的视频时间线需要登录 cookie（auth_token + ct0）。未登录只能试游客接口，通常会被拒绝。";
         if (Cookies.DY.equals(p)) return "游客也能刷推荐；登录后推荐带上账号身份，登录检测通过后小抖才有搜索按钮。";
         if (Cookies.KS.equals(p)) return "游客也能刷推荐；评论等接口游客容易被滑块验证。";
         if (Cookies.BV.equals(p)) return "游客也能刷推荐；登录后清晰度与接口权限更高。";

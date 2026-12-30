@@ -92,7 +92,7 @@ public class AuthorActivity extends Activity implements FeedPage.Host, WorksList
         platform = in == null ? "" : in.getStringExtra(EXTRA_PLATFORM);
         authorId = in == null ? "" : in.getStringExtra(EXTRA_AUTHOR_ID);
         authorName = in == null ? "" : in.getStringExtra(EXTRA_AUTHOR);
-        if (!"dy".equals(platform) && !"ks".equals(platform) && !"bv".equals(platform) && !"xhs".equals(platform)) { finish(); return; }
+        if (!"dy".equals(platform) && !"ks".equals(platform) && !"bv".equals(platform) && !"xhs".equals(platform)) { finish(); return; }   // v6.2: 微博 / X 暂无博主主页（authorId 为空，进不到这里）
         if (authorId == null || authorId.isEmpty()) { finish(); return; }
         if (authorName == null || authorName.isEmpty()) authorName = "博主";
         ex = Executors.newSingleThreadExecutor();

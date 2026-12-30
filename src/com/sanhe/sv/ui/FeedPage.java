@@ -179,6 +179,11 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     private static final long LOAD_TIMEOUT_MS = 10000L;
     private Runnable loadTimeoutTask;
     private boolean loadTimeoutLogged = false;
+    // v6.2: 直播加载失败后的明确提示（不再无限转圈）——失败的是哪间房 / 原因 / 已尝试档位
+    private String liveFailKey = null;
+    private String liveFailMsg = "";
+    private int liveTries = 0;
+    private static final long LIVE_LOAD_TIMEOUT_MS = 4000L;
     private long loadStartedAt = 0;
     private String lastPlayerError = "";
     // v5.0 cellular-data guard: ONE 是 per mobile session — after that no more questions until Wi-Fi → mobile again.
@@ -381,9 +386,31 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         } else if ("xhs".equals(platform)) {
             final com.sanhe.sv.net.XhsApi api = new com.sanhe.sv.net.XhsApi();
             src = new FeedManager.Source() { @Override public List<Item> rawBatch() throws Exception { return api.feed(); } };
+        } else if ("wb".equals(platform)) {
+            // v6.2: 微博 —— 直连带 Cookie 请求 m.weibo.cn 推荐容器；直连没拿到就退回隐藏 WebView 截 m.weibo.cn 自己的响应
+            final com.sanhe.sv.net.WeiboApi api = new com.sanhe.sv.net.WeiboApi();
+            src = new FeedManager.Source() { @Override public List<Item> rawBatch() throws Exception {
+                Exception first = null;
+                List<Item> got = null;
+                try { got = api.feed(); } catch (Exception e) { first = e; }
+                if (got != null && !got.isEmpty()) return got;
+                if (com.sanhe.sv.net.WeiboWebFeed.usable()) {
+                    String body = com.sanhe.sv.net.WeiboWebFeed.nextFeedJson(first == null ? 9000L : 4000L);
+                    if (body != null) {
+                        List<Item> w = com.sanhe.sv.net.WeiboApi.parseWebBody(body);
+                        if (!w.isEmpty()) return w;
+                    }
+                }
+                if (first != null) throw first;
+                return new ArrayList<Item>();
+            } };
+        } else if ("x".equals(platform)) {
+            // v6.2: X —— 带 Cookie 的 GraphQL HomeTimeline（queryId 运行时从 x.com 的 JS 包里找）
+            final com.sanhe.sv.net.XApi api = new com.sanhe.sv.net.XApi();
+            src = new FeedManager.Source() { @Override public List<Item> rawBatch() throws Exception { return api.feed(); } };
         } else {
             src = new FeedManager.Source() { @Override public List<Item> rawBatch() throws Exception {
-                throw new Exception("小红书需登录：我的 → Cookie → 小红书 → 去登录");
+                throw new Exception("这个平台暂未接入");
             } };
         }
         videoMgr = new FeedManager(platform, src, new FeedManager.Callback() {
@@ -466,7 +493,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         if (loadBadge == null) return;
         boolean show;
         if (mgr.current() == null) show = mgr.error == null && !mgr.ended && !(mobileBlocked || mobileAsking);   // loading the first batch
-        else show = !userPaused && !videoError && (!frameShown || buffering || pendingAdvance);
+        else show = !userPaused && !videoError && liveFailKey == null && (!frameShown || buffering || pendingAdvance);   // v6.2: 直播已失败就不再转圈
         // v2.9: in portrait the host shows the spinner on the bottom platform-icon row (no badge in the middle of the picture);
         // landscape hides that row, so the badge comes back centred there.
         boolean hostBar = host != null && host.showsLoadingInIconBar() && !landscapeNow;
@@ -587,6 +614,12 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         }
         if ("bv".equals(platform) || url.contains("hdslb")) {
             return com.sanhe.sv.net.Http.map("User-Agent", com.sanhe.sv.net.BiliApi.UA, "Referer", com.sanhe.sv.net.BiliApi.REFERER);
+        }
+        if ("wb".equals(platform) || url.contains("sinaimg")) {
+            return com.sanhe.sv.net.Http.map("User-Agent", com.sanhe.sv.net.WeiboApi.UA, "Referer", "https://m.weibo.cn/");
+        }
+        if ("x".equals(platform) || url.contains("twimg")) {
+            return com.sanhe.sv.net.Http.map("User-Agent", com.sanhe.sv.net.XApi.UA, "Referer", "https://x.com/");
         }
         return com.sanhe.sv.net.Http.map("User-Agent", KsApi.UA, "Referer", "https://www.kuaishou.com/");
     }
@@ -1062,6 +1095,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         reloginBtn.setClickable(true);
         reloginBtn.setVisibility(GONE);
         reloginBtn.setOnClickListener(new OnClickListener() { @Override public void onClick(View v) {
+            if (liveFailKey != null) { retryLive(); return; }   // v6.2: 直播失败后的「重试」
             try {
                 boolean risk = xhsRiskMode();
                 android.content.Intent in = new android.content.Intent(getContext(), com.sanhe.sv.ui.WebLoginActivity.class);
@@ -1082,6 +1116,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         LayoutParams slp = new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT);
         content.addView(stateBox, slp);
         stateBox.setOnClickListener(new OnClickListener() { @Override public void onClick(View v) {
+            if (liveFailKey != null) { retryLive(); return; }   // v6.2: 直播失败页 = 点一下重试
             if (mobileBlocked && NetState.isMobile(getContext())) { askMobile(); return; }   // v4.9: ask again
             if (mgr.error != null || mgr.ended) { mgr.retry(); }
         }});
@@ -1676,6 +1711,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             final Item ce = mgr == null ? null : mgr.current();
             // v5.0: 10 秒还没出首帧 —— 不再只写日志干等：先换下一个候选线路，不行就强制刷新链接再来一次
             if (ce != null && recoverLoadTimeout(ce)) return;
+            if (liveMode && ce != null) { showLiveError(key, ce); return; }   // v6.2: 直播所有档位都起不来 -> 停转圈，给原因 + 重试
             String u = urlCandidates.isEmpty() ? "" : urlCandidates.get(Math.min(Math.max(urlIdx, 0), urlCandidates.size() - 1));
             final String detail = "key=" + key
                     + "\n平台=" + (ce == null ? platform : ce.platform) + "  类型=" + (liveMode ? "直播" : "视频")
@@ -1696,8 +1732,52 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             }}, "load-timeout").start();
         }};
         loadTimeoutTask = r;
-        // v5.0: 直播 5s 没首帧就主动恢复/换房，视频仍是 10s
-        main.postDelayed(r, liveMode ? 5000L : LOAD_TIMEOUT_MS);
+        // v5.0: 直播没首帧就主动恢复/换房，视频仍是 10s；v6.2 直播每档 4s，最多再换 2 档 -> 8~12s 内必然有结果
+        main.postDelayed(r, liveMode ? LIVE_LOAD_TIMEOUT_MS : LOAD_TIMEOUT_MS);
+    }
+
+    /** v6.2: 直播起不来 —— 停掉转圈，写出具体中文原因 + 「重试」按钮（上滑仍可换下一间）。 */
+    private void showLiveError(final String key, final Item ce) {
+        if (showingKey == null || !key.equals(showingKey) || frameShown) return;
+        String why = lastPlayerError == null ? "" : lastPlayerError.trim();
+        if (why.isEmpty()) why = "播放器 8 秒内没有出画面（线路可能被限制、需要登录或格式不支持）";
+        liveFailKey = key;
+        liveFailMsg = why;
+        try {
+            com.sanhe.sv.diag.Diag.dlog("live", "fail", "key=" + key + " room=" + (ce == null ? "-" : ce.id) + " why=" + why
+                    + " tried=" + (urlIdx + 1) + "/" + urlCandidates.size() + " q=" + (ce == null || ce.quality == null ? "-" : ce.quality)
+                    + " url=" + shortUrl(lastHandedUrl));
+            com.sanhe.sv.diag.Diag.error("live", "live room failed: " + why + " | " + (ce == null ? "-" : ce.id) + " tried=" + (urlIdx + 1) + "/" + urlCandidates.size());
+        } catch (Throwable ignored) {}
+        cancelWatchdog();
+        cancelLoadTimeout();
+        try { video.pause(); } catch (Throwable ignored) {}
+        frameShown = false; buffering = false;
+        updateLoadingBadge();
+        stateBox.setVisibility(VISIBLE);
+        stateText.setText("直播加载失败\n" + why + "\n点下方「重试」，或上滑换下一间");
+        reloginBtn.setText("重试");
+        reloginBtn.setVisibility(VISIBLE);
+        long now = SystemClock.uptimeMillis();
+        try { com.sanhe.sv.diag.Diag.dlog("live", "fail", "elapsedSinceLoadStart=" + (now - loadStartedAt) + "ms"); } catch (Throwable ignored) {}
+    }
+
+    /** v6.2: 点「重试」—— 同一间房重新绑定、重新起播（清掉失败标记与黑名单）。 */
+    private void retryLive() {
+        if (!liveMode || mgr == null) return;
+        Item cur = mgr.current();
+        if (cur == null) return;
+        try { com.sanhe.sv.diag.Diag.dlog("live", "retry", "user retry key=" + cur.key() + " id=" + cur.id); } catch (Throwable ignored) {}
+        liveFailKey = null; liveFailMsg = "";
+        liveTries = 0;
+        stateBox.setVisibility(GONE);
+        reloginBtn.setVisibility(GONE);
+        badKeys.remove(cur.key());
+        urlRetries.remove(cur.key());
+        try { com.sanhe.sv.net.MediaUrls.clearDirect(cur); } catch (Throwable ignored) {}
+        showingKey = null;                 // force a full re-bind of the same room
+        frameShown = false; videoError = false; buffering = false;
+        render();
     }
 
     /** v5.0: 加载超时的主动恢复 —— 下一个候选线路 → 强制刷新链接；都没得试返回 false（走原来的超时提示）。 */
@@ -1705,6 +1785,18 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         if (ce == null) return false;
         String key = showingKey;
         if (key == null) return false;
+        if (liveMode) {
+            // v6.2: 直播最多再换 2 档（每档 4s）；还不行就交给 showLiveError 明确报原因，不再无限转圈
+            if (urlIdx + 1 < urlCandidates.size() && liveTries < 2) {
+                liveTries++;
+                urlIdx++;
+                try { com.sanhe.sv.diag.Diag.dlog("live", "retry", "timeout -> next tier " + urlIdx + "/" + urlCandidates.size() + " key=" + key + " " + shortUrl(urlCandidates.get(urlIdx))); } catch (Throwable ignored) {}
+                startUrl(urlCandidates.get(urlIdx));
+                armLoadTimeout();
+                return true;
+            }
+            return false;
+        }
         if (urlIdx + 1 < urlCandidates.size()) {
             urlIdx++;
             com.sanhe.sv.diag.Diag.log("Feed", "load-timeout -> next candidate " + urlIdx + "/" + urlCandidates.size() + " " + shortUrl(urlCandidates.get(urlIdx)));
@@ -1738,8 +1830,9 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             mgr.ensurePrefetch();     // seeded replay (from 「我的」) has no batch yet: line up the next 3 right away
         }
         // v4.8: back from 我的 → Cookie → 小红书 登录 with a fresh cookie: drop the old error and ask again
-        if ("xhs".equals(platform) && !profileMode && mgr.error != null && !mgr.loading) {
-            String ck = com.sanhe.sv.auth.Cookies.header("xhs");
+        // v6.2: 同样适用于微博 / X —— 从登录页回来发现 Cookie 变了就自动重试
+        if (("xhs".equals(platform) || "wb".equals(platform) || "x".equals(platform)) && !profileMode && mgr.error != null && !mgr.loading) {
+            String ck = com.sanhe.sv.auth.Cookies.header(platform);
             if (!ck.equals(xhsLastCookie)) { xhsLastCookie = ck; mgr.retry(); }
         }
         render();
@@ -2401,6 +2494,9 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         if ("bv".equals(platform)) return com.sanhe.sv.net.Http.map("User-Agent", com.sanhe.sv.net.BiliApi.UA, "Referer", com.sanhe.sv.net.BiliApi.REFERER);
         // v4.8: 小红书 video CDN wants the phone browser UA and the site as Referer
         if ("xhs".equals(platform)) return com.sanhe.sv.net.Http.map("User-Agent", com.sanhe.sv.net.XhsApi.UA, "Referer", com.sanhe.sv.net.XhsApi.REFERER);
+        // v6.2: 微博视频（f.video.weibocdn.com / video.weibo.com）要手机 UA + m.weibo.cn 来源；X 的 video.twimg.com 用桌面 UA + x.com 来源
+        if ("wb".equals(platform)) return com.sanhe.sv.net.Http.map("User-Agent", com.sanhe.sv.net.WeiboApi.UA, "Referer", com.sanhe.sv.net.WeiboApi.REFERER);
+        if ("x".equals(platform)) return com.sanhe.sv.net.Http.map("User-Agent", com.sanhe.sv.net.XApi.UA, "Referer", com.sanhe.sv.net.XApi.REFERER);
         return null;
     }
 
@@ -2437,6 +2533,8 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         if ("ks".equals(platform)) return com.sanhe.sv.net.Http.map("User-Agent", KsApi.UA);
         if ("bv".equals(platform)) return com.sanhe.sv.net.Http.map("User-Agent", com.sanhe.sv.net.BiliApi.UA, "Referer", com.sanhe.sv.net.BiliApi.REFERER);
         if ("xhs".equals(platform)) return com.sanhe.sv.net.Http.map("User-Agent", com.sanhe.sv.net.XhsApi.UA, "Referer", com.sanhe.sv.net.XhsApi.REFERER);
+        if ("wb".equals(platform)) return com.sanhe.sv.net.Http.map("User-Agent", com.sanhe.sv.net.WeiboApi.UA, "Referer", com.sanhe.sv.net.WeiboApi.REFERER);
+        if ("x".equals(platform)) return com.sanhe.sv.net.Http.map("User-Agent", com.sanhe.sv.net.XApi.UA, "Referer", com.sanhe.sv.net.XApi.REFERER);
         return null;
     }
 
@@ -2445,6 +2543,8 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         if ("ks".equals(platform)) return "快手主播";
         if ("bv".equals(platform)) return "B站主播";
         if ("xhs".equals(platform)) return "小红书作者";
+        if ("wb".equals(platform)) return "微博博主";
+        if ("x".equals(platform)) return "X 用户";
         return "抖音主播";
     }
 
@@ -2530,9 +2630,13 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     private void showLoginErrorUi() {
         boolean needLogin = mgr != null && mgr.errorNeedLogin;
         boolean risk = xhsRiskMode();
-        reloginBtn.setText(risk ? "换账号登录" : "重新登录");
+        // v6.2: 微博 / X 未登录时按钮直接写「去登录微博 / 去登录 X」
+        boolean social = "wb".equals(platform) || "x".equals(platform);
+        String btn = risk ? "换账号登录" : (social ? ("wb".equals(platform) ? "去登录微博" : "去登录 X") : "重新登录");
+        reloginBtn.setText(btn);
         stateText.setText(mgr.error + (needLogin
-                ? (risk ? "\n点下方「换账号登录」（先清掉旧小红书 Cookie），或点这里重试" : "\n点下方「重新登录」，或点这里重试")
+                ? (risk ? "\n点下方「换账号登录」（先清掉旧小红书 Cookie），或点这里重试"
+                   : social ? "\n点下方「" + btn + "」，登录完自动返回重试或点这里重试" : "\n点下方「重新登录」，或点这里重试")
                 : "\n点这里重试"));
         reloginBtn.setVisibility(needLogin ? VISIBLE : GONE);
     }
@@ -2553,7 +2657,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             String low = urlLabels.get(last);
             urlCandidates.add(0, urlCandidates.remove(last));
             urlLabels.add(0, urlLabels.remove(last));
-            try { com.sanhe.sv.diag.Diag.dlog(platform, "live", "quick-start tier order=" + urlLabels + " start=" + low + " (lowest bitrate first)"); } catch (Throwable ignored) {}
+            try { com.sanhe.sv.diag.Diag.dlog("live", "live", "quick-start tier order=" + urlLabels + " start=" + low + " (lowest bitrate first)"); } catch (Throwable ignored) {}
         }
     }
 
@@ -2713,9 +2817,10 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         if (!it.avatarUrl.isEmpty()) loadAvatar(it, authorAvatar); else authorAvatar.setImageDrawable(null);
         String ti = it.title == null ? "" : it.title.trim();
         liveUserSwitch = false; liveSwitchTries = 0;
+        if (liveMode) { liveFailKey = null; liveFailMsg = ""; liveTries = 0; }
         if (liveMode) {                            // v6.1: 最低码率档先起播（秒播），高清档留在菜单里
             liveCandidates(it);
-            try { com.sanhe.sv.diag.Diag.dlog(platform, "live", "room enter key=" + it.key() + " id=" + it.id + " tiers=" + urlCandidates.size()
+            try { com.sanhe.sv.diag.Diag.dlog("live", "live", "room enter key=" + it.key() + " id=" + it.id + " tiers=" + urlCandidates.size()
                     + " quality=" + (it.quality == null ? "" : it.quality) + " viewers=" + (it.viewers == null ? "" : it.viewers)); } catch (Throwable ignored) {}
         }
         urlIdx = 0;

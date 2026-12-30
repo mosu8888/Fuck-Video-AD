@@ -291,7 +291,7 @@ public class Store {
     /** v5.1: 后台线程预热 —— 把喜欢列表与各平台的已看集合提前读进内存，免得第一次 bind 时在主线程读盘/拆串。 */
     public synchronized void warm() {
         try { likedArray(); } catch (Throwable ignored) {}
-        for (String p : new String[]{"dy", "ks", "bv", "xhs", "dylive", "kslive", "bvlive"}) {
+        for (String p : new String[]{"dy", "ks", "bv", "xhs", "wb", "x", "dylive", "kslive", "bvlive"}) {
             try { wset(p); } catch (Throwable ignored) {}
         }
     }

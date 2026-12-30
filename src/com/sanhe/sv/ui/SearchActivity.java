@@ -138,6 +138,11 @@ public class SearchActivity extends Activity implements FeedPage.Host {
                 return true;
             }
         });
+        // v6.2: 点搜索框 = 已有文字全选 + 自动弹键盘（改词不用先手动删）
+        input.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { selectAllAndShowIme(); } });
+        input.setOnFocusChangeListener(new View.OnFocusChangeListener() { @Override public void onFocusChange(View v, boolean hasFocus) {
+            if (hasFocus) v.post(new Runnable() { @Override public void run() { selectAllAndShowIme(); } });
+        } });
         LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(0, dp(44), 1f);
         ilp.gravity = Gravity.CENTER_VERTICAL;
         topBar.addView(input, ilp);
@@ -361,6 +366,17 @@ public class SearchActivity extends Activity implements FeedPage.Host {
                     if (behind != null) { behind.animate().cancel(); behind.setTranslationX(0f); }
                     if (done != null) done.run();
                 }}).start();
+    }
+
+    /** v6.2: 全选搜索框里已有的文字并弹出软键盘。 */
+    private void selectAllAndShowIme() {
+        try {
+            if (input == null) return;
+            input.requestFocus();
+            if (input.getText() != null && input.getText().length() > 0) input.selectAll();
+            android.view.inputmethod.InputMethodManager im = (android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+            if (im != null) im.showSoftInput(input, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
+        } catch (Throwable ignored) {}
     }
 
     private void doSearch() {

@@ -40,15 +40,15 @@ public class KuaishouLiveApi {
         long t0 = android.os.SystemClock.uptimeMillis();
         Http.Resp r = Http.get(URL, Http.map("User-Agent", KsApi.UA, "Referer", REFERER,
                 "Accept", "application/json, text/plain, */*", "Accept-Language", "zh-CN,zh;q=0.9"));
-        com.sanhe.sv.diag.Diag.dlog("kslive", "live", "recommend HTTP " + r.code + " len=" + (r.body == null ? 0 : r.body.length()) + " in " + (android.os.SystemClock.uptimeMillis() - t0) + "ms");
+        com.sanhe.sv.diag.Diag.dlog("live", "kslive", "recommend HTTP " + r.code + " len=" + (r.body == null ? 0 : r.body.length()) + " in " + (android.os.SystemClock.uptimeMillis() - t0) + "ms");
         if (r.code != 200) throw new Exception("快手直播接口返回 " + r.code);
         List<Item> out = parse(r.body);
         try {
-            com.sanhe.sv.diag.Diag.dlog("kslive", "live", "parsed rooms=" + out.size());
+            com.sanhe.sv.diag.Diag.dlog("live", "kslive", "parsed rooms=" + out.size());
             for (int i = 0; i < out.size(); i++) {
                 Item li = out.get(i);
                 String[] tiers = li.qualityList == null ? new String[0] : li.qualityList.split("\n");
-                com.sanhe.sv.diag.Diag.dlog("kslive", "live", "room#" + i + " id=" + li.id + " tiers=" + (tiers.length == 0 ? li.quality : java.util.Arrays.toString(tiers)) + " host=" + hostOf(li.playUrl));
+                com.sanhe.sv.diag.Diag.dlog("live", "kslive", "room#" + i + " id=" + li.id + " tiers=" + (tiers.length == 0 ? li.quality : java.util.Arrays.toString(tiers)) + " host=" + hostOf(li.playUrl));
             }
         } catch (Throwable ignored) {}
         if (out.isEmpty()) throw new Exception("快手直播暂时没有可播的房间");

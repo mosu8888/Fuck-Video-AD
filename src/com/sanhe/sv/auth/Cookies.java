@@ -25,8 +25,18 @@ import java.util.Map;
 public final class Cookies {
     private Cookies() {}
 
-    public static final String DY = "dy", KS = "ks", BV = "bv", XHS = "xhs", WB = "wb";
-    public static final String[] PLATFORMS = {DY, KS, BV, XHS, WB};
+    public static final String DY = "dy", KS = "ks", BV = "bv", XHS = "xhs", WB = "wb", X = "x";
+    public static final String[] PLATFORMS = {DY, KS, BV, XHS, WB, X};
+    /** v6.2: 小红书入口暂时隐藏的静态开关 —— 改回 true 重新打包即恢复（代码与 Cookie 支持都保留）。 */
+    public static final boolean SHOW_XHS = false;
+
+    /** 设置页 / 底栏实际显示的平台（小红书按 SHOW_XHS 开关过滤）。 */
+    public static String[] visiblePlatforms() {
+        if (SHOW_XHS) return PLATFORMS;
+        java.util.ArrayList<String> out = new java.util.ArrayList<String>();
+        for (String p : PLATFORMS) if (!XHS.equals(p)) out.add(p);
+        return out.toArray(new String[0]);
+    }
 
     public static String label(String p) {
         if (DY.equals(p)) return "抖音";
@@ -34,6 +44,7 @@ public final class Cookies {
         if (BV.equals(p)) return "B站";
         if (XHS.equals(p)) return "小红书";
         if (WB.equals(p)) return "微博";
+        if (X.equals(p)) return "X";
         return p;
     }
 
@@ -44,6 +55,7 @@ public final class Cookies {
         if (BV.equals(p)) return "bilibili";
         if (XHS.equals(p)) return "xhs";
         if (WB.equals(p)) return "weibo";
+        if (X.equals(p)) return "x";
         return "other";
     }
 
@@ -64,6 +76,8 @@ public final class Cookies {
         if (XHS.equals(p)) return "https://www.xiaohongshu.com/explore";
         // v5.0: 微博 —— passport 统一登录页（手机 UA），登录后跳回 m.weibo.cn
         if (WB.equals(p)) return "https://passport.weibo.com/sso/signin?entry=miniblog&source=miniblog&url=https%3A%2F%2Fm.weibo.cn%2F";
+        // v6.2: X —— 网页版登录流程（手机 UA），登录完写 auth_token / ct0 到 .x.com
+        if (X.equals(p)) return "https://x.com/i/flow/login";
         return "about:blank";
     }
 
@@ -73,6 +87,7 @@ public final class Cookies {
         if (DY.equals(p)) return "https://www.douyin.com/";
         if (XHS.equals(p)) return "https://www.xiaohongshu.com/";
         if (WB.equals(p)) return "https://m.weibo.cn/";
+        if (X.equals(p)) return "https://x.com/";
         return "";
     }
 
@@ -106,6 +121,7 @@ public final class Cookies {
         if (XHS.equals(p)) return new String[]{"https://www.xiaohongshu.com/", "https://www.xiaohongshu.com/explore", "https://edith.xiaohongshu.com/", "https://m.xiaohongshu.com/"};
         if (WB.equals(p)) return new String[]{"https://m.weibo.cn/", "https://weibo.com/", "https://www.weibo.com/", "https://passport.weibo.com/",
                 "https://login.sina.com.cn/", "https://h5.video.weibo.com/", "https://video.weibo.com/"};
+        if (X.equals(p)) return new String[]{"https://x.com/", "https://twitter.com/", "https://mobile.x.com/", "https://api.x.com/", "https://abs.twimg.com/"};
         return new String[0];
     }
 
@@ -118,6 +134,7 @@ public final class Cookies {
         if (BV.equals(p)) return new String[]{"SESSDATA", "DedeUserID", "bili_jct"};
         if (XHS.equals(p)) return new String[]{"web_session"};
         if (WB.equals(p)) return new String[]{"SUB", "SUBP", "SSOLoginState", "ALF"};
+        if (X.equals(p)) return new String[]{"auth_token", "ct0"};
         return new String[0];
     }
 
@@ -128,6 +145,7 @@ public final class Cookies {
         if (BV.equals(p)) return new String[]{"SESSDATA", "bili_jct", "DedeUserID", "buvid3"};
         if (XHS.equals(p)) return new String[]{"web_session", "a1", "webId", "xsecuid"};
         if (WB.equals(p)) return new String[]{"SUB", "SUBP", "SSOLoginState", "ALF", "XSRF-TOKEN", "_T_WM", "M_WEIBOCN_PARAMS"};
+        if (X.equals(p)) return new String[]{"auth_token", "ct0", "twid", "kdt", "guest_id"};
         return new String[0];
     }
 
