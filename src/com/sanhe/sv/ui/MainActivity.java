@@ -51,7 +51,10 @@ public class MainActivity extends Activity implements FeedPage.Host {
     }
 
     private final FeedPage[] pages = new FeedPage[TAB_COUNT];
-    private FrameLayout bottomIcons;       // official Douyin / Kuaishou icons; v2.5: selected one centred, the other beside it
+    private FrameLayout bottomIcons;       // v6.9: 底栏 = 当前源一个居中图标 + 左侧「视频源」菜单按钮
+    private TextView srcBtn;               // v6.9: 「视频源」按钮
+    private android.app.AlertDialog srcDialog;
+    private static final int BAR_W_DP = 224;   // v6.9: 底栏条宽（居中）
     private final ImageView[] iconViews = new ImageView[TAB_COUNT];
     private final ImageView[] ringViews = new ImageView[TAB_COUNT];   // v3.5: highlight ring sits behind / outside the selected icon
     // v2.5 smooth switcher state: the two icons keep fixed slots (抖音 left, 快手 right) and the
@@ -142,9 +145,8 @@ public class MainActivity extends Activity implements FeedPage.Host {
             ImageView rv = new ImageView(this);
             rv.setBackground(ring);
             rv.setClickable(false);
-            // v6.8: centre every cell slot: offset = (CELL_DP - view width) / 2 (5 tabs keeps the old 10dp / 6dp)
-            FrameLayout.LayoutParams rlp = new FrameLayout.LayoutParams(dp(RING_DP), dp(RING_DP), Gravity.CENTER_VERTICAL);
-            rlp.leftMargin = Math.round((CELL_DP - RING_DP) / 2f * getResources().getDisplayMetrics().density);
+            // v6.9: 底栏只显示当前源的一个图标 —— 圆环直接固定在底栏正中
+            FrameLayout.LayoutParams rlp = new FrameLayout.LayoutParams(dp(RING_DP), dp(RING_DP), Gravity.CENTER);
             bottomIcons.addView(rv, rlp);
             ringViews[i] = rv;
         }
@@ -156,7 +158,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
             iv.setPadding(dp(3), dp(3), dp(3), dp(3));
             iv.setContentDescription(LABELS[i]);
             iv.setClickable(true);
-            iv.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { select(idx); } });
+            iv.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { showSourceMenu(); } });   // v6.9: 点居中图标也打开视频源菜单
             // v5.6: 在底部平台图标上上滑 / 下滑也能切视频（短按仍旧是切换平台）
             iv.setOnTouchListener(new SwipeForward(host, android.view.ViewConfiguration.get(this).getScaledTouchSlop(), new SwipeForward.Target() {
                 @Override public void onSwipeForward(android.view.MotionEvent e) {
@@ -165,8 +167,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
                 }
             }));
             // v2.6: every icon lives in slot 0 as its base position and is translated to its slot
-            FrameLayout.LayoutParams ilp = new FrameLayout.LayoutParams(dp(ICON_DP), dp(ICON_DP), Gravity.CENTER_VERTICAL);
-            ilp.leftMargin = Math.round((CELL_DP - ICON_DP) / 2f * getResources().getDisplayMetrics().density);   // v6.8: 46 in 52 -> 3dp
+            FrameLayout.LayoutParams ilp = new FrameLayout.LayoutParams(dp(ICON_DP), dp(ICON_DP), Gravity.CENTER);   // v6.9: 居中
             bottomIcons.addView(iv, ilp);
             iconViews[i] = iv;
         }
@@ -175,7 +176,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
         for (int i = 0; i < TAB_COUNT; i++) {
             boolean sel = i == 0;
             iconTx[i] = targetTx(i);
-            iconAlpha[i] = sel ? 1f : ICON_IDLE_ALPHA;
+            iconAlpha[i] = sel ? 1f : 0f;     // v6.9: 未选中的源隐藏，底栏只留当前源图标
             iconScale[i] = sel ? ICON_SEL_SCALE : ICON_IDLE_SCALE;
             iconRingA[i] = sel ? 1f : 0f;
         }
@@ -209,8 +210,28 @@ public class MainActivity extends Activity implements FeedPage.Host {
         bottomIcons.addView(tabPaused, pplp);
         tabPaused.setTranslationX(slotDx(slotOf(cur)));
 
+        // v6.9: 当前源图标左边 = 「视频源」按钮 -> 弹菜单选源
+        srcBtn = new TextView(this);
+        srcBtn.setText("视频源 ▾");
+        srcBtn.setTextColor(0xFFFFFFFF);
+        srcBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        srcBtn.setSingleLine(true);
+        srcBtn.setGravity(Gravity.CENTER);
+        srcBtn.setPadding(dp(10), dp(7), dp(10), dp(7));
+        GradientDrawable sb = new GradientDrawable();
+        sb.setColor(0x33FFFFFF);
+        sb.setCornerRadius(dp(14));
+        sb.setStroke(Math.max(1, dp(1)), 0x66FFFFFF);
+        srcBtn.setBackground(sb);
+        srcBtn.setClickable(true);
+        srcBtn.setContentDescription("视频源");
+        srcBtn.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { showSourceMenu(); } });
+        FrameLayout.LayoutParams srclp = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.START | Gravity.CENTER_VERTICAL);
+        srclp.leftMargin = dp(14);
+        bottomIcons.addView(srcBtn, srclp);
         // three slots wide, centred along the bottom edge; the playback progress bar sits right underneath (inside FeedPage)
-        FrameLayout.LayoutParams bilp = new FrameLayout.LayoutParams(dp(CELL_DP * TAB_COUNT), dp(BAR_H_DP), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        // v6.9: 条宽固定 224dp：中间 = 当前源图标，左侧 = 「视频源」按钮（点开菜单选 B站/快手/小红书/微博/X）
+        FrameLayout.LayoutParams bilp = new FrameLayout.LayoutParams(dp(BAR_W_DP), dp(BAR_H_DP), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
         bilp.bottomMargin = FRAMES_TO_BOTTOM ? 0 : dp(ICON_BOTTOM_GAP_DP);
         root.addView(bottomIcons, bilp);
         // v3.4: on narrow screens the tab bar shrinks so it never touches the left / right columns (always >= 12dp clear)
@@ -219,7 +240,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
                 int w = r - l, h = b - t;
                 if (w <= 0 || bottomIcons == null) return;
                 boolean land = w > h;     // v3.5: was inverted (portrait counted as landscape)
-                int full = dp(CELL_DP * TAB_COUNT), avail = Math.max(dp(CELL_DP), w - dp(BAR_RESERVE_DP));
+                int full = dp(BAR_W_DP), avail = Math.max(dp(BAR_W_DP) / 2, w - dp(40));   // v6.9: 只和屏幕两边留 20dp
                 float sc = (land || avail >= full) ? 1f : (avail / (float) full);
                 if (Math.abs(bottomIcons.getScaleX() - sc) > 0.001f) {
                     bottomIcons.setPivotX(bottomIcons.getWidth() / 2f);
@@ -539,12 +560,111 @@ public class MainActivity extends Activity implements FeedPage.Host {
         return 0;
     }
 
-    private float targetTx(int i) { return slotOf(i) * dp(CELL_DP); }
+    private float targetTx(int i) { return 0f; }   // v6.9: 所有源图标都叠在底栏正中（只有一个可见 = 当前源）
 
     /** 槽位相对底栏中心的水平偏移（用于加载圈 / 暂停标记定位到「当前选中」那一格）。 */
-    private float slotDx(int slot) { return (slot - (TAB_COUNT - 1) / 2f) * dp(CELL_DP); }
+    private float slotDx(int slot) { return 0f; }   // v6.9: 底栏只有正中一格
 
-    /** v2.5: glides both icons (position + brightness + scale + highlight ring) to the new tab. */
+    /** v6.9: 「视频源」菜单 —— 像手机桌面打开文件夹那样：整屏半透明模糊背景 + 顶部标题「视频源」+ 3 列大图标（无文字）。
+     *  只列 B站 / 快手 / 小红书 / 微博 / X 这 5 个（抖音是默认源，打开时就在底栏）；点图标切换并关闭，点空白/返回关闭。 */
+    private void showSourceMenu() {
+        if (srcDialog != null && srcDialog.isShowing()) return;
+        final String[] menuPf = {"bv", "ks", "xhs", "wb", "x"};
+        final String[] menuLabel = {"B站", "快手", "小红书", "微博", "X"};
+        final int[] menuIcon = {R.drawable.ic_tab_bilibili, R.drawable.ic_tab_kuaishou,
+                R.drawable.ic_tab_xiaohongshu, R.drawable.ic_tab_weibo, R.drawable.ic_tab_x};
+        FrameLayout rootLayer = new FrameLayout(this);
+        rootLayer.setBackgroundColor(0xB8000000);   // 半透明暗色遮罩
+        rootLayer.setClickable(true);
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setGravity(Gravity.CENTER_HORIZONTAL);
+        content.setClickable(true);                 // 点在图标区空白处不关闭，只有点外面（遮罩）才关
+        TextView title = new TextView(this);
+        title.setText("视频源");
+        title.setTextColor(0xFFFFFFFF);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
+        title.setGravity(Gravity.CENTER);
+        title.getPaint().setFakeBoldText(true);
+        content.addView(title, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        View gap = new View(this);
+        content.addView(gap, new LinearLayout.LayoutParams(1, dp(56)));
+        // 3 列网格，图标 60dp 圆角方形，不带文字
+        final int cellW = 88, iconSz = 60;
+        for (int r = 0; r < 2; r++) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            for (int c = 0; c < 3; c++) {
+                final int k = r * 3 + c;
+                ImageView iv = new ImageView(this);
+                iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                iv.setClipToOutline(true);
+                if (k < menuPf.length) {
+                    iv.setImageResource(menuIcon[k]);
+                    boolean curOn = menuPf[k].equals(PLATFORMS[cur]);
+                    iv.setContentDescription(menuLabel[k] + (curOn ? "，当前" : ""));
+                    iv.setClickable(true);
+                    iv.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) {
+                        closeSourceMenu();
+                        int idx = -1;
+                        for (int i = 0; i < TAB_COUNT; i++) if (PLATFORMS[i].equals(menuPf[k])) { idx = i; break; }
+                        if (idx >= 0 && idx != cur) { com.sanhe.sv.diag.Diag.log("Main", "sourceMenu -> " + menuPf[k]); select(idx); }
+                    } });
+                } else {
+                    iv.setVisibility(View.INVISIBLE);
+                }
+                row.addView(iv, new LinearLayout.LayoutParams(dp(cellW), dp(iconSz + 20)));
+            }
+            content.addView(row, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        }
+        FrameLayout.LayoutParams clp = new FrameLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL | Gravity.TOP);
+        clp.topMargin = Math.round(getResources().getDisplayMetrics().heightPixels * 0.20f);
+        rootLayer.addView(content, clp);
+        final android.app.AlertDialog[] holder = new android.app.AlertDialog[1];
+        rootLayer.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) {
+            if (holder[0] != null) { try { holder[0].dismiss(); } catch (Throwable ignored) {} }
+        } });
+        android.app.AlertDialog dlg = new android.app.AlertDialog.Builder(this).setView(rootLayer).setCancelable(true).create();
+        srcDialog = dlg;
+        holder[0] = dlg;
+        dlg.setOnDismissListener(new android.content.DialogInterface.OnDismissListener() { @Override public void onDismiss(android.content.DialogInterface d) {
+            srcDialog = null;
+            clearMenuBlur();
+        } });
+        dlg.show();
+        try {
+            Window dw = dlg.getWindow();
+            if (dw != null) {
+                dw.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(0x00000000));
+                dw.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT);
+                dw.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+                WindowManager.LayoutParams wlp = dw.getAttributes();
+                wlp.dimAmount = 0f;   // 遮罩自己画
+                dw.setAttributes(wlp);
+                applyMenuBlur();
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private void closeSourceMenu() {
+        if (srcDialog != null) { try { srcDialog.dismiss(); } catch (Throwable ignored) {} }
+        srcDialog = null;
+    }
+
+    /** Android 12+ 给菜单后面的视频画面加毛玻璃模糊（桌面文件夹那种半透明模糊背景）；低版本只有半透明遮罩。 */
+    private void applyMenuBlur() {
+        if (android.os.Build.VERSION.SDK_INT < 31 || host == null) return;
+        try {
+            host.setRenderEffect(android.graphics.RenderEffect.createBlurEffect(55f, 55f, android.graphics.Shader.TileMode.CLAMP));
+        } catch (Throwable ignored) {}
+    }
+
+    private void clearMenuBlur() {
+        if (android.os.Build.VERSION.SDK_INT < 31 || host == null) return;
+        try { host.setRenderEffect(null); } catch (Throwable ignored) {}
+    }
+
     private void animateIcons() {
         if (iconViews[0] == null || bottomIcons == null) return;
         final float[] fromTx = new float[TAB_COUNT], fromA = new float[TAB_COUNT], fromS = new float[TAB_COUNT], fromR = new float[TAB_COUNT];
@@ -554,8 +674,8 @@ public class MainActivity extends Activity implements FeedPage.Host {
             boolean sel = i == cur;
             fromTx[i] = iconTx[i]; fromA[i] = iconAlpha[i]; fromS[i] = iconScale[i]; fromR[i] = iconRingA[i];
             toTx[i] = targetTx(i);
-            toA[i] = sel ? 1f : ICON_IDLE_ALPHA;
-            toS[i] = sel ? ICON_SEL_SCALE : ICON_IDLE_SCALE;
+            toA[i] = sel ? 1f : 0f;      // v6.9: 只显示当前源图标
+            toS[i] = sel ? ICON_SEL_SCALE : 0.72f;   // 旧的淡出时缩小一点，新的放大到 1.28
             toR[i] = sel ? 1f : 0f;
             if (Math.abs(toTx[i] - fromTx[i]) > 0.5f || Math.abs(toA[i] - fromA[i]) > 0.005f || Math.abs(toS[i] - fromS[i]) > 0.002f || Math.abs(toR[i] - fromR[i]) > 0.005f) moved = true;
         }
@@ -593,7 +713,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
             if (iconRings[i] != null) iconRings[i].setAlpha(Math.max(0, Math.min(255, Math.round(iconRingA[i] * 255))));
         }
         // v6.5: 加载圈 / 暂停标记固定贴在最靠近当前选中格的位置（槽位固定之后不能再写死 slot 1）
-        float curDx = iconTx[cur] - ((TAB_COUNT - 1) / 2f) * dp(CELL_DP);
+        float curDx = iconTx[cur];   // v6.9: 当前源图标固定在正中，加载圈 / 暂停标记也在正中
         if (tabSpinner != null) tabSpinner.setTranslationX(curDx);
         if (tabPaused != null) tabPaused.setTranslationX(curDx);
     }

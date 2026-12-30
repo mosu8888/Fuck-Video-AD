@@ -68,6 +68,8 @@ public final class LogUploader {
 
     /** Turns the uploader on (called from Diag.setDebugEnabled / Diag.install when the switch is on). */
     public static void onEnabled(Context ctx) {
+        // v6.9: 按用户要求停用日志上传（设置页入口已删），日志只写本地 sherror，由电脑 adb 拉取。
+        if (true) return;
         if (ctx != null) appCtx = ctx.getApplicationContext();
         synchronized (LOCK) {
             if (enabled) return;
