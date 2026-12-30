@@ -54,7 +54,10 @@ public class MainActivity extends Activity implements FeedPage.Host {
     private static final int RING_EXPAND_DP = 4;          // v3.5: selected highlight ring is drawn 4dp OUTSIDE the 46dp icon square
     private static final int RING_DP = ICON_DP + RING_EXPAND_DP * 2;
     private static final int ICON_BOTTOM_GAP_DP = 8;    // v3.7: bar frame sits close to the home indicator (~half a character of air)
-    private static final int ICON_RESERVE_DP = BAR_H_DP + ICON_BOTTOM_GAP_DP;   // v3.5: space reserved above the bottom inset (= top edge of the bar frame)
+    private static final int ICON_RESERVE_DP = BAR_H_DP + ICON_BOTTOM_GAP_DP;
+    // v4.0 (experiment): the bottom icon bar frame is pulled down to the very bottom edge of the screen
+    // (ignores the navigation-bar inset); its icons then sit in the lower part of the taller frame.
+    private static final boolean FRAMES_TO_BOTTOM = true;   // v3.5: space reserved above the bottom inset (= top edge of the bar frame)
     private FrameLayout host;
     private ImageView searchBtn;
     private FrameLayout rootView;
@@ -78,6 +81,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         com.sanhe.sv.diag.Diag.log("Main", "MainActivity.onCreate");
+        com.sanhe.sv.diag.Diag.boot("MainActivity.onCreate");
         store = Store.get(this);
         // starts upright like before; a landscape clip may unlock sensor rotation later (see Orientation)
         setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
@@ -161,7 +165,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
 
         // three slots wide, centred along the bottom edge; the playback progress bar sits right underneath (inside FeedPage)
         FrameLayout.LayoutParams bilp = new FrameLayout.LayoutParams(dp(CELL_DP * 3), dp(BAR_H_DP), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-        bilp.bottomMargin = dp(ICON_BOTTOM_GAP_DP);
+        bilp.bottomMargin = FRAMES_TO_BOTTOM ? 0 : dp(ICON_BOTTOM_GAP_DP);
         root.addView(bottomIcons, bilp);
         // v3.4: on narrow screens the tab bar shrinks so it never touches the left / right columns (always >= 12dp clear)
         rootView.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
@@ -191,9 +195,9 @@ public class MainActivity extends Activity implements FeedPage.Host {
         sbg.setColor(0x66000000);
         searchBtn.setBackground(sbg);
         searchBtn.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) {
-            // v3.2: the magnifier searches whichever platform tab is on screen (抖音 / 快手 / B站)
+            // v4.0: only B站 has search (抖音 / 快手 search need login or a slider captcha)
             Intent in = new Intent(MainActivity.this, SearchActivity.class);
-            in.putExtra(SearchActivity.EXTRA_PLATFORM, PLATFORMS[Math.max(0, Math.min(cur, TAB_COUNT - 1))]);
+            in.putExtra(SearchActivity.EXTRA_PLATFORM, "bv");
             startActivity(in);
         }});
         FrameLayout.LayoutParams sblp = new FrameLayout.LayoutParams(dp(44), dp(44));
@@ -203,11 +207,9 @@ public class MainActivity extends Activity implements FeedPage.Host {
         root.addView(searchBtn, sblp);
         searchBtn.setVisibility(View.GONE);
 
-        for (int i = 0; i < TAB_COUNT; i++) {
-            pages[i] = new FeedPage(this, PLATFORMS[i], this);
-            pages[i].setVisibility(i == 0 ? View.VISIBLE : View.GONE);
-            host.addView(pages[i], new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
-        }
+        // v4.0: only the first tab is built before the launch screen goes up; 小快 / 小B are created
+        // right after it slides away (and on demand when tapped) so startup does not wait for them.
+        ensurePage(0);
 
         // no white strip any more: the status bar sits transparently over the video, so keep its icons light
 
@@ -231,12 +233,17 @@ public class MainActivity extends Activity implements FeedPage.Host {
                     }
                     if (bottomIcons != null) {
                         FrameLayout.LayoutParams bilp = (FrameLayout.LayoutParams) bottomIcons.getLayoutParams();
-                        bilp.bottomMargin = b + dp(ICON_BOTTOM_GAP_DP);
+                        if (FRAMES_TO_BOTTOM) {
+                            bilp.height = dp(BAR_H_DP) + b + dp(ICON_BOTTOM_GAP_DP);
+                            bilp.bottomMargin = 0;
+                        } else {
+                            bilp.bottomMargin = b + dp(ICON_BOTTOM_GAP_DP);
+                        }
                         bottomIcons.setLayoutParams(bilp);
                     }
                     for (FeedPage p : pages) if (p != null) {
                         p.setInsets(topInset, bottomInset, leftInset, rightInset);
-                        p.setBottomBar(dp(ICON_RESERVE_DP), dp(ICON_BOTTOM_GAP_DP));
+                        p.setBottomBar(dp(ICON_RESERVE_DP), dp(ICON_BOTTOM_GAP_DP), FRAMES_TO_BOTTOM);
                     }
                 }
                 return in;
@@ -244,6 +251,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
         });
 
         setContentView(root);
+        com.sanhe.sv.diag.Diag.boot("setContentView done");
 
         // v3.4: opaque launch screen (icon + 上滑 + spinner). It leaves with a quick slide-up as soon as
         // the first clip is on screen; errors are shown right here with a 重试 button instead of a black page.
@@ -253,6 +261,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
         }});
         root.addView(splash, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         splashStartUptime = android.os.SystemClock.uptimeMillis();
+        com.sanhe.sv.diag.Diag.boot("splash shown");
         uiTick.post(splashPoll);
         host.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
             @Override public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) { updateBottomIcons(); }
@@ -265,7 +274,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
     private final Runnable splashPoll = new Runnable() { @Override public void run() {
         if (splash == null || splashDismissed) return;
         FeedPage p = pages[0];
-        if (p != null && p.isFirstScreenReady()) { dismissSplash(); return; }
+        if (p != null && p.isFirstScreenReady()) { com.sanhe.sv.diag.Diag.boot("first screen ready"); dismissSplash(); return; }
         String err = p == null ? "" : p.firstScreenError();
         if (err != null && !err.isEmpty()) {
             if (!err.equals(splashErrShown)) { splashErrShown = err; splash.showError(err); }
@@ -274,7 +283,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
             long dt = android.os.SystemClock.uptimeMillis() - splashStartUptime;
             if (dt > 9000 && !splashSlow) { splashSlow = true; splash.showSlow(); }
         }
-        uiTick.postDelayed(this, 120);
+        uiTick.postDelayed(this, 60);    // v4.0: poll faster so the splash leaves the moment the first frame lands
     }};
 
     /** v3.4: slide the launch screen up (~300 ms) and remove it from the view tree. */
@@ -283,6 +292,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
         if (sv == null || splashDismissed) return;
         splashDismissed = true;
         com.sanhe.sv.diag.Diag.log("Main", "dismissSplash");
+        com.sanhe.sv.diag.Diag.boot("dismissSplash");
         uiTick.removeCallbacks(splashPoll);
         final int h = sv.getHeight() > 0 ? sv.getHeight() : Math.max(1, rootView.getHeight());
         sv.animate().translationY(-h).setDuration(300)
@@ -291,6 +301,24 @@ public class MainActivity extends Activity implements FeedPage.Host {
                     if (sv.getParent() == rootView) rootView.removeView(sv);
                 }}).start();
         splash = null;
+        // v4.0: build the other two tabs in the background order (nicely staggered) now that the feed is visible
+        uiTick.postDelayed(new Runnable() { @Override public void run() { ensurePage(1); } }, 250);
+        uiTick.postDelayed(new Runnable() { @Override public void run() { ensurePage(2); } }, 900);
+    }
+
+    /** v4.0: build a tab's page on first need (tab 0 at once, the others after the splash). */
+    private FeedPage ensurePage(int i) {
+        if (i < 0 || i >= TAB_COUNT) return null;
+        if (pages[i] == null) {
+            com.sanhe.sv.diag.Diag.boot("create page " + PLATFORMS[i]);
+            FeedPage p = new FeedPage(this, PLATFORMS[i], this);
+            pages[i] = p;
+            p.setVisibility(i == cur ? View.VISIBLE : View.GONE);
+            host.addView(p, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+            p.setInsets(topInset, bottomInset, leftInset, rightInset);
+            p.setBottomBar(dp(ICON_RESERVE_DP), dp(ICON_BOTTOM_GAP_DP), FRAMES_TO_BOTTOM);
+        }
+        return pages[i];
     }
 
     /** v2.5: landscape hides the bottom strip (platform icons); portrait shows it again. */
@@ -309,10 +337,10 @@ public class MainActivity extends Activity implements FeedPage.Host {
         updateSearchVisibility();
     }
 
-    /** v3.4: the magnifier is gone from 小抖; 小快 / 小B keep theirs (portrait only). */
+    /** v3.4: the magnifier is gone from 小抖; v4.0: 小快 search is gone too (Kuaishou answers with a slider captcha) — only 小B keeps it (portrait only). */
     private void updateSearchVisibility() {
         if (searchBtn == null) return;
-        boolean on = !sideways && cur != 0;
+        boolean on = !sideways && cur == 2 && "bv".equals(PLATFORMS[cur]);
         searchBtn.setVisibility(on ? View.VISIBLE : View.GONE);
     }
 
@@ -372,6 +400,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
 
     private void select(int idx) {
         cur = idx;
+        ensurePage(idx);
         if (tabSpinner != null) tabSpinner.setVisibility(View.GONE);
         if (tabPaused != null) tabPaused.setVisibility(View.GONE);
         for (int i = 0; i < TAB_COUNT; i++) {

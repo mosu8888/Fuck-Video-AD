@@ -32,30 +32,58 @@ public class DouyinApi {
     public void setCookie(String c) { this.userCookie = c == null ? "" : c.trim(); }
 
     public synchronized void ensureGuest() {
-        if (ttwid.isEmpty()) {
-            try {
-                Http.Resp r = Http.post("https://ttwid.bytedance.com/ttwid/union/register/",
-                        Http.map("Content-Type", "application/json"),
-                        "{\"region\":\"cn\",\"aid\":1768,\"needFid\":false,\"service\":\"www.ixigua.com\",\"migrate_info\":{\"ticket\":\"\",\"source\":\"node\"},\"cbUrlProtocol\":\"https\",\"union\":true}");
-                String t = r.cookie("ttwid");
-                if (t != null) ttwid = t;
-            } catch (Exception ignored) {}
-        }
-        // v3.7: /aweme/v1/web/aweme/post/ answers 403 "Blocked by ArgusSecurityPlugin Uifid Not Found"
-        // unless the request carries an anonymous UIFID. live.douyin.com hands out ttwid + UIFID_TEMP
-        // in Set-Cookie; only the first 2 KB of the page are requested, the cookies arrive on the headers.
-        if (uifid.isEmpty()) {
-            try {
-                Http.Resp r = Http.get("https://live.douyin.com/?from_nav=1",
-                        Http.map("User-Agent", UA, "Range", "bytes=0-2047"));
-                String u = r.cookie("UIFID_TEMP");
-                if (u == null) u = r.cookie("UIFID");
-                if (u != null && !u.isEmpty()) uifid = u;
-                if (ttwid.isEmpty()) {
+        final boolean needT = ttwid.isEmpty();
+        final boolean needU = uifid.isEmpty();
+        if (needT || needU) {
+            // v4.0: ttwid (POST ttwid.bytedance.com) and UIFID (GET live.douyin.com) are independent —
+            // run them at the same time so startup waits for one round trip instead of two.
+            final String[] got = new String[2];      // [0] ttwid from live.douyin.com, [1] UIFID
+            Thread liveT = null;
+            if (needU && needT) {
+                liveT = new Thread(new Runnable() { @Override public void run() {
+                    try {
+                        Http.Resp r = Http.get("https://live.douyin.com/?from_nav=1",
+                                Http.map("User-Agent", UA, "Range", "bytes=0-2047"));
+                        String u = r.cookie("UIFID_TEMP");
+                        if (u == null) u = r.cookie("UIFID");
+                        if (u != null && !u.isEmpty()) got[1] = u;
+                        String t = r.cookie("ttwid");
+                        if (t != null && !t.isEmpty()) got[0] = t;
+                    } catch (Exception ignored) {}
+                }}, "ttwid-uifid");
+                liveT.setDaemon(true);
+                liveT.start();
+            }
+            if (needT) {
+                try {
+                    Http.Resp r = Http.post("https://ttwid.bytedance.com/ttwid/union/register/",
+                            Http.map("Content-Type", "application/json"),
+                            "{\"region\":\"cn\",\"aid\":1768,\"needFid\":false,\"service\":\"www.ixigua.com\",\"migrate_info\":{\"ticket\":\"\",\"source\":\"node\"},\"cbUrlProtocol\":\"https\",\"union\":true}");
                     String t = r.cookie("ttwid");
-                    if (t != null) ttwid = t;
-                }
-            } catch (Exception ignored) {}
+                    if (t != null && !t.isEmpty()) ttwid = t;
+                } catch (Exception ignored) {}
+            }
+            if (liveT != null) {
+                try { liveT.join(4000); } catch (InterruptedException ignored) {}
+                if (uifid.isEmpty() && got[1] != null) uifid = got[1];
+                if (ttwid.isEmpty() && got[0] != null) ttwid = got[0];
+            }
+            // v3.7: /aweme/v1/web/aweme/post/ answers 403 "Blocked by ArgusSecurityPlugin Uifid Not Found"
+            // unless the request carries an anonymous UIFID. live.douyin.com hands out ttwid + UIFID_TEMP
+            // in Set-Cookie; only the first 2 KB of the page are requested, the cookies arrive on the headers.
+            if (needU && liveT == null) {
+                try {
+                    Http.Resp r = Http.get("https://live.douyin.com/?from_nav=1",
+                            Http.map("User-Agent", UA, "Range", "bytes=0-2047"));
+                    String u = r.cookie("UIFID_TEMP");
+                    if (u == null) u = r.cookie("UIFID");
+                    if (u != null && !u.isEmpty()) uifid = u;
+                    if (ttwid.isEmpty()) {
+                        String t = r.cookie("ttwid");
+                        if (t != null) ttwid = t;
+                    }
+                } catch (Exception ignored) {}
+            }
         }
         if (msToken.isEmpty()) msToken = rand(107, TOKEN);
         if (verifyFp.isEmpty()) verifyFp = "verify_" + Long.toString(System.currentTimeMillis(), 36) + "_" + rand(8, ALNUM) + "_" + rand(4, ALNUM) + "_" + rand(4, ALNUM) + "_" + rand(4, ALNUM) + "_" + rand(12, ALNUM);

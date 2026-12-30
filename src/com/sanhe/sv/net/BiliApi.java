@@ -279,6 +279,162 @@ public class BiliApi {
         return cards;
     }
 
+    // ---------------- v4.0: UP主 search + one UP主's videos ----------------
+
+    /** Guest fingerprint header (UA + Referer + buvid cookie). */
+    private static java.util.Map<String, String> webHeaders() {
+        java.util.Map<String, String> h = Http.map("User-Agent", UA, "Referer", REFERER, "Accept", "application/json");
+        String ck = guestCookie();
+        if (!ck.isEmpty()) h.put("Cookie", ck);
+        return h;
+    }
+
+    /**
+     * v4.0: B站 user search — /x/web-interface/search/type?search_type=bili_user.
+     * Works as a guest; returns name / avatar / fans / video count / signature.
+     */
+    public List<com.sanhe.sv.model.BiliUser> searchUsers(String keyword, int page) throws Exception {
+        String kw = keyword == null ? "" : keyword.trim();
+        List<com.sanhe.sv.model.BiliUser> out = new ArrayList<>();
+        if (kw.isEmpty()) return out;
+        String url = "https://api.bilibili.com/x/web-interface/search/type?search_type=bili_user&keyword="
+                + java.net.URLEncoder.encode(kw, "UTF-8") + "&page=" + Math.max(1, page) + "&page_size=20";
+        Http.Resp r = Http.get(url, webHeaders());
+        JSONObject d = new JSONObject(r.body);
+        int code = d.optInt("code", -1);
+        if (code != 0) {
+            String msg = d.optString("message", "");
+            throw new Exception("B站用户搜索失败：" + (msg.isEmpty() ? ("code " + code) : msg));
+        }
+        JSONObject data = d.optJSONObject("data");
+        JSONArray arr = data == null ? null : data.optJSONArray("result");
+        if (arr == null) return out;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o == null) continue;
+            com.sanhe.sv.model.BiliUser u = new com.sanhe.sv.model.BiliUser();
+            u.mid = o.optLong("mid", 0);
+            if (u.mid <= 0) continue;
+            u.name = plain(o.optString("uname", ""));
+            u.sign = plain(o.optString("usign", ""));
+            u.fans = o.optLong("fans", -1);
+            u.videos = o.optLong("videos", -1);
+            String pic = o.optString("upic", "");
+            if (pic.startsWith("//")) pic = "https:" + pic;
+            if (pic.startsWith("http://")) pic = "https://" + pic.substring(7);
+            u.face = pic;
+            JSONObject ov = o.optJSONObject("official_verify");
+            if (ov != null) u.verify = ov.optString("desc", "");
+            if (u.verify == null) u.verify = "";
+            out.add(u);
+        }
+        return out;
+    }
+
+    // ---- WBI signing (needed by /x/space/wbi/arc/search) ----
+    private static final int[] WBI_MIX = {46,47,18,2,53,8,23,32,15,50,10,31,58,3,45,35,27,43,5,49,33,9,42,19,29,28,14,39,12,38,41,13,37,48,7,16,24,55,40,61,26,17,0,1,60,51,30,4,22,25,54,21,56,59,6,63,57,62,11,36,20,34,44,52};
+    private static String wbiMixin = "";
+
+    /** Fetches /x/web-interface/nav once and derives the 32-char mixin key from wbi_img. */
+    private static synchronized String wbiMixinKey() {
+        if (!wbiMixin.isEmpty()) return wbiMixin;
+        try {
+            Http.Resp r = Http.get("https://api.bilibili.com/x/web-interface/nav", webHeaders());
+            JSONObject d = new JSONObject(r.body).optJSONObject("data");
+            JSONObject img = d == null ? null : d.optJSONObject("wbi_img");
+            String iu = img == null ? "" : img.optString("img_url", "");
+            String su = img == null ? "" : img.optString("sub_url", "");
+            String ik = iu.substring(iu.lastIndexOf('/') + 1); ik = ik.substring(0, ik.indexOf('.') > 0 ? ik.indexOf('.') : ik.length());
+            String sk = su.substring(su.lastIndexOf('/') + 1); sk = sk.substring(0, sk.indexOf('.') > 0 ? sk.indexOf('.') : sk.length());
+            String raw = ik + sk;
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < WBI_MIX.length && sb.length() < 32; i++) {
+                int idx = WBI_MIX[i];
+                if (idx < raw.length()) sb.append(raw.charAt(idx));
+            }
+            wbiMixin = sb.substring(0, Math.min(32, sb.length()));
+        } catch (Throwable ignored) {}
+        return wbiMixin;
+    }
+
+    private static String md5hex(String s) {
+        try {
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("MD5");
+            byte[] b = md.digest(s.getBytes("UTF-8"));
+            StringBuilder sb = new StringBuilder();
+            for (byte x : b) sb.append(String.format("%02x", x & 0xff));
+            return sb.toString();
+        } catch (Throwable t) { return ""; }
+    }
+
+    /** Sorted query + w_rid signature (same rule as the web player: sorted params, url-encoded, + mixin key, md5). */
+    private static String wbiQuery(java.util.TreeMap<String, String> p) throws Exception {
+        StringBuilder q = new StringBuilder();
+        for (java.util.Map.Entry<String, String> e : p.entrySet()) {
+            if (q.length() > 0) q.append('&');
+            q.append(e.getKey()).append('=').append(java.net.URLEncoder.encode(e.getValue(), "UTF-8").replace("+", "%20"));
+        }
+        String mixin = wbiMixinKey();
+        if (mixin.isEmpty()) return q.toString();
+        return q + "&w_rid=" + md5hex(q.toString() + mixin);
+    }
+
+    /**
+     * v4.0: one page (20) of a UP主's videos: /x/space/wbi/arc/search (WBI signed, works as a guest).
+     * Returns the same card type as searchCards(); play urls are resolved later by resolvePlay().
+     */
+    public List<Item> userWorks(long mid, int page) throws Exception {
+        List<Item> cards = new ArrayList<>();
+        if (mid <= 0) return cards;
+        java.util.TreeMap<String, String> p = new java.util.TreeMap<>();
+        p.put("mid", String.valueOf(mid));
+        p.put("ps", "20");
+        p.put("pn", String.valueOf(Math.max(1, page)));
+        p.put("order", "pubdate");
+        p.put("platform", "web");
+        p.put("web_location", "1550101");
+        p.put("dm_img_list", "[]");
+        p.put("dm_img_str", "V2ViR0wgMS4wIChPcGVuR0wgRVMgMi4wIENocm9taXVtKQ");
+        p.put("dm_cover_img_str", "QU5HTEUgKEludGVsLCBJbnRlbChSKSBVSEQgR3JhcGhpY3MgNjMwLCBPcGVuR0wgNC42LjAp");
+        p.put("dm_img_inter", "{\"ds\":[],\"wh\":[0,0,0],\"of\":[0,0,0]}");
+        p.put("wts", String.valueOf(System.currentTimeMillis() / 1000));
+        Http.Resp r = Http.get("https://api.bilibili.com/x/space/wbi/arc/search?" + wbiQuery(p), webHeaders());
+        JSONObject d = new JSONObject(r.body);
+        int code = d.optInt("code", -1);
+        if (code != 0) {
+            String msg = d.optString("message", "");
+            throw new Exception("B站UP主作品加载失败：" + (msg.isEmpty() ? ("code " + code) : msg));
+        }
+        JSONObject data = d.optJSONObject("data");
+        JSONObject list = data == null ? null : data.optJSONObject("list");
+        JSONArray arr = list == null ? null : list.optJSONArray("vlist");
+        if (arr == null) return cards;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o == null) continue;
+            String bvid = o.optString("bvid", "");
+            if (bvid.isEmpty()) continue;
+            Item it = new Item();
+            it.platform = "bv";
+            it.id = bvid;
+            it.title = plain(o.optString("title", ""));
+            it.author = plain(o.optString("author", ""));
+            it.authorId = "bvmid:" + o.optLong("mid", mid);
+            String pic = o.optString("pic", "");
+            if (pic.startsWith("//")) pic = "https:" + pic;
+            if (pic.startsWith("http://")) pic = "https://" + pic.substring(7);
+            it.coverUrl = pic;
+            it.diggCount = -1;
+            it.commentCount = -1;
+            it.extra = "0";
+            it.playCount = o.optLong("play", -1);
+            it.danmakuCount = o.optLong("video_review", -1);
+            it.durationSec = parseDuration(o.optString("length", ""));
+            cards.add(it);
+        }
+        return cards;
+    }
+
     /** "4:57" / "1:02:03" -> seconds. */
     static int parseDuration(String s) {
         if (s == null) return 0;

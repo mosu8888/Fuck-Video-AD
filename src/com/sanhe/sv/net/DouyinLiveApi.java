@@ -231,7 +231,7 @@ public class DouyinLiveApi {
             if (su == null) continue;
 
             // ---- 档位收集：高 → 低 ----
-            // v3.7: FLV 直链优先（不经 m3u8 主列表，起播快），HLS 档位排在后面做降级候选
+            // v4.0: HLS 优先 —— 本机 MediaPlayer 播 FLV(HEVC) 会直接报错；FLV 直链只排在后面当兜底
             ArrayList<String> urls = new ArrayList<>();
             ArrayList<String> labels = new ArrayList<>();
             ArrayList<String> flvUrls = new ArrayList<>();
@@ -268,22 +268,25 @@ public class DouyinLiveApi {
                     }
                 }
             }
-            urls.addAll(flvUrls); labels.addAll(flvLabels);
-            urls.addAll(hlsUrls); labels.addAll(hlsLabels);
-            // 兜底：hls_pull_url_map（stream_data 里没有可用地址时）
-            if (urls.isEmpty()) {
+            // 兜底：stream_data 里没有 HLS 时，再从 hls_pull_url_map / hls_pull_url 找 HLS
+            if (hlsUrls.isEmpty()) {
                 JSONObject map = su.optJSONObject("hls_pull_url_map");
                 if (map != null) {
                     for (String[] mt : MAP_TIERS) {
                         String hls = map.optString(mt[0], "");
-                        if (!usable(hls) || urls.contains(hls)) continue;
-                        urls.add(hls);
-                        labels.add(mt[1]);
+                        if (!usable(hls)) continue;
+                        boolean dup = false;
+                        for (String x : hlsUrls) if (x.equals(hls)) { dup = true; break; }
+                        if (dup) continue;
+                        hlsUrls.add(hls);
+                        hlsLabels.add(mt[1]);
                     }
                 }
                 String one = su.optString("hls_pull_url", "");
-                if (usable(one) && !urls.contains(one)) { urls.add(one); labels.add("直播"); }
+                if (usable(one) && !hlsUrls.contains(one)) { hlsUrls.add(one); hlsLabels.add("直播"); }
             }
+            urls.addAll(hlsUrls); labels.addAll(hlsLabels);
+            urls.addAll(flvUrls); labels.addAll(flvLabels);
             if (urls.isEmpty()) continue;      // 没有 HLS 地址（纯 FLV / 下播 / 广告）→ 跳过
 
             Item it = new Item();

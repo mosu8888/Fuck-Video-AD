@@ -36,7 +36,7 @@ import java.util.List;
  * as it is — no made-up results.
  */
 public class SearchActivity extends Activity implements FeedPage.Host {
-    /** v3.2: which tab's platform to search — "dy" (抖音) / "ks" (快手) / "bv" (B站). */
+    /** v3.2: which platform to search — "dy" (抖音) / "bv" (B站); v4.0: 快手 removed. */
     public static final String EXTRA_PLATFORM = "platform";
     private String platform = "dy";
     private FrameLayout root;
@@ -48,6 +48,10 @@ public class SearchActivity extends Activity implements FeedPage.Host {
     private BvSearchList bvList;
     private String bvKeyword = "";
     private boolean bvAttached = false;      // list currently in the root (vs. a FeedPage playing on top of it)
+    private int bvGen = 0;
+    // v4.0: B站搜索「搜视频 / 搜用户」切换 + UP主作品列表
+    private long bvUserMid = 0;              // >0 while viewing one UP主's videos
+    private String bvUserName = "";                   // v4.0: bumped on every new search so late answers for the old keyword are dropped
     // v3.3: bottom-centre icon of the current platform (B站 blue TV / 抖音 / 快手); tap = back to list (bv) or close the player
     private ImageView bottomIcon;
     private int insetTop = 0, insetBottom = 0, insetLeft = 0, insetRight = 0;
@@ -65,7 +69,7 @@ public class SearchActivity extends Activity implements FeedPage.Host {
         root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
         String pf = getIntent() == null ? null : getIntent().getStringExtra(EXTRA_PLATFORM);
-        if ("ks".equals(pf) || "bv".equals(pf) || "dy".equals(pf)) platform = pf;
+        if ("bv".equals(pf) || "dy".equals(pf)) platform = pf;   // v4.0: 快手 search removed (slider captcha)
 
         // floating header: big back arrow + keyword box + 搜索
         topBar = new LinearLayout(this);
@@ -89,7 +93,7 @@ public class SearchActivity extends Activity implements FeedPage.Host {
         topBar.addView(back);
 
         input = new EditText(this);
-        input.setHint("ks".equals(platform) ? "搜索快手视频" : ("bv".equals(platform) ? "搜索B站视频" : "搜索抖音视频"));
+        input.setHint("bv".equals(platform) ? "搜索B站视频" : "搜索抖音视频");
         input.setHintTextColor(0x99FFFFFF);
         input.setTextColor(Color.WHITE);
         input.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
@@ -154,9 +158,8 @@ public class SearchActivity extends Activity implements FeedPage.Host {
 
         // v3.3 bottom-centre platform icon
         bottomIcon = new ImageView(this);
-        bottomIcon.setImageResource("bv".equals(platform) ? R.drawable.ic_tab_bilibili
-                : ("ks".equals(platform) ? R.drawable.ic_tab_kuaishou : R.drawable.ic_tab_douyin));
-        bottomIcon.setContentDescription("bv".equals(platform) ? "B站" : ("ks".equals(platform) ? "快手" : "抖音"));
+        bottomIcon.setImageResource("bv".equals(platform) ? R.drawable.ic_tab_bilibili : R.drawable.ic_tab_douyin);
+        bottomIcon.setContentDescription("bv".equals(platform) ? "B站" : "抖音");
         bottomIcon.setScaleType(ImageView.ScaleType.FIT_CENTER);
         bottomIcon.setClickable(true);
         bottomIcon.setVisibility(View.GONE);
@@ -172,10 +175,38 @@ public class SearchActivity extends Activity implements FeedPage.Host {
                 @Override public void onNeedMore() { bvLoadNext(); }
                 @Override public void onRetry() { bvLoadNext(); }
                 @Override public void onListChanged() { refreshChrome(); }
+                @Override public void onModeChanged(int mode) {
+                    // 切换 tab：清掉旧结果，用同一个关键词按新类型重新搜
+                    bvGen++;
+                    bvUserMid = 0;
+                    bvList.reset();
+                    refreshChrome();
+                    if (!bvKeyword.isEmpty()) bvLoadNext();
+                }
+                @Override public void onOpenUser(com.sanhe.sv.model.BiliUser u) {
+                    if (u == null || bvList == null) return;
+                    bvGen++;
+                    bvUserMid = u.mid;
+                    bvUserName = u.name == null ? "" : u.name;
+                    bvList.setUserWorks(u);
+                    refreshChrome();
+                    bvLoadNext();
+                }
+                @Override public void onUserBack() {
+                    if (bvList == null || bvUserMid == 0) return;
+                    bvGen++;
+                    bvUserMid = 0;
+                    bvList.showUsers(new ArrayList<>(bvList.users()), bvList.isDone(), bvList.page(), false);
+                    refreshChrome();
+                }
             });
             bvList.setVisibility(View.GONE);
             root.addView(bvList, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
             bvAttached = true;
+            // v4.0: the result list is added last, which would paint over the floating search bar
+            // and the bottom icon -> keep those two on top so the search box stays visible
+            root.bringChildToFront(bottomIcon);
+            root.bringChildToFront(topBar);
         }
 
         setContentView(root);
@@ -198,7 +229,10 @@ public class SearchActivity extends Activity implements FeedPage.Host {
         final String pf = platform;
         if ("bv".equals(pf)) {
             // v3.3: B站 -> result list first (cards show at once), playback starts only when a row is tapped
+            // v4.0: a new search wipes the previous results / paging state first; the search box keeps the keyword
+            bvGen++;
             bvKeyword = keyword;
+            bvUserMid = 0;
             bvList.reset();
             bvList.setHeaderText(keyword);
             bvList.setVisibility(View.VISIBLE);
@@ -208,20 +242,7 @@ public class SearchActivity extends Activity implements FeedPage.Host {
             return;
         }
         FeedManager.Source src;
-        if ("ks".equals(pf)) {
-            final com.sanhe.sv.net.KsApi kapi = new com.sanhe.sv.net.KsApi();
-            src = new FeedManager.Source() {
-                private String pcursor = "";
-                private boolean done = false;
-                @Override public List<Item> rawBatch() throws Exception {
-                    if (done) return new ArrayList<>();
-                    com.sanhe.sv.net.KsApi.SearchPage r = kapi.search(keyword, pcursor);
-                    pcursor = r.pcursor == null ? "" : r.pcursor;
-                    if (!r.hasMore) done = true;
-                    return r.items == null ? new ArrayList<Item>() : r.items;
-                }
-            };
-        } else {
+        {
             final DouyinApi api = new DouyinApi();
             src = new FeedManager.Source() {
                 private int offset = 0;
@@ -255,7 +276,12 @@ public class SearchActivity extends Activity implements FeedPage.Host {
     /** v3.3: the floating search bar shows whenever no player is open; the platform icon shows while playing or on the B站 list. */
     private void refreshChrome() {
         boolean listScreen = page == null && bvList != null && bvList.size() > 0;
-        if (topBar != null) topBar.setVisibility(!wantLandscape && page == null ? View.VISIBLE : View.GONE);
+        if (topBar != null) {
+            // v4.0: on the B站 result list the search box stays on screen (with the keyword still in it) so another search can be started at once
+            boolean show = !wantLandscape && page == null;
+            topBar.setVisibility(show ? View.VISIBLE : View.GONE);
+            if (show) { root.bringChildToFront(topBar); if (bottomIcon != null && bottomIcon.getVisibility() == View.VISIBLE) root.bringChildToFront(bottomIcon); }
+        }
         if (bottomIcon != null) bottomIcon.setVisibility(!wantLandscape && (page != null || listScreen) ? View.VISIBLE : View.GONE);
     }
 
@@ -264,18 +290,28 @@ public class SearchActivity extends Activity implements FeedPage.Host {
         if (bvList == null || bvList.isLoading() || bvList.isDone()) return;
         final int pageNo = bvList.page() + 1;
         final String kw = bvKeyword;
+        final int gen = bvGen;
+        final int fmode = bvList.mode();
+        final boolean works = bvList.isWorksView();
+        final long mid = bvUserMid;
         bvList.setLoading(pageNo);
         new Thread(new Runnable() { @Override public void run() {
             try {
-                final List<Item> got = new com.sanhe.sv.net.BiliApi().searchCards(kw, pageNo);
+                final com.sanhe.sv.net.BiliApi api = new com.sanhe.sv.net.BiliApi();
+                final List<Item> gotCards;
+                final List<com.sanhe.sv.model.BiliUser> gotUsers;
+                if (works) { gotCards = api.userWorks(mid, pageNo); gotUsers = null; }              // v4.0: 一个 UP主 的作品
+                else if (fmode == BvSearchList.MODE_USER) { gotCards = null; gotUsers = api.searchUsers(kw, pageNo); }  // v4.0: 搜用户
+                else { gotCards = api.searchCards(kw, pageNo); gotUsers = null; }
                 runOnUiThread(new Runnable() { @Override public void run() {
-                    if (bvList == null || !kw.equals(bvKeyword)) return;
-                    bvList.addCards(got);
+                    if (bvList == null || gen != bvGen || !kw.equals(bvKeyword)) return;
+                    if (gotUsers != null) bvList.addUsers(gotUsers);
+                    else bvList.addCards(gotCards);
                 }});
             } catch (final Throwable t) {
                 com.sanhe.sv.diag.Diag.error("search-bv", "kw=" + kw + " " + t, t);   // v3.7: sherror/error_*.txt
                 runOnUiThread(new Runnable() { @Override public void run() {
-                    if (bvList == null || !kw.equals(bvKeyword)) return;
+                    if (bvList == null || gen != bvGen || !kw.equals(bvKeyword)) return;
                     bvList.setError(FeedManager.friendly(t));
                 }});
             }
@@ -288,8 +324,9 @@ public class SearchActivity extends Activity implements FeedPage.Host {
         int start = snapshot.indexOf(card);
         if (start < 0) start = 0;
         if (page != null) { root.removeView(page); page.destroy(); page = null; }
-        FeedManager.Source src = new BvCardSource(bvKeyword, snapshot, start);
-        page = new FeedPage(this, "bv", this, null, src, true, "sr_bv_" + Integer.toHexString(bvKeyword.hashCode()));
+        FeedManager.Source src = new BvCardSource(bvKeyword, bvList.isWorksView() ? bvUserMid : 0, snapshot, start);
+        page = new FeedPage(this, "bv", this, null, src, true, bvList.isWorksView()
+                ? ("sr_bvu_" + bvUserMid) : ("sr_bv_" + Integer.toHexString(bvKeyword.hashCode())));
         root.addView(page, 0, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         bvList.setVisibility(View.GONE);
         bvAttached = false;
@@ -325,14 +362,16 @@ public class SearchActivity extends Activity implements FeedPage.Host {
      */
     private final class BvCardSource implements FeedManager.Source {
         private final String kw;
+        private final long worksMid;      // v4.0: >0 = paging one UP主's videos instead of a keyword search
         private final List<Item> known;
         private final com.sanhe.sv.net.BiliApi api = new com.sanhe.sv.net.BiliApi();
         private int cursor;
         private int nextPage = 1;
         private boolean exhausted = false;
 
-        BvCardSource(String kw, List<Item> known, int start) {
+        BvCardSource(String kw, long worksMid, List<Item> known, int start) {
             this.kw = kw;
+            this.worksMid = worksMid;
             this.known = known;
             this.cursor = start;
             this.nextPage = Math.max(1, known.size() / 20 + 1);
@@ -345,7 +384,7 @@ public class SearchActivity extends Activity implements FeedPage.Host {
                 if (cursor >= known.size()) {
                     if (exhausted) break;
                     List<Item> more;
-                    try { more = api.searchCards(kw, nextPage); }
+                    try { more = worksMid > 0 ? api.userWorks(worksMid, nextPage) : api.searchCards(kw, nextPage); }
                     catch (Exception e) { if (out.isEmpty() && known.isEmpty()) throw e; break; }
                     nextPage++;
                     if (more == null || more.isEmpty()) { exhausted = true; break; }

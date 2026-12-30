@@ -156,6 +156,17 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     private TextView zoomResetBtn;  // left-side "还原" pill, only visible while the picture is zoomed in
     private int contentW = 0;
     private int progressPct = 0;                // 0..1000, kept so the bar survives the bind/next hand-off
+    private boolean progressShown = false;      // v4.0: the bar is only revealed once the clip really paints its first frame (250 ms fade-in)
+    // v4.0: 3 s prefetch gate — nothing is downloaded for the next clips until the clip on screen has played 3 s;
+    // swiping on earlier cancels the timer and keeps the gate shut (the new clip then has to earn its own 3 s).
+    private boolean prefetchGateOpen = false;
+    private Runnable prefetchGateTask;
+    // v4.0: 10 s load timeout report (one error_*.txt per load attempt, only when the first frame never arrived)
+    private static final long LOAD_TIMEOUT_MS = 10000L;
+    private Runnable loadTimeoutTask;
+    private boolean loadTimeoutLogged = false;
+    private long loadStartedAt = 0;
+    private String lastPlayerError = "";
     // v2.3 cellular-data guard: on mobile data the viewer is asked once whether to keep playing
     private boolean mobileBlocked = false;      // answered "否": paused, prefetch stopped
     private boolean mobileAsking = false;       // question dialog is on screen
@@ -383,11 +394,13 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     private LinearLayout makeAuthorRow(Context c, CircleImageView avatar, TextView name) {
         LinearLayout row = new LinearLayout(c);
         row.setOrientation(LinearLayout.VERTICAL);
+        // v4.0: transparent capsule — only a fine outline frames avatar + name + progress line
+        // (the old near-opaque black fill is gone); the name keeps a soft dark shadow so white text stays readable
         GradientDrawable g = new GradientDrawable();
         g.setShape(GradientDrawable.RECTANGLE);
-        g.setColor(0xF5000000);                       // near-opaque black
+        g.setColor(0x00000000);                       // transparent fill
         g.setCornerRadius(dp(ISLAND_H_DP) / 2f);      // pill: radius = half the height
-        g.setStroke(Math.max(1, dp(0.8f)), 0x1FFFFFFF);   // faint rim so it reads on pure black frames
+        g.setStroke(Math.max(1, Math.round(dp(1f))), 0x73FFFFFF);   // thin rim, a little brighter than the old faint stroke
         row.setBackground(g);
         // v3.7: no outline clip any more — the bar now starts at the avatar's left edge, and the pill's
         // rounded bottom-left corner would otherwise shave its first ~11dp off.
@@ -476,6 +489,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         peekAuthor.setEllipsize(android.text.TextUtils.TruncateAt.END);
         peekAuthor.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
         peekAuthor.setPadding(0, 0, 0, 0);
+        peekAuthor.setShadowLayer(dp(2.5f), 0f, dp(0.8f), 0xE0000000);   // v4.0: matches authorView
         peekAvatar = makeAvatar(c);
         peekAuthorRow = makeAuthorRow(c, peekAvatar, peekAuthor);
         FrameLayout.LayoutParams palp = new FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(ISLAND_H_DP));
@@ -489,7 +503,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         peekTitle.setMaxLines(4);
         peekTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
         peekTitle.setLineSpacing(dp(2), 1f);
-        peekTitle.setPadding(dp(8), dp(5), dp(8), dp(5));
+        peekTitle.setPadding(dp(6), dp(5), dp(6), dp(5));   // v4.0: mirrors titleView
         peekTitle.setGravity(Gravity.CENTER_HORIZONTAL);   // v3.5: mirrored with titleView
         peekTitle.setShadowLayer(dp(3f), 0f, dp(1), 0xF0000000);
         peekTitle.setBackground(frameBox(12));      // v3.2 hairline frame
@@ -564,6 +578,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             }
             @Override public void onError(final String message) {
                 final String keyAtError = showingKey;
+                lastPlayerError = message == null ? "" : message;   // v4.0: goes into the 10 s timeout report
                 // v3.7: playback errors go to sherror/error_*.txt too (throttled inside Diag)
                 try {
                     Item ce = mgr == null ? null : mgr.current();
@@ -576,6 +591,8 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
                 // torn down before the retry replaces it.
                 main.post(new Runnable() { @Override public void run() {
                     if (keyAtError == null || !keyAtError.equals(showingKey)) return;
+                    // v4.0: a live room that fails (HLS/FLV unsupported or cut) is skipped right away — no tier loop, no slow refresh
+                    if (liveMode && !frameShown) { skipToNextRoom(keyAtError); return; }
                     if (playingCached) {
                         // the prefetched file was unreadable: drop it and stream the network url instead
                         playingCached = false;
@@ -614,6 +631,10 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
                 frameShown = true; buffering = false; videoError = false;
                 resumeMs = 0;                                // v3.5: the resumed position has been reached
                 cancelWatchdog();
+                cancelLoadTimeout();                         // v4.0: painted in time -> no timeout report
+                lastPlayerError = "";
+                armPrefetchGate();                           // v4.0: 3 s of real playback before anything is prefetched
+                revealProgressBar(true);                     // v4.0: progress line fades in only now (never before the first frame)
                 if (visible) notifyOrientation();
                 frameMask.setVisibility(GONE);
                 updateLoadingBadge();
@@ -639,6 +660,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         authorView.setEllipsize(android.text.TextUtils.TruncateAt.END);
         authorView.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
         authorView.setPadding(0, 0, 0, 0);
+        authorView.setShadowLayer(dp(2.5f), 0f, dp(0.8f), 0xE0000000);   // v4.0: keeps the name readable on bright frames
         authorAvatar = makeAvatar(c);
         authorRow = makeAuthorRow(c, authorAvatar, authorView);
         { Object tg = authorRow.getTag(); if (tg instanceof Object[]) { Object[] t = (Object[]) tg; progressTrack = (FrameLayout) t[0]; progressFill = (View) t[1]; } }
@@ -657,7 +679,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         titleView.setMaxLines(4);
         titleView.setEllipsize(android.text.TextUtils.TruncateAt.END);
         titleView.setLineSpacing(dp(2), 1f);
-        titleView.setPadding(dp(8), dp(5), dp(8), dp(5));
+        titleView.setPadding(dp(6), dp(5), dp(6), dp(5));   // v4.0: tighter left/right padding (was 8dp); box width unchanged
         titleView.setGravity(Gravity.CENTER_HORIZONTAL);   // v3.3: same padding left/right, text centred in its box
         titleView.setShadowLayer(dp(3f), 0f, dp(1), 0xF0000000);
         titleView.setBackground(frameBox(12));      // v3.2 hairline frame
@@ -759,7 +781,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         addView(liveQualityView, lqvp);
         leftBar.addOnLayoutChangeListener(new OnLayoutChangeListener() {
             @Override public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
-                final int lh = b - t;
+                final int lh = b - t - leftFrameExtra;      // v4.0: ignore the part stretched to the screen bottom
                 if (lh > 0 && lh != leftBarH) {
                     leftBarH = lh;
                     post(new Runnable() { @Override public void run() { applyLayout(); } });
@@ -905,11 +927,18 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     /** Height (px) to keep clear above the bottom inset, so the title sits above the host's platform icons. */
     /** v3.7: bottomReserve = distance from the bottom inset up to the TOP edge of the host's bar frame;
      *  barGap = distance from the bottom inset up to its BOTTOM edge. Side column frames end level with it. */
-    public void setBottomBar(int reservePx, int barGapPx) {
+    public void setBottomBar(int reservePx, int barGapPx) { setBottomBar(reservePx, barGapPx, false); }
+
+    /** v4.0 (experiment): flush=true lets the side-column frames extend down to the very bottom edge of the screen
+     *  (their buttons stay where they are, inside the lower part of the taller frame). */
+    public void setBottomBar(int reservePx, int barGapPx, boolean flush) {
         bottomReserve = Math.max(0, reservePx);
         bottomBarGap = barGapPx;
+        framesFlush = flush;
         post(new Runnable() { @Override public void run() { applyLayout(); } });
     }
+    private boolean framesFlush = false;
+    private int leftFrameExtra = 0;
 
     public void setBottomReserve(int px) {
         bottomReserve = Math.max(0, px);
@@ -980,6 +1009,10 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         if (barTop <= 0) barBottom = bottom + dp(land ? 10 : 26);
         else if (bottomBarGap >= 0) barBottom = Math.max(0, bottom + bottomBarGap - dp(1));   // 1dp: the side frames have a 1dp outer stroke, so the visible edges match
         else barBottom = barTop + dp(14);
+        // v4.0 experiment: how far the frame boxes are stretched below their buttons (to the screen bottom)
+        int frameExtra = 0;
+        if (framesFlush && !land && barTop > 0) frameExtra = barBottom;
+        leftFrameExtra = frameExtra;
         LayoutParams frlp = (LayoutParams) fixedBar.getLayoutParams();
         frlp.bottomMargin = barBottom;
         frlp.rightMargin = right + dp(4);
@@ -996,9 +1029,9 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         }
         if (rightFrame != null) {                                       // v3.2 frame around the whole right column
             FrameLayout.LayoutParams rflp = (FrameLayout.LayoutParams) rightFrame.getLayoutParams();
-            rflp.bottomMargin = barBottom;
+            rflp.bottomMargin = frameExtra > 0 ? 0 : barBottom;          // v4.0: box reaches the screen bottom
             rflp.rightMargin = right + dp(4);
-            rflp.height = fixedBarH + likeBarH;
+            rflp.height = fixedBarH + likeBarH + frameExtra;
             rightFrame.setLayoutParams(rflp);
             rightFrame.setVisibility(VISIBLE);
         }
@@ -1007,8 +1040,9 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         if (leftBar != null) {
             leftBar.setVisibility(land || profileMode ? GONE : VISIBLE);
             LayoutParams llp = (LayoutParams) leftBar.getLayoutParams();
-            llp.bottomMargin = barBottom;
+            llp.bottomMargin = frameExtra > 0 ? 0 : barBottom;
             llp.leftMargin = left + dp(4);
+            llp.height = frameExtra > 0 ? (leftBarH + frameExtra) : LayoutParams.WRAP_CONTENT;   // v4.0: box reaches the screen bottom
             leftBar.setLayoutParams(llp);
             leftColReserve = dp(66);
         }
@@ -1183,9 +1217,12 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
 
     private void updateProgressUi() {
         if (progressFill == null || progressTrack == null) return;
-        boolean has = mgr != null && mgr.current() != null && !liveMode;      // v3.2: live has no progress bar
-        progressTrack.setVisibility(landscapeNow || !has ? INVISIBLE : VISIBLE);   // v2.5: hidden sideways
-        if (landscapeNow || !has) return;
+        boolean has = mgr != null && mgr.current() != null && !liveMode && frameShown;   // v4.0: only after the first frame is on screen
+        if (landscapeNow || !has) {
+            hideProgressBar();
+            return;
+        }
+        if (!progressShown || progressTrack.getVisibility() != VISIBLE) revealProgressBar(false);
         syncProgressWidth();
         int trackW = progressTrack.getWidth();
         if (trackW <= 0) return;                 // not laid out yet: onSizeChanged posts another update
@@ -1197,23 +1234,122 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         }
     }
 
+    /** v4.0: hide the progress line at once (new clip bound / left the screen). */
+    private void hideProgressBar() {
+        progressShown = false;
+        if (progressTrack == null) return;
+        progressTrack.animate().cancel();
+        progressTrack.setAlpha(0f);
+        if (progressTrack.getVisibility() != INVISIBLE) progressTrack.setVisibility(INVISIBLE);
+    }
+
+    /** v4.0: show the progress line — 250 ms fade-in when a clip paints its first frame. */
+    private void revealProgressBar(boolean animate) {
+        if (progressTrack == null || landscapeNow || liveMode) return;
+        if (mgr == null || mgr.current() == null) return;
+        boolean was = progressShown && progressTrack.getVisibility() == VISIBLE;
+        progressShown = true;
+        if (was) return;
+        progressTrack.animate().cancel();
+        progressTrack.setAlpha(animate ? 0f : 1f);
+        progressTrack.setVisibility(VISIBLE);
+        syncProgressWidth();
+        if (animate) progressTrack.animate().alpha(1f).setDuration(250).start();
+    }
+
     private void setProgress(int pct) {
         if (liveMode) return;
         if (pct < 0) pct = 0;
         if (pct > 1000) pct = 1000;
         progressPct = pct;
-        if (progressTrack != null) {
-            if (!landscapeNow) { progressTrack.setVisibility(VISIBLE); syncProgressWidth(); }
+        if (progressTrack != null && progressShown && !landscapeNow) {
+            syncProgressWidth();
             int trackW = progressTrack.getWidth();
             if (trackW > 0) {
-            int fill = (int) (trackW * (progressPct / 1000f) + 0.5f);
-            View v = progressFill;
-            if (v.getLayoutParams().width != fill) {
-                v.getLayoutParams().width = fill;
-                v.requestLayout();
-            }
+                int fill = (int) (trackW * (progressPct / 1000f) + 0.5f);
+                View v = progressFill;
+                if (v.getLayoutParams().width != fill) {
+                    v.getLayoutParams().width = fill;
+                    v.requestLayout();
+                }
             }
         }
+    }
+
+    // ---------------- v4.0: 3 s prefetch gate + 10 s load timeout ----------------
+
+    /** Starts the 3 s countdown for the clip that just painted its first frame. */
+    private void armPrefetchGate() {
+        cancelPrefetchGate();
+        if (prefetchGateOpen) return;
+        final String key = showingKey;
+        if (key == null) return;
+        final Runnable r = new Runnable() { @Override public void run() {
+            if (prefetchGateTask != this) return;
+            prefetchGateTask = null;
+            if (showingKey == null || !key.equals(showingKey) || !frameShown) return;   // swiped on / stopped: the gate stays shut
+            if (!visible || userPaused || blocked()) { prefetchGateTask = this; main.postDelayed(this, 500); return; }
+            prefetchGateOpen = true;
+            com.sanhe.sv.diag.Diag.log("Feed", "prefetch gate open key=" + key);
+            refreshPrefetch();
+        }};
+        prefetchGateTask = r;
+        main.postDelayed(r, 3000L);
+    }
+
+    private void cancelPrefetchGate() {
+        if (prefetchGateTask != null) {
+            main.removeCallbacks(prefetchGateTask);
+            prefetchGateTask = null;
+        }
+    }
+
+    private void cancelLoadTimeout() {
+        if (loadTimeoutTask != null) {
+            main.removeCallbacks(loadTimeoutTask);
+            loadTimeoutTask = null;
+        }
+    }
+
+    /**
+     * v4.0: 10 s after a clip started loading without a first frame -> write one error_*.txt into sherror/.
+     * If the viewer is still on that clip once the file is written, a short 「加载超时」 toast follows.
+     */
+    private void armLoadTimeout() {
+        cancelLoadTimeout();
+        loadTimeoutLogged = false;
+        loadStartedAt = SystemClock.uptimeMillis();
+        if (showingKey == null) return;
+        final String key = showingKey;
+        final Runnable r = new Runnable() { @Override public void run() {
+            if (loadTimeoutTask != this) return;
+            loadTimeoutTask = null;
+            if (showingKey == null || !key.equals(showingKey) || frameShown) return;
+            if (!visible || userPaused || blocked()) { loadTimeoutTask = this; main.postDelayed(this, 500); return; }
+            if (loadTimeoutLogged) return;
+            loadTimeoutLogged = true;
+            final Item ce = mgr == null ? null : mgr.current();
+            String u = urlCandidates.isEmpty() ? "" : urlCandidates.get(Math.min(Math.max(urlIdx, 0), urlCandidates.size() - 1));
+            final String detail = "key=" + key
+                    + "\n平台=" + (ce == null ? platform : ce.platform) + "  类型=" + (liveMode ? "直播" : "视频")
+                    + "\n等待=" + (LOAD_TIMEOUT_MS / 1000) + "s（仍未出现首帧）"
+                    + "\n播放地址=" + shortUrl(u)
+                    + "\n已尝试档位=" + (urlIdx + 1) + "/" + Math.max(1, urlCandidates.size())
+                    + "  缓存播放=" + playingCached + "  缓冲=" + buffering + "  刷新中=" + refreshing
+                    + "\n最近播放器错误=" + (lastPlayerError.isEmpty() ? "(无)" : lastPlayerError)
+                    + "\n本次加载已等=" + (SystemClock.uptimeMillis() - loadStartedAt) + "ms";
+            new Thread(new Runnable() { @Override public void run() {
+                final String path = com.sanhe.sv.diag.Diag.loadTimeout(detail);
+                main.post(new Runnable() { @Override public void run() {
+                    if (path == null) return;
+                    // only nag the viewer when they are still sitting on the same, still-not-playing clip
+                    if (showingKey == null || !key.equals(showingKey) || frameShown || !visible) return;
+                    toast("加载超时");
+                }});
+            }}, "load-timeout").start();
+        }};
+        loadTimeoutTask = r;
+        main.postDelayed(r, LOAD_TIMEOUT_MS);
     }
 
     // ---------------- lifecycle ----------------
@@ -1279,6 +1415,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         pendingAdvance = false;
         userPaused = false;
         frameShown = false; buffering = false; videoError = false; progressPct = 0;
+        prefetchGateOpen = false; cancelPrefetchGate(); cancelLoadTimeout(); hideProgressBar();   // v4.0
         if (liveIcon != null) liveIcon.setType(on ? IconView.VIDEO : IconView.LIVE);
         if (liveLabel != null) liveLabel.setText(on ? "看视频" : "看直播");
         if (liveCell != null) liveCell.setContentDescription(on ? "看视频" : "看直播");
@@ -1319,6 +1456,8 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
 
     public void destroy() {
         cancelWatchdog();
+        cancelLoadTimeout();
+        cancelPrefetchGate();
         watchNetwork(false);
         dismissMobileDialog();
         if (prefetcher != null) prefetcher.clearAll();
@@ -1445,6 +1584,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         if (prefetcher == null) return;
         if (!visible) return;
         if (liveMode) return;         // v3.2: 直播不预加载下一条（也不做整文件预下载）
+        if (!prefetchGateOpen) return;   // v4.0: 3 s gate — nothing is queued before the clip has played 3 s
         Item cur = mgr.current();
         if (mobileBlocked || mobileAsking) {
             // mobile data not confirmed (or declined): no background downloading at all
@@ -1483,6 +1623,9 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             showingKey = null;
             frameShown = false; buffering = false;
             progressPct = 0;
+            cancelLoadTimeout();
+            cancelPrefetchGate();
+            hideProgressBar();
             updateProgressUi();
             updatePauseUi();
             video.stop();
@@ -1526,6 +1669,9 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             showingKey = null;
             frameShown = false; buffering = false;
             progressPct = 0;
+            cancelLoadTimeout();
+            cancelPrefetchGate();
+            hideProgressBar();
             updateProgressUi();
             updatePauseUi();
             video.stop();
@@ -1898,15 +2044,19 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         moreText.setText("");
         moreText.setVisibility(GONE);
         frameShown = false; buffering = false; videoError = false;
+        cancelPrefetchGate();                    // v4.0: a new clip must play 3 s on its own before any prefetch starts
+        hideProgressBar();                       // v4.0: the bar stays hidden until this clip paints its first frame
+        lastPlayerError = "";
         frameMask.setVisibility(VISIBLE);        // black out the old clip's frame until the new one paints
         setProgress(0);                           // new clip starts from the left edge
         urlCandidates = liveMode ? MediaUrls.candidates(it) : MediaUrls.playOrder(it);   // v3.3: 抖音 playback opens on 720p, best tier as fallback
         urlIdx = 0;
         File cached = prefetcher == null ? null : prefetcher.completed(it);
-        // v2.5: not finished yet, but a chunk is already on disk -> stream it through the loopback
-        // server straight out of the .part file (same download feeds playback, no second fetch).
-        String partial = (cached == null && prefetcher != null) ? prefetcher.streamUrl(it) : null;
-        playingCached = cached != null || partial != null;
+        // v4.0: the in-progress .part loopback stream is no longer handed to the player. Streaming a file
+        // that is still being written could stall mid-clip (rec40 froze at the buffered edge), so a clip that
+        // is not fully prefetched yet plays straight from the CDN instead; the finished file is used next time.
+        String partial = null;
+        playingCached = cached != null;
         resumeMs = 0; lastPosMs = 0;
         // v3.5: the link we are about to hand to the player has expired (or is about to): ask for a fresh
         // one first instead of waiting for the 403 to come back as a playback error
@@ -1919,6 +2069,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             if (used != null && used >= MAX_URL_RETRIES) { giveUpClip(showingKey); return; }
             urlRetries.put(showingKey, used == null ? 1 : used + 1);
             refreshAndStart(showingKey, 0);
+            armLoadTimeout();                    // v4.0: the 10 s clock runs for this clip too
             return;
         }
         String first;
@@ -1937,6 +2088,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         refreshPrefetch();                        // the window just moved: start pulling the next clips now
         updateLoadingBadge();                     // spinner badge until the first frame is on screen
         armWatchdog();                            // 20 s without a first frame -> "视频无法播放" + skip
+        armLoadTimeout();                         // v4.0: 10 s without a first frame -> error_*.txt + 「加载超时」
     }
 
     /** v3.7: url with the query string cut off, for the error log. */

@@ -89,6 +89,7 @@ public final class Diag {
         try { appCtx = ctx.getApplicationContext(); } catch (Throwable t) { appCtx = ctx; }
         if (installed) return;
         installed = true;
+        try { BOOT_AT = Process.getStartUptimeMillis(); } catch (Throwable ignored) { BOOT_AT = SystemClock.uptimeMillis(); }
         installCrashHandler();
         startAnrWatchdog();
         log("Diag", "diagnostics installed");
@@ -338,6 +339,50 @@ public final class Diag {
             String path = saveReport(appCtx, "error_" + stamp() + ".txt", sb.toString());
             if (path != null) ERR_FILES.incrementAndGet();
         } catch (Throwable ignored) {}
+    }
+
+    // ---------------- v4.0: launch timing + 10 s load-timeout report ----------------
+
+    private static volatile long BOOT_AT = 0L;
+
+    /** v4.0: launch stage timing, "+Nms" counts from process start (also lands in recentLogs for later reports). */
+    public static void boot(String stage) {
+        try {
+            long now = SystemClock.uptimeMillis();
+            if (BOOT_AT == 0L) { try { BOOT_AT = Process.getStartUptimeMillis(); } catch (Throwable ignored) { BOOT_AT = now; } }
+            long ms = now - BOOT_AT;
+            log("Boot", "+" + ms + "ms " + stage);
+        } catch (Throwable ignored) {}
+    }
+
+    /** v4.0: milliseconds since process start (for timing lines in normal logs). */
+    public static long sinceBootMs() {
+        try { return SystemClock.uptimeMillis() - BOOT_AT; } catch (Throwable t) { return -1L; }
+    }
+
+    /**
+     * v4.0: a clip (or live room) was still not playing 10 s after it started loading.
+     * Always writes sherror/error_yyyyMMdd_HHmmss.txt (the caller guarantees one file per load attempt,
+     * so there is no throttling here). Returns the written path / location, or null when nothing could be written.
+     */
+    public static String loadTimeout(String detail) {
+        try {
+            log("LoadTimeout", detail == null ? "(null)" : detail.replace('\n', ' '));
+            if (appCtx == null) return null;
+            StringBuilder sb = new StringBuilder(header("加载超时"));
+            sb.append("类型: load-timeout\n");
+            sb.append("\n---- 加载超时详情 ----\n");
+            sb.append(detail == null ? "(null)" : detail).append('\n');
+            sb.append("\n---- 主线程堆栈 ----\n");
+            try {
+                StackTraceElement[] st = Looper.getMainLooper().getThread().getStackTrace();
+                for (int i = 0; i < Math.min(st.length, 40); i++) sb.append("    at ").append(st[i]).append('\n');
+            } catch (Throwable t) { sb.append("  (读取失败: ").append(t).append(")\n"); }
+            sb.append("\n---- 最近日志 ----\n").append(recentLogs());
+            return saveReport(appCtx, "error_" + stamp() + ".txt", sb.toString());
+        } catch (Throwable t) {
+            return null;
+        }
     }
 
     // ---------------- where the report goes ----------------

@@ -58,10 +58,12 @@ public final class Prefetcher {
         String ns = namespace == null ? "" : namespace.trim();
         this.dir = new File(app.getCacheDir(), "vpf_" + platform + (ns.isEmpty() ? "" : "_" + ns));
         LocalStream.init(app);                    // v2.5: loopback streaming out of the prefetch dir
-        // leftover files from an earlier run are never useful
-        File[] old = dir.listFiles();
-        if (old != null) for (File f : old) f.delete();
+        // v4.0: the leftover-file wipe moved off the constructor (it runs on the UI thread while the feed starts);
+        // the worker thread does it once before its first download.
+        needWipe = true;
     }
+    private boolean needWipe = false;
+    private boolean needTrim = false;
 
     private static String fileName(Item it) {
         String id = it.id == null ? "" : it.id;
@@ -139,15 +141,8 @@ public final class Prefetcher {
             }
             allowed.clear();
             allowed.addAll(keep);
-            // delete everything the viewer has already swiped past (or that is no longer queued)
-            File[] fs = dir.listFiles();
-            if (fs != null) {
-                for (File f : fs) {
-                    String n = f.getName();
-                    String base = n.endsWith(".part") ? n.substring(0, n.length() - 5) : n;
-                    if (!keep.contains(base)) { f.delete(); LocalStream.forget(dir, base); }
-                }
-            }
+            // v4.0: deleting what the viewer already swiped past is done by the worker thread (it was disk I/O on the UI thread)
+            needTrim = true;
             ensureWorkerLocked();
             lock.notifyAll();
         }
@@ -192,7 +187,7 @@ public final class Prefetcher {
     // ---------------- worker ----------------
 
     private void ensureWorkerLocked() {
-        if (worker != null || queue.isEmpty() || stopped) return;
+        if (worker != null || (queue.isEmpty() && !needTrim) || stopped) return;
         final int myGen = gen;
         worker = new Thread(new Runnable() { @Override public void run() { loop(myGen); } }, "pf-" + platform);
         worker.setDaemon(true);
@@ -207,6 +202,17 @@ public final class Prefetcher {
         while (true) {
             Item task;
             synchronized (lock) {
+                if (needTrim || needWipe) {
+                    needWipe = false; needTrim = false;
+                    File[] fs = dir.listFiles();
+                    if (fs != null) {
+                        for (File f : fs) {
+                            String n = f.getName();
+                            String base = n.endsWith(".part") ? n.substring(0, n.length() - 5) : n;
+                            if (!allowed.contains(base)) { f.delete(); LocalStream.forget(dir, base); }
+                        }
+                    }
+                }
                 if (myGen != gen || stopped) return;
                 while (queue.isEmpty()) {
                     if (myGen != gen || stopped) return;
