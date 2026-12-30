@@ -124,7 +124,7 @@ public class BiliLiveApi {
             JSONObject pl = info == null ? null : info.optJSONObject("playurl");
             JSONArray streams = pl == null ? null : pl.optJSONArray("stream");
             if (streams == null) return "";
-            List<String> flv = new ArrayList<>(), hls = new ArrayList<>();
+            List<String> flv = new ArrayList<>(), hls = new ArrayList<>(), fmp4 = new ArrayList<>();
             int qn = 0;
             for (int s = 0; s < streams.length(); s++) {
                 JSONObject st = streams.optJSONObject(s);
@@ -153,23 +153,78 @@ public class BiliLiveApi {
                             boolean isFlv = "http_stream".equals(proto) && "flv".equals(fmtName);
                             if (isFlv) { if (!flv.contains(url)) flv.add(url); if (qn == 0) qn = cqn; }
                             else if (proto.startsWith("http_hls") && "ts".equals(fmtName)) { if (!hls.contains(url)) hls.add(url); }
+                            else if (proto.startsWith("http_hls") && "fmp4".equals(fmtName)) { if (!fmp4.contains(url)) fmp4.add(url); }
                         }
                     }
                 }
             }
+            // v4.4: FLV stays first choice, but every HLS (ts) link is kept as a real fallback behind it, so a
+            // stalling / refused FLV CDN can be swapped for the HLS stream of another host instead of skipping the room.
             List<String> all = new ArrayList<>();
             all.addAll(flv);
-            // HLS fallback only when there is no FLV direct link at all (MediaPlayer plays HLS far more reliably)
-            if (all.isEmpty()) all.addAll(hls);
+            all.addAll(hls);
+            all.addAll(fmp4);
             if (all.isEmpty()) return "";
+            // v4.4: race every candidate with a tiny Range probe (parallel, <= 800 ms each) and put the quickest-
+            // answering host first; anything that did not answer in time keeps its static order behind the winners.
+            List<String> fast = probeOrder(all);
             it.quality = qnName(qn > 0 ? qn : 0);
             it.badge = (it.quality.isEmpty() ? "" : it.quality) + (it.viewers.isEmpty() ? "" : (it.quality.isEmpty() ? "" : " · ") + it.viewers);
+            if (fast.isEmpty()) fast = all;
             StringBuilder sb = new StringBuilder();
-            for (String u : all) { if (sb.length() > 0) sb.append("\n"); sb.append(u); if (sb.length() > 6000) break; }
+            for (String u : fast) { if (sb.length() > 0) sb.append("\n"); sb.append(u); if (sb.length() > 6000) break; }
             return sb.toString();
         } catch (Throwable t) {
             return "";
         }
+    }
+
+    /**
+     * v4.4: probes candidates in parallel (GET with Range bytes=0-0, connect + read timeout 800 ms) and returns
+     * them ordered: reachable hosts by time-to-first-byte, then the unreachable / slow ones in their original order.
+     */
+    static List<String> probeOrder(final List<String> urls) {
+        final int n = Math.min(urls.size(), 8);
+        final long[] cost = new long[n];
+        Thread[] ts = new Thread[n];
+        final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(n);
+        for (int i = 0; i < n; i++) {
+            final int idx = i;
+            final String u = urls.get(i);
+            cost[i] = Long.MAX_VALUE;
+            Thread t = new Thread(new Runnable() { @Override public void run() {
+                java.net.HttpURLConnection c = null;
+                try {
+                    long t0 = System.nanoTime();
+                    c = (java.net.HttpURLConnection) new java.net.URL(u).openConnection();
+                    c.setConnectTimeout(800);
+                    c.setReadTimeout(800);
+                    c.setInstanceFollowRedirects(false);
+                    c.setRequestProperty("User-Agent", BiliApi.UA);
+                    c.setRequestProperty("Referer", "https://live.bilibili.com/");
+                    c.setRequestProperty("Range", "bytes=0-0");
+                    int code = c.getResponseCode();
+                    if (code == 200 || code == 206) cost[idx] = (System.nanoTime() - t0) / 1000000L;
+                } catch (Throwable ignored) {
+                } finally {
+                    try { if (c != null) c.disconnect(); } catch (Throwable ignored) {}
+                    latch.countDown();
+                }
+            }}, "lvprobe" + i);
+            ts[i] = t;
+            t.start();
+        }
+        try { latch.await(1100, java.util.concurrent.TimeUnit.MILLISECONDS); } catch (Throwable ignored) {}
+        List<Integer> ok = new ArrayList<>();
+        for (int i = 0; i < n; i++) if (cost[i] != Long.MAX_VALUE) ok.add(i);
+        final long[] cc = cost;
+        java.util.Collections.sort(ok, new java.util.Comparator<Integer>() {
+            @Override public int compare(Integer a, Integer b) { return Long.compare(cc[a], cc[b]); }
+        });
+        List<String> out = new ArrayList<>();
+        for (int i : ok) out.add(urls.get(i));
+        for (int i = 0; i < urls.size(); i++) if (i >= n || cost[i] == Long.MAX_VALUE) out.add(urls.get(i));
+        return out;
     }
 
     static String qnName(int qn) {

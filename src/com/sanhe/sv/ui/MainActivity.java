@@ -491,6 +491,8 @@ public class MainActivity extends Activity implements FeedPage.Host {
         super.onResume();
         com.sanhe.sv.diag.Diag.log("Main", "onResume tab=" + cur);
         Awake.onResume(this);
+        // v4.4: back from the background → look at the clipboard again (a fresh link starts playing right away)
+        if (!firstShow) checkClipboard(false);
         if (pages[cur] != null && !firstShow) pages[cur].onShow();
         firstShow = false;
         uiTick.removeCallbacks(tickRun);
@@ -539,22 +541,27 @@ public class MainActivity extends Activity implements FeedPage.Host {
 
 
     // ---------------- v3.5: clipboard link -> play right away ----------------
-    private boolean clipChecked = false;
+    // v4.4: no longer launch-only — the clipboard is read again every time the app returns to the foreground
+    // (onResume + window focus), so a link copied in another app opens as soon as you switch back.
+    private boolean clipFocused = false;      // window has focus (Android 10+ only hands out the clipboard to the focused app)
+    private boolean clipBusy = false;         // a link is being resolved in the background right now
+    private boolean clipLaunch = true;        // the first clipboard read after a cold start (its failure toast says so)
+    private String clipPendingSig = "";       // signature of the link being resolved
 
     @Override public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if (hasFocus) checkClipboardOnce();
+        clipFocused = hasFocus;
+        if (hasFocus) checkClipboard(clipLaunch);
     }
 
     /**
-     * v3.5: at launch (first time the window has focus, which is what Android 10+ requires before an
-     * app may read the clipboard) look for a shared 抖音 / 快手 / B站 video link. A link opens straight
-     * in the portrait player; no link, nothing readable, or a link that cannot be resolved leaves the
-     * normal main screen in place. The same link is never handled twice.
+     * Looks at the clipboard for a 抖音 / 快手 / B站 video link. A link opens straight in the portrait player;
+     * no link, nothing readable, or a link that cannot be resolved leaves whatever is on screen untouched.
+     * The same link is never handled twice, so returning to the app while the clip it opened is still on
+     * screen (playing or paused by hand) does nothing.
      */
-    private void checkClipboardOnce() {
-        if (clipChecked) return;
-        clipChecked = true;
+    private void checkClipboard(final boolean fromLaunch) {
+        if (clipBusy) return;
         String text = "";
         try {
             android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
@@ -566,7 +573,6 @@ public class MainActivity extends Activity implements FeedPage.Host {
         } catch (Throwable ignored) { return; }
         if (text.isEmpty()) return;
         final com.sanhe.sv.net.ClipLink.Found f = com.sanhe.sv.net.ClipLink.detect(text);
-        com.sanhe.sv.diag.Diag.log("Clip", "clipboard text len=" + text.length() + " link=" + (f != null));
         if (f == null) return;
         String u = f.url == null ? "" : f.url;
         int q = u.indexOf('?');
@@ -574,19 +580,28 @@ public class MainActivity extends Activity implements FeedPage.Host {
         while (u.endsWith("/")) u = u.substring(0, u.length() - 1);
         final String sig = f.platform + ":" + (f.id == null || f.id.isEmpty() ? "" : f.id) + ":" + u;
         final android.content.SharedPreferences sp = getSharedPreferences("clip_link", MODE_PRIVATE);
-        if (sig.equals(sp.getString("last", ""))) return;      // this very link was already handled
+        String last = sp.getString("last", "");
+        if (sig.equals(last) || sig.equals(clipPendingSig)) return;      // this very link is already on screen / being opened
         sp.edit().putString("last", sig).apply();
+        clipLaunch = false;
+        clipPendingSig = sig;
+        clipBusy = true;
+        com.sanhe.sv.diag.Diag.log("Clip", "clipboard text len=" + text.length() + " link=" + f.platform + " launch=" + fromLaunch);
         new Thread(new Runnable() { @Override public void run() {
             final com.sanhe.sv.model.Item it = com.sanhe.sv.net.ClipLink.resolve(f);
             com.sanhe.sv.diag.Diag.log("Clip", "resolve " + f.platform + " -> " + (it != null));
             runOnUiThread(new Runnable() { @Override public void run() {
+                clipBusy = false;
                 if (isFinishing() || isDestroyed()) return;
                 if (it == null) {
-                    android.widget.Toast.makeText(MainActivity.this, "链接解析失败，已进入主界面", android.widget.Toast.LENGTH_SHORT).show();
+                    android.widget.Toast.makeText(MainActivity.this, fromLaunch ? "链接解析失败，已进入主界面" : "链接解析失败", android.widget.Toast.LENGTH_SHORT).show();
                     return;
                 }
-                try { PlayDialog.show(MainActivity.this, it); }
-                catch (Throwable t) { android.widget.Toast.makeText(MainActivity.this, "链接解析失败，已进入主界面", android.widget.Toast.LENGTH_SHORT).show(); }
+                try {
+                    PlayDialog.dismissActive();          // a different clip was already open → make way for the new link
+                    PlayDialog.show(MainActivity.this, it);
+                }
+                catch (Throwable t) { android.widget.Toast.makeText(MainActivity.this, "链接解析失败", android.widget.Toast.LENGTH_SHORT).show(); }
             }});
         }}, "clip-link").start();
     }

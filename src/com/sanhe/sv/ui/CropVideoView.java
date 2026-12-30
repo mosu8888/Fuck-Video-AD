@@ -137,6 +137,26 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
         try { return player != null && prepared ? player.getCurrentPosition() : 0; } catch (Throwable e) { return 0; }
     }
 
+    /** v4.4: jump to a position (drag-to-seek). Ignored while nothing is prepared. */
+    public void seekToMs(int ms) {
+        if (ms < 0) ms = 0;
+        startPosMs = ms;
+        try { if (player != null && prepared) player.seekTo(ms); } catch (Throwable ignored) {}
+    }
+
+    /** v4.4: playback speed (2.5x while the picture is held, back to 1x on release). */
+    public void setSpeed(float speed) {
+        if (speed <= 0f) speed = 1f;
+        try {
+            if (player != null && prepared && android.os.Build.VERSION.SDK_INT >= 23) {
+                android.media.PlaybackParams pp = player.getPlaybackParams();
+                if (pp == null) pp = new android.media.PlaybackParams();
+                pp.setSpeed(speed);
+                player.setPlaybackParams(pp);
+            }
+        } catch (Throwable ignored) {}
+    }
+
     public void stop() {
         wantPlay = false;
         releasePlayer();

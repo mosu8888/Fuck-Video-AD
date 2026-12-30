@@ -32,6 +32,15 @@ import com.sanhe.sv.model.Item;
 public class PlayDialog {
     private static FeedPage activePage;   // page waiting for a storage-permission answer (Android 9 and older)
     private static boolean showing = false;
+    private static Dialog activeDialog;   // v4.4: the link player currently on screen (a new clipboard link replaces it)
+
+    /** v4.4: closes the clip on screen so a newly copied link can take its place. */
+    public static void dismissActive() {
+        final Dialog d = activeDialog;
+        if (d != null) {
+            try { d.dismiss(); } catch (Throwable ignored) {}
+        }
+    }
 
     /** True while a replayed clip is on screen (the liked list behind it stays portrait otherwise). */
     public static boolean isShowing() { return showing; }
@@ -63,6 +72,7 @@ public class PlayDialog {
             }
         }, it);
         activePage = page;
+        activeDialog = d;
         showing = true;
         if (act != null) {
             // follow the system auto-rotate switch while the clip is on screen
@@ -101,6 +111,7 @@ public class PlayDialog {
                 page.onHide();
                 page.destroy();
                 if (activePage == page) activePage = null;
+                if (activeDialog == d) activeDialog = null;
                 showing = false;
                 if (act != null) {
                     if (rotateObs[0] != null) {

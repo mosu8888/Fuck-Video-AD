@@ -55,6 +55,8 @@ public class SearchActivity extends Activity implements FeedPage.Host {
     // v3.3: bottom-centre icon of the current platform (B站 blue TV / 抖音 / 快手); tap = back to list (bv) or close the player
     private ImageView bottomIcon;
     private int insetTop = 0, insetBottom = 0, insetLeft = 0, insetRight = 0;
+    // v4.4: floating platform icon metrics (dp) — the playing clip's title box is lifted above the icon
+    private static final int BOTTOM_ICON_DP = 48, BOTTOM_ICON_GAP_DP = 22, TITLE_ICON_AIR_DP = 10;
 
     private int dp(float v) { return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics()); }
 
@@ -142,7 +144,7 @@ public class SearchActivity extends Activity implements FeedPage.Host {
                     l = in.getSystemWindowInsetLeft(); r = in.getSystemWindowInsetRight();
                 }
                 insetTop = t; insetBottom = b; insetLeft = l; insetRight = r;
-                if (page != null) page.setInsets(t, b, l, r);
+                if (page != null) { page.setInsets(t, b, l, r); applyTitleLift(page); }
                 if (bvList != null) {
                     bvList.setHeaderTopPad(t + dp(62));
                     bvList.setListBottomPad(b + dp(76));
@@ -163,9 +165,9 @@ public class SearchActivity extends Activity implements FeedPage.Host {
         bottomIcon.setScaleType(ImageView.ScaleType.FIT_CENTER);
         bottomIcon.setClickable(true);
         bottomIcon.setVisibility(View.GONE);
-        FrameLayout.LayoutParams bilp = new FrameLayout.LayoutParams(dp(48), dp(48));
+        FrameLayout.LayoutParams bilp = new FrameLayout.LayoutParams(dp(BOTTOM_ICON_DP), dp(BOTTOM_ICON_DP));
         bilp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
-        bilp.bottomMargin = dp(22);
+        bilp.bottomMargin = dp(BOTTOM_ICON_GAP_DP);
         bottomIcon.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { onBottomIconClick(); } });
         root.addView(bottomIcon, bilp);
 
@@ -192,13 +194,7 @@ public class SearchActivity extends Activity implements FeedPage.Host {
                     refreshChrome();
                     bvLoadNext();
                 }
-                @Override public void onUserBack() {
-                    if (bvList == null || bvUserMid == 0) return;
-                    bvGen++;
-                    bvUserMid = 0;
-                    bvList.showUsers(new ArrayList<>(bvList.users()), bvList.isDone(), bvList.page(), false);
-                    refreshChrome();
-                }
+                @Override public void onUserBack() { userWorksBack(); }
             });
             bvList.setVisibility(View.GONE);
             root.addView(bvList, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
@@ -210,6 +206,35 @@ public class SearchActivity extends Activity implements FeedPage.Host {
         }
 
         setContentView(root);
+    }
+
+    /**
+     * v4.4: the playing clip's title box normally sits 26dp above the bottom inset; in the search player
+     * the floating platform icon (bottom gap 22dp + 48dp tall) sits in the same spot and covered the title.
+     * Lift the title box so its bottom edge ends TITLE_ICON_AIR_DP above the icon's top edge.
+     */
+    private void applyTitleLift(FeedPage p) {
+        if (p == null) return;
+        int iconTop = dp(BOTTOM_ICON_GAP_DP) + dp(BOTTOM_ICON_DP);      // measured from the bottom of the window
+        int lift = iconTop + dp(TITLE_ICON_AIR_DP) - insetBottom - dp(26);
+        p.setTitleLift(Math.max(dp(6), lift));
+    }
+
+    /**
+     * v4.4: system back / back gesture steps back one level inside the search flow instead of leaving it:
+     * playing -> the result list (B站) or the search box (抖音), both with keyword / tab / results / scroll kept;
+     * one UP主's works -> the user-search results it came from.
+     */
+    @Override public void onBackPressed() {
+        if (page != null) {
+            closePage();
+            return;
+        }
+        if (bvList != null && bvList.isWorksView()) {
+            userWorksBack();
+            return;
+        }
+        super.onBackPressed();
     }
 
     private void doSearch() {
@@ -269,7 +294,18 @@ public class SearchActivity extends Activity implements FeedPage.Host {
         // profile-style page: no author pill, and every result stays browsable (not filtered by the watched ledger)
         page = new FeedPage(this, pf, this, null, src, true, "sr_" + pf + "_" + Integer.toHexString(kw.hashCode()));
         root.addView(page, 0, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        page.setInsets(insetTop, insetBottom, insetLeft, insetRight);
+        applyTitleLift(page);
         page.onShow();
+        refreshChrome();
+    }
+
+    /** v4.4: leave one UP主's works and show the user-search results again (scroll position kept). */
+    private void userWorksBack() {
+        if (bvList == null || bvUserMid == 0) return;
+        bvGen++;
+        bvUserMid = 0;
+        bvList.showUsers(new ArrayList<>(bvList.users()), bvList.isDone(), bvList.page(), false);
         refreshChrome();
     }
 
@@ -328,6 +364,8 @@ public class SearchActivity extends Activity implements FeedPage.Host {
         page = new FeedPage(this, "bv", this, null, src, true, bvList.isWorksView()
                 ? ("sr_bvu_" + bvUserMid) : ("sr_bv_" + Integer.toHexString(bvKeyword.hashCode())));
         root.addView(page, 0, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        page.setInsets(insetTop, insetBottom, insetLeft, insetRight);
+        applyTitleLift(page);
         bvList.setVisibility(View.GONE);
         bvAttached = false;
         page.onShow();
@@ -336,6 +374,7 @@ public class SearchActivity extends Activity implements FeedPage.Host {
 
     private void closePage() {
         if (page != null) {
+            page.onHide();
             root.removeView(page);
             page.destroy();
             page = null;

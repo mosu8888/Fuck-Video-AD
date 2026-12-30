@@ -202,6 +202,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     private int leftInset = 0;
     private int rightInset = 0;
     private int bottomReserve = 0;   // extra space kept clear at the lower-left for the host's platform icons
+    private int titleLift = 0;       // v4.4: extra upward lift for the title box only (search playback: clears the floating platform icon)
     private int bottomBarGap = -1;   // v3.7: host's bottom bar frame starts this far above the bottom inset (-1 = unknown)
     // right-hand action column, kept so it can shrink into a compact column on a landscape screen
     private final List<LinearLayout> cells = new ArrayList<>();
@@ -219,6 +220,14 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     private boolean peekHasItem = false;
     private boolean pendingAdvance = false;
     private boolean zooming = false;                  // >=2 fingers down: pinch zoom owns the gesture
+    // v4.4: small caption directly under the top progress capsule (2.5x speed notice / drag-to-seek time)
+    private TextView hintView;
+    private boolean boosting = false;                 // long-press on the picture: 2.5x while the finger stays down
+    private boolean downOnAuthor = false;             // this gesture started on the author capsule
+    private boolean scrubActive = false;              // horizontal drag on the picture = drag the progress line
+    private int scrubStartPct = 0, scrubPct = 0, scrubDurMs = 0;
+    private static final float BOOST_SPEED = 2.5f;
+    private static final float SCRUB_SPAN = 0.8f;     // a drag of 80% of the screen width covers the whole clip
     private float lastSpan = 0f;                      // finger distance at the previous pinch event (px)
     private float downX, downY;
     private long downT;
@@ -662,6 +671,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             }
         });
         video.setProgressListener(new Runnable() { @Override public void run() {
+            if (scrubActive || boosting) return;   // v4.4: the bar belongs to the finger / speed hold right now
             int dur = video.getDurationMs();
             if (dur <= 0) return;
             int pos = video.getPositionMs();
@@ -681,8 +691,9 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         authorAvatar = makeAvatar(c);
         authorRow = makeAuthorRow(c, authorAvatar, authorView);
         { Object tg = authorRow.getTag(); if (tg instanceof Object[]) { Object[] t = (Object[]) tg; progressTrack = (FrameLayout) t[0]; progressFill = (View) t[1]; } }
-        authorRow.setClickable(true);
-        authorRow.setOnClickListener(new OnClickListener() { @Override public void onClick(View v) { openAuthor(); } });
+        // v4.4: the capsule is NOT a child click target any more — the page handles the tap itself
+        // (capsule tap = author's works list, picture tap = play/pause, long press on either = copy text)
+        authorRow.setClickable(false);
         LayoutParams alp = new LayoutParams(LayoutParams.WRAP_CONTENT, dp(ISLAND_H_DP));
         alp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
         alp.topMargin = dp(8);
@@ -705,6 +716,22 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         tlp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
         tlp.leftMargin = dp(80); tlp.rightMargin = dp(80); tlp.bottomMargin = dp(34) + dp(74);
         content.addView(titleView, tlp);
+
+        // v4.4: tiny white caption right under the top progress capsule ("2.5x 倍速播放中" / "00:12 / 00:45").
+        // One shared line: it only shows while the finger is down (speed boost or drag-to-seek), never in the middle.
+        hintView = new TextView(c);
+        hintView.setTextColor(0xFFFFFFFF);
+        hintView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        hintView.setGravity(Gravity.CENTER);
+        hintView.setSingleLine(true);
+        hintView.setShadowLayer(dp(3f), 0f, dp(1f), 0xE6000000);
+        hintView.setVisibility(GONE);
+        hintView.setClickable(false);
+        hintView.setFocusable(false);
+        LayoutParams hlp = new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+        hlp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+        hlp.topMargin = dp(8 + ISLAND_H_DP + 5);
+        content.addView(hintView, hlp);
 
 
 
@@ -970,6 +997,14 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         applyLayout();
     }
 
+    /** v4.4: lift the title box (and its swipe twin) by px, without touching the button columns. */
+    public void setTitleLift(int px) {
+        titleLift = Math.max(0, px);
+        post(new Runnable() { @Override public void run() { applyLayout(); } });
+    }
+
+    public int getTitleLift() { return titleLift; }
+
     /** True while the clip on screen is a landscape video (and the page is the visible one). */
     public boolean wantsLandscape() {
         return visible && !liveMode && mgr != null && mgr.current() != null && !videoError && video != null && video.isLandscape();
@@ -1021,6 +1056,12 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         LayoutParams alp = (LayoutParams) authorRow.getLayoutParams();
         // v2.5: author (avatar + name) sits right below the status bar / cutout, not half a screen lower
         alp.topMargin = top + dp(land ? 6 : 8);
+        if (hintView != null) {                                   // v4.4: caption hugs the capsule's lower edge
+            LayoutParams hlp = (LayoutParams) hintView.getLayoutParams();
+            hlp.topMargin = top + dp((land ? 6 : 8) + ISLAND_H_DP + 5);
+            hintView.setLayoutParams(hlp);
+            if (land) clearHintState();
+        }
         alp.leftMargin = left + dp(20); alp.rightMargin = right + dp(20);
         authorRow.setLayoutParams(alp);
 
@@ -1091,7 +1132,8 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         LayoutParams tlp = (LayoutParams) titleView.getLayoutParams();
         // v3.0: title sits right above the bottom icon row (was ~34dp gap on top of the reserved strip)
         int titleGap = land ? 12 : (bottomReserve > 0 ? 4 : 26);
-        tlp.bottomMargin = bottom + dp(titleGap) + bottomReserve;
+        int lift = land ? 0 : titleLift;                       // v4.4: title (only) rises above a floating host icon
+        tlp.bottomMargin = bottom + dp(titleGap) + bottomReserve + lift;
         // v3.8: the title box is exactly as wide as the bottom tab-bar frame and shares its left / right edges
         // (the bar is centred on the whole screen, so the box is centred on the same axis).
         if (land) {
@@ -1125,7 +1167,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         palp.leftMargin = left + dp(20); palp.rightMargin = right + dp(20);
         peekAuthorRow.setLayoutParams(palp);
         FrameLayout.LayoutParams ptl = (FrameLayout.LayoutParams) peekTitle.getLayoutParams();
-        ptl.bottomMargin = bottom + dp(titleGap) + bottomReserve;
+        ptl.bottomMargin = bottom + dp(titleGap) + bottomReserve + lift;
         if (land) {
             ptl.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
             ptl.width = LayoutParams.WRAP_CONTENT;
@@ -1493,6 +1535,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         // v3.2: only a page that was actually on screen may clear the host's indicators — otherwise
         // hiding tab B after showing tab A wiped A's loading spinner (black first screen, no spinner).
         if (was && host != null) { host.onLoadingState(false); host.onPausedState(false); }
+        clearHintState();
         video.pause();
         watchNetwork(false);
         dismissMobileDialog();
@@ -1669,6 +1712,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             showingKey = null;
             frameShown = false; buffering = false;
             progressPct = 0;
+            clearHintState();                       // v4.4: no stale 2.5x / seek caption
             cancelLoadTimeout();
             cancelPrefetchGate();
             hideProgressBar();
@@ -1715,6 +1759,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             showingKey = null;
             frameShown = false; buffering = false;
             progressPct = 0;
+            clearHintState();                       // v4.4: no stale 2.5x / seek caption
             cancelLoadTimeout();
             cancelPrefetchGate();
             hideProgressBar();
@@ -2090,6 +2135,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         moreText.setText("");
         moreText.setVisibility(GONE);
         frameShown = false; buffering = false; videoError = false;
+        clearHintState();                        // v4.4: the new clip starts clean (no 2.5x / seek caption)
         cancelPrefetchGate();                    // v4.0: a new clip must play 3 s on its own before any prefetch starts
         hideProgressBar();                       // v4.0: the bar stays hidden until this clip paints its first frame
         lastPlayerError = "";
@@ -2475,18 +2521,35 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     private boolean lpFired = false;
     private MotionEvent lpDownEv = null;
     private final Runnable lpRun = new Runnable() { @Override public void run() {
-        if (lpFired || !visible || dragging) return;
+        if (lpFired || !visible || dragging || scrubActive || animating || zooming) return;
         String text = null;
-        if (titleView != null && titleView.getVisibility() == VISIBLE && pointIn(titleView, lpX, lpY)) {
+        boolean onTitle = titleView != null && titleView.getVisibility() == VISIBLE && pointIn(titleView, lpX, lpY);
+        boolean onAuthor = authorRow != null && authorRow.getVisibility() == VISIBLE && pointIn(authorRow, lpX, lpY);
+        if (onTitle) {
             text = plain(titleView.getText());
-        } else if (authorRow != null && authorRow.getVisibility() == VISIBLE && pointIn(authorRow, lpX, lpY)) {
+        } else if (onAuthor) {
             text = plain(authorView.getText());
         }
-        if (text == null || text.isEmpty()) return;
+        if (text != null && !text.isEmpty()) {
+            lpFired = true;
+            copyText(text);
+            try { performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS); } catch (Throwable ignored) {}
+            // drop any child's press so no click fires on finger-up
+            if (lpDownEv != null) {
+                try {
+                    MotionEvent cancel = MotionEvent.obtain(lpDownEv);
+                    cancel.setAction(MotionEvent.ACTION_CANCEL);
+                    sendCancelToChild(cancel);
+                    cancel.recycle();
+                } catch (Throwable ignored) {}
+            }
+            return;
+        }
+        // v4.4: long press on the picture itself (not on the caption, capsule or a button) = 2.5x while held
+        if (onTitle || onAuthor) return;
+        if (!canBoost()) return;
         lpFired = true;
-        copyText(text);
-        try { performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS); } catch (Throwable ignored) {}
-        // drop the child's press so neither the author-page click nor the pause tap fires on finger-up
+        startBoost();
         if (lpDownEv != null) {
             try {
                 MotionEvent cancel = MotionEvent.obtain(lpDownEv);
@@ -2543,9 +2606,10 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             if (!lpFired && (Math.abs(e.getX() - lpX) > touchSlop || Math.abs(e.getY() - lpY) > touchSlop)) cancelLp();
         } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
             cancelLp();
+            if (boosting) stopBoost();                              // v4.4: finger lifted -> back to 1x from the current position
             if (lpFired) {
                 lpFired = false;
-                if (action == MotionEvent.ACTION_UP) return true;   // swallow: no click / pause after a copy
+                if (action == MotionEvent.ACTION_UP) return true;   // swallow: no click / pause after a copy or a speed boost
             }
         } else if (action == MotionEvent.ACTION_POINTER_DOWN) {
             cancelLp();                                            // second finger = pinch, not a copy
@@ -2587,6 +2651,9 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             dragging = false;
             pendingAdvance = false;
             titleScrollDrag = false;
+            scrubActive = false;
+            downOnAuthor = authorRow != null && authorRow.getVisibility() == VISIBLE && pointIn(authorRow, downX, downY);
+            if (boosting) stopBoost();
             if (titleCanScroll() && pointIn(titleView, downX, downY)) {   // v3.5: drag inside a very long unfolded caption
                 titleScrollDrag = true;
                 titleScrollStartY = downY;
@@ -2607,6 +2674,15 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             if (vt != null) vt.addMovement(e);
             if (animating) return true;
             float dx = e.getX() - downX, dy = e.getY() - downY;
+            // v4.4: horizontal drag on the picture = drag the progress line (never a swipe, a dim or a pause)
+            if (!scrubActive && !dragging && canScrub() && Math.abs(dx) > touchSlop && Math.abs(dx) > Math.abs(dy) * 1.2f) {
+                scrubActive = true;
+                scrubStartPct = progressPct;
+                scrubPct = progressPct;
+                scrubDurMs = video.getDurationMs();
+                revealProgressBar(false);
+            }
+            if (scrubActive) { updateScrub(dx); return true; }
             if (!dragging && Math.abs(dy) > touchSlop && Math.abs(dy) > Math.abs(dx) * 1.2f) {
                 dragging = true;
                 peekPrepared = false;
@@ -2632,19 +2708,104 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
                 vt.recycle();
                 vt = null;
             }
+            if (scrubActive) {                                 // v4.4: finger up = seek to the chosen position
+                scrubActive = false;
+                if (action == MotionEvent.ACTION_UP && scrubDurMs > 0) {
+                    int target = (int) (scrubDurMs * (scrubPct / 1000f));
+                    video.seekToMs(target);
+                    lastPosMs = target;
+                    hideHint();
+                } else {
+                    setProgress(scrubStartPct);                // cancelled: the bar goes back where it was
+                    hideHint();
+                }
+                return true;
+            }
             if (dragging) {
                 dragging = false;
                 if (action == MotionEvent.ACTION_CANCEL) springBack(); else settle(vy);
             } else if (action == MotionEvent.ACTION_UP) {
                 if (Math.abs(dx) < touchSlop && Math.abs(dy) < touchSlop && dt < 350) {
-                    if (titleView != null && titleView.getVisibility() == VISIBLE && pointIn(titleView, e.getX(), e.getY())) {
+                    if (downOnAuthor) {
+                        openAuthor();                     // v4.4: tap on the author capsule → that author's works list (never play/pause)
+                    } else if (titleView != null && titleView.getVisibility() == VISIBLE && pointIn(titleView, e.getX(), e.getY())) {
                         toggleTitleExpand();               // v3.5: tap the caption → unfold / fold it (never a pause tap)
                     } else if (mgr.current() != null) togglePause();
                 }
             }
+            downOnAuthor = false;
             return true;
         }
         return super.onTouchEvent(e);
+    }
+
+    // ---------------- v4.4: caption under the capsule + 2.5x hold + drag-to-seek ----------------
+    private void showHint(String text) {
+        if (hintView == null) return;
+        hintView.animate().cancel();
+        hintView.setText(text);
+        hintView.setAlpha(1f);
+        if (hintView.getVisibility() != VISIBLE) hintView.setVisibility(VISIBLE);
+    }
+
+    private void hideHint() {
+        if (hintView == null) return;
+        hintView.animate().cancel();
+        if (hintView.getVisibility() != GONE) hintView.setVisibility(GONE);
+    }
+
+    /** Drops every transient hint state (new clip, landscape, leaving the page). */
+    private void clearHintState() {
+        if (boosting && video != null) { try { video.setSpeed(1f); } catch (Throwable ignored) {} }
+        boosting = false;
+        scrubActive = false;
+        hideHint();
+    }
+
+    private boolean canBoost() {
+        return !liveMode && !landscapeNow && video != null && mgr != null && mgr.current() != null
+                && frameShown && !userPaused && !blocked() && !zooming;
+    }
+
+    /** Long press on the picture: 2.5x until the finger lifts. */
+    private void startBoost() {
+        if (!canBoost()) return;
+        boosting = true;
+        video.setSpeed(BOOST_SPEED);
+        showHint("2.5x 倍速播放中");
+        try { performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS); } catch (Throwable ignored) {}
+    }
+
+    /** Finger lifted / gesture cancelled: back to 1x, playback continues from where it is. */
+    private void stopBoost() {
+        if (!boosting) return;
+        boosting = false;
+        if (video != null) video.setSpeed(1f);
+        if (!scrubActive) hideHint();
+    }
+
+    private boolean canScrub() {
+        return !liveMode && !landscapeNow && video != null && mgr != null && mgr.current() != null
+                && frameShown && video.getDurationMs() > 0;
+    }
+
+    /** dx = horizontal travel since the finger went down; the line follows in real time, nothing is seeked yet. */
+    private void updateScrub(float dx) {
+        float span = Math.max(1f, getWidth() * SCRUB_SPAN);
+        int pct = scrubStartPct + Math.round(dx / span * 1000f);
+        if (pct < 0) pct = 0;
+        if (pct > 1000) pct = 1000;
+        if (pct == scrubPct) return;
+        scrubPct = pct;
+        setProgress(pct);
+        int pos = (int) (scrubDurMs * (pct / 1000f));
+        showHint(fmtTime(pos) + " / " + fmtTime(scrubDurMs));
+    }
+
+    private static String fmtTime(int ms) {
+        if (ms < 0) ms = 0;
+        int sec = ms / 1000;
+        return String.format(java.util.Locale.US, "%02d:%02d", sec / 60, sec % 60);
     }
 
     private void togglePause() {

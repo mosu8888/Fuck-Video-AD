@@ -64,7 +64,7 @@ public class AuthorActivity extends Activity implements FeedPage.Host {
         authorId = in == null ? "" : in.getStringExtra(EXTRA_AUTHOR_ID);
         authorName = in == null ? "" : in.getStringExtra(EXTRA_AUTHOR);
         final String avatar = in == null ? "" : in.getStringExtra(EXTRA_AVATAR);
-        if (!"dy".equals(platform) && !"ks".equals(platform)) { finish(); return; }
+        if (!"dy".equals(platform) && !"ks".equals(platform) && !"bv".equals(platform)) { finish(); return; }   // v4.4: B站 UP主 works too
         if (authorId == null || authorId.isEmpty()) { finish(); return; }
         if (authorName == null || authorName.isEmpty()) authorName = "博主";
 
@@ -159,6 +159,36 @@ public class AuthorActivity extends Activity implements FeedPage.Host {
                 }
             };
         }
+        if ("bv".equals(platform)) {                    // v4.4: B站 UP主 作品列表（/x/space/wbi/arc/search，游客可用）
+            final com.sanhe.sv.net.BiliApi api = new com.sanhe.sv.net.BiliApi();
+            String midStr = authorId.startsWith("bvmid:") ? authorId.substring(6) : authorId;
+            final long mid;
+            try { mid = Long.parseLong(midStr.trim()); } catch (Throwable t) { return emptySource(); }
+            return new FeedManager.Source() {
+                private int page = 0;
+                private boolean done = false;
+                @Override public List<Item> rawBatch() throws Exception {
+                    if (done) return new ArrayList<>();
+                    if (mid <= 0) { done = true; return new ArrayList<>(); }
+                    List<Item> more = api.userWorks(mid, ++page);
+                    if (more == null || more.isEmpty()) { done = true; return new ArrayList<>(); }
+                    if (more.size() < 15) done = true;
+                    final List<Item> chunk = new ArrayList<>(more);
+                    java.util.concurrent.ExecutorService ex = java.util.concurrent.Executors.newFixedThreadPool(Math.min(6, Math.max(1, chunk.size())));
+                    List<java.util.concurrent.Future<Boolean>> fs = new ArrayList<>();
+                    for (final Item c : chunk) fs.add(ex.submit(new java.util.concurrent.Callable<Boolean>() {
+                        @Override public Boolean call() { return com.sanhe.sv.net.BiliApi.resolvePlay(c); }
+                    }));
+                    ex.shutdown();
+                    List<Item> out = new ArrayList<>();
+                    for (int i = 0; i < chunk.size(); i++) {
+                        try { if (Boolean.TRUE.equals(fs.get(i).get(12, java.util.concurrent.TimeUnit.SECONDS))) out.add(chunk.get(i)); }
+                        catch (Throwable ignored) {}
+                    }
+                    return out;
+                }
+            };
+        }
         final KsApi api = new KsApi();
         final String uid = authorId;
         return new FeedManager.Source() {
@@ -172,6 +202,10 @@ public class AuthorActivity extends Activity implements FeedPage.Host {
                 return r.items == null ? new ArrayList<Item>() : r.items;
             }
         };
+    }
+
+    private static FeedManager.Source emptySource() {
+        return new FeedManager.Source() { @Override public List<Item> rawBatch() { return new ArrayList<>(); } };
     }
 
     @Override public void openMy() { finish(); }
