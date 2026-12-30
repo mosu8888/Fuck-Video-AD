@@ -121,6 +121,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     private LinearLayout stateBox;
     private String xhsLastCookie = "";      // v4.8: cookie seen on the last 小红书 onShow()
     private TextView stateText;
+    private TextView reloginBtn;          // v6.0: xhs need-login shortcut
     private TextView loadHint;      // v5.1: 启动骨架占位文字（加载第一批时显示在画面中央，不挡手势）
     private FrameLayout loadBadge;      // centre spinner in a white translucent rounded box (no text)
     private FrameLayout peekLoadBadge;  // same badge on the neighbour placeholder while the next batch loads
@@ -1044,6 +1045,34 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         stateText.setGravity(Gravity.CENTER);
         stateText.setLineSpacing(dp(4), 1f);
         stateBox.addView(stateText, new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
+        // v6.0: 小红书「需重新登录」时出现的按钮 —— 直接进网页登录，登完返回自动重试
+        reloginBtn = new TextView(c);
+        reloginBtn.setText("重新登录");
+        reloginBtn.setTextColor(0xFFFFFFFF);
+        reloginBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        reloginBtn.setGravity(Gravity.CENTER);
+        reloginBtn.getPaint().setFakeBoldText(true);
+        reloginBtn.setIncludeFontPadding(false);
+        reloginBtn.setPadding(dp(26), dp(12), dp(26), dp(12));
+        GradientDrawable rbg = new GradientDrawable();
+        rbg.setShape(GradientDrawable.RECTANGLE);
+        rbg.setColor(0xFFFF2E55);
+        rbg.setCornerRadius(dp(24));
+        reloginBtn.setBackground(rbg);
+        reloginBtn.setClickable(true);
+        reloginBtn.setVisibility(GONE);
+        reloginBtn.setOnClickListener(new OnClickListener() { @Override public void onClick(View v) {
+            try {
+                android.content.Intent in = new android.content.Intent(getContext(), com.sanhe.sv.ui.WebLoginActivity.class);
+                in.putExtra(com.sanhe.sv.ui.WebLoginActivity.EXTRA_PLATFORM, platform);
+                getContext().startActivity(in);
+            } catch (Throwable t) {
+                try { toast("打不开登录页：" + t); } catch (Throwable ignored) {}
+            }
+        } });
+        LinearLayout.LayoutParams rlbp = new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+        rlbp.topMargin = dp(14);
+        stateBox.addView(reloginBtn, rlbp);
         LayoutParams slp = new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT);
         content.addView(stateBox, slp);
         stateBox.setOnClickListener(new OnClickListener() { @Override public void onClick(View v) {
@@ -2115,13 +2144,17 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             updateZoomUi();
             if (mgr.error != null) {
                 stateBox.setVisibility(VISIBLE);
-                stateText.setText(mgr.error + "\n点这里重试");   // v4.8: 小红书 errors (需登录/签名) retry too — after signing in, tapping re-requests
+                boolean needLogin = mgr.errorNeedLogin;
+                stateText.setText(mgr.error + (needLogin ? "\n点下方「重新登录」，或点这里重试" : "\n点这里重试"));   // v4.8: 小红书 errors (需登录/签名) retry too — after signing in, tapping re-requests
+                reloginBtn.setVisibility(needLogin ? VISIBLE : GONE);
             } else if ((mobileBlocked || mobileAsking) && NetState.isMobile(getContext())) {
                 stateBox.setVisibility(VISIBLE);
                 stateText.setText("移动网络下未播放\n点这里继续");   // v4.9: tap → ask again
+                reloginBtn.setVisibility(GONE);
             } else if (mgr.ended) {
                 stateBox.setVisibility(VISIBLE);
                 stateText.setText(liveMode ? "暂时没有更多直播了，点这里刷新" : "暂时没有更多视频了，点这里刷新");
+                reloginBtn.setVisibility(GONE);
             } else {
                 // loading the very first batch: spinner badge only, no words
                 stateBox.setVisibility(GONE);
@@ -2130,6 +2163,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             return;
         }
         stateBox.setVisibility(GONE);
+        reloginBtn.setVisibility(GONE);
         if (!profileMode && !dragging && !animating) mgr.pruneWatchedAhead(store);   // an author's own listing stays complete
         boolean skip = badKeys.contains(it.key());
         // v2.6: swiping back down re-enters clips already shown in this tab (index <= maxIndex);
@@ -2160,7 +2194,14 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             cover.setVisibility(VISIBLE); cover.setImageDrawable(null);
             updateZoomUi();
             stateBox.setVisibility(VISIBLE);
-            stateText.setText(mgr.error != null ? mgr.error + "\n点这里重试" : (liveMode ? "暂时没有更多直播了，点这里刷新" : "暂时没有更多视频了，点这里刷新"));
+            if (mgr.error != null) {
+                boolean needLogin2 = mgr.errorNeedLogin;
+                stateText.setText(mgr.error + (needLogin2 ? "\n点下方「重新登录」，或点这里重试" : "\n点这里重试"));
+                reloginBtn.setVisibility(needLogin2 ? VISIBLE : GONE);
+            } else {
+                stateText.setText(liveMode ? "暂时没有更多直播了，点这里刷新" : "暂时没有更多视频了，点这里刷新");
+                reloginBtn.setVisibility(GONE);
+            }
             updateLoadingBadge();
             return;
         }

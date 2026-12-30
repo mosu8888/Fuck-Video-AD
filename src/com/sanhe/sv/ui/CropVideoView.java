@@ -45,6 +45,11 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
     private boolean looping = true;      // v3.3: live rooms never loop
     private int startPosMs = 0;          // v3.5: resume position applied as soon as the new source is prepared
     private int videoW = 0, videoH = 0;
+    // v6.0: 响度归一 state — one LoudnessEnhancer per audio session, reset on every clip switch
+    private android.media.audiofx.LoudnessEnhancer enhancer;
+    private int audioGen = 0;            // bumped whenever the clip / player changes; stale probe results are dropped
+    private int appliedBoostMb = 0;
+    private float appliedVolume = 1f;
     private final Handler main = new Handler(Looper.getMainLooper());
     private Runnable progressTick;
     private Runnable frameTick;        // v5.6: called on the main thread for every frame the player paints
@@ -177,6 +182,7 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
     /** v4.7: full teardown — only for stop(), surface loss and destroy(). */
     private void releasePlayer() {
         loading = false;
+        resetAudioLevel(false);          // v6.0: release the enhancer together with the player
         final MediaPlayer p = player;
         player = null;
         main.removeCallbacks(fallbackFrame);
@@ -206,6 +212,7 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
         loading = false;
         main.removeCallbacks(fallbackFrame);
         main.removeCallbacks(tick);
+        resetAudioLevel(true);           // v6.0: drop the old clip's gain before the player is reused
         final MediaPlayer p = player;
         if (p != null) {
             clearListeners(p);
@@ -213,6 +220,72 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
         }
         prepared = false;
     }
+
+    /** v6.0: back to a neutral volume (1.0, no enhancer). Every clip starts from here so no gain can leak over. */
+    private void resetAudioLevel(boolean restorePlayerVolume) {
+        audioGen++;
+        final android.media.audiofx.LoudnessEnhancer e = enhancer;
+        enhancer = null;
+        appliedBoostMb = 0;
+        appliedVolume = 1f;
+        if (e != null) {
+            try { e.setEnabled(false); } catch (Throwable ignored) {}
+            try { e.release(); } catch (Throwable ignored) {}
+        }
+        if (restorePlayerVolume && player != null) {
+            try { player.setVolume(1f, 1f); } catch (Throwable ignored) {}
+        }
+    }
+
+    /** v6.0: ask the background probe for this clip's loudness, then apply it only if the same clip is still loaded. */
+    private void startLoudnessProbe(final MediaPlayer m, final String u, final Map<String, String> hd) {
+        if (u == null || u.isEmpty()) return;
+        final int gen = audioGen;
+        final com.sanhe.sv.media.LoudnessProbe.Result cached = com.sanhe.sv.media.LoudnessProbe.cacheGet(u);
+        if (cached != null) { applyLoudness(m, gen, u, cached); return; }
+        try {
+            com.sanhe.sv.media.LoudnessProbe.submit(getContext(), u, hd, new com.sanhe.sv.media.LoudnessProbe.Callback() {
+                @Override public void done(final com.sanhe.sv.media.LoudnessProbe.Result r) {
+                    main.post(new Runnable() { @Override public void run() {
+                        if (gen != audioGen || player != m || !prepared) return;   // clip already changed -> discard
+                        applyLoudness(m, gen, u, r);
+                    } });
+                }
+            });
+        } catch (Throwable ignored) {}
+    }
+
+    private void applyLoudness(MediaPlayer m, int gen, String u, com.sanhe.sv.media.LoudnessProbe.Result r) {
+        if (r == null || !r.ok) {
+            try { com.sanhe.sv.diag.Diag.dlog("audio", "loud", "skip url=" + com.sanhe.sv.diag.Diag.urlForLog(u) + " note=" + (r == null ? "null" : r.note)); } catch (Throwable ignored) {}
+            return;
+        }
+        try {
+            float vol = r.volume <= 0f ? 1f : (r.volume > 1f ? 1f : r.volume);
+            m.setVolume(vol, vol);              // before: 1.0 (system default) -> after: attenuation for loud clips
+            appliedVolume = vol;
+        } catch (Throwable ignored) {}
+        if (r.boostMb > 0) {
+            try {
+                if (enhancer != null) { try { enhancer.release(); } catch (Throwable ignored) {} enhancer = null; }
+                enhancer = new android.media.audiofx.LoudnessEnhancer(m.getAudioSessionId());
+                enhancer.setTargetGain(r.boostMb);
+                enhancer.setEnabled(true);
+                appliedBoostMb = r.boostMb;
+            } catch (Throwable t) {
+                try { com.sanhe.sv.diag.Diag.dlog("audio", "loud", "enhancer failed " + t); } catch (Throwable ignored) {}
+            }
+        }
+        try {
+            com.sanhe.sv.diag.Diag.dlog("audio", "loud", "url=" + com.sanhe.sv.diag.Diag.urlForLog(u)
+                    + " before: rms=" + fmtDb(r.rmsDb) + "dB peak=" + fmtDb(r.peakDb) + "dB"
+                    + " -> after: gain=" + fmtDb(r.gainDb) + "dB boost=" + appliedBoostMb + "mB volume=" + fmt2(appliedVolume)
+                    + " sampled=" + r.sampledMs + "ms took=" + r.tookMs + "ms" + (r.note.isEmpty() ? "" : " note=" + r.note));
+        } catch (Throwable ignored) {}
+    }
+
+    private static String fmtDb(float v) { try { return String.format(java.util.Locale.US, "%.1f", v); } catch (Throwable t) { return "" + v; } }
+    private static String fmt2(float v) { try { return String.format(java.util.Locale.US, "%.2f", v); } catch (Throwable t) { return "" + v; } }
 
     private void startPlayer() {
         if (released || url == null || !surfaceReady) return;
@@ -222,6 +295,7 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
             MediaPlayer mp = player;
             if (mp == null) { mp = new MediaPlayer(); player = mp; }
             else { clearListeners(mp); try { mp.reset(); } catch (Throwable ignored) {} }
+            resetAudioLevel(true);       // v6.0: every clip starts neutral, then gets its own gain in onPrepared
             mp.setAudioStreamType(AudioManager.STREAM_MUSIC);
             mp.setLooping(looping);
             if (headers != null && !headers.isEmpty()) mp.setDataSource(getContext(), Uri.parse(url), headers);
@@ -249,6 +323,7 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
                         try { m.seekTo(startPosMs); } catch (Throwable ignored) {}
                     }
                     if (wantPlay) { try { m.start(); } catch (Throwable ignored) {} }
+                    startLoudnessProbe(m, url, headers);   // v6.0: loudness normalisation (background, never blocks playback)
                     // Safety net: if the rendering callback never arrives shortly after start,
                     // reveal the surface anyway so the UI can never stay stuck on the spinner.
                     main.removeCallbacks(fallbackFrame);

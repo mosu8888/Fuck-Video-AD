@@ -61,6 +61,8 @@ public class XhsApi {
             return new XhsError("小红书登录已过期，请到 我的→Cookie 重新登录", true);
         if (code == 300013 || code == 300015 || m.toLowerCase().contains("expired"))
             return new XhsError("小红书登录已过期，请到 我的→Cookie 重新登录", true);
+        if (code == 300011 || m.contains("账号存在异常") || m.contains("账号异常"))
+            return new XhsError("小红书提示：当前账号存在异常（" + code + "），推荐流被限制了。请换个账号重新登录：我的 → Cookie → 小红书 → 去登录", true);
         return new XhsError("小红书接口需要签名校验（x-s/x-t），网页版也没抓到视频列表（code " + code + "）", false);
     }
 
@@ -87,11 +89,38 @@ public class XhsApi {
             Diag.dlog("xhs", "feed", "state failed " + t);
         }
         // v5.0: ② 走网页版自己签名（隐藏 WebView 打开 /explore，页面发签好名的 homefeed，我们截响应 JSON）
+        // v6.0: 等待从 12s 收紧到 7s，并且网页补发被接口明确拒绝（如 300011 账号异常）时立即结束
         String web = null;
-        try { web = com.sanhe.sv.net.XhsWebFeed.nextFeedJson(12000L); } catch (Throwable t) { web = null; Diag.dlog("xhs", "feed", "webview failed " + t); }
+        try { web = com.sanhe.sv.net.XhsWebFeed.nextFeedJson(7000L); } catch (Throwable t) { web = null; Diag.dlog("xhs", "feed", "webview failed " + t); }
         if (web == null && com.sanhe.sv.net.XhsWebFeed.lastWasLoginRedirect()) {
             // v5.1: 页面被跳到登录墙 = cookie 不是登录态（游客/过期）。直连接口在未登录下必然失败，直接如实提示，不再空等。
             throw new XhsError("小红书要求重新登录：当前 Cookie 不是登录态或已过期。请到 我的 → Cookie → 小红书 → 去登录，登录成功会自动返回（不要用游客状态）", true);
+        }
+        // v6.0: ③ 网页里的 __INITIAL_STATE__（页面自己 JSON.stringify 出来的，能正确处理 undefined / new Set）
+        if (web == null) {
+            String sj = com.sanhe.sv.net.XhsWebFeed.lastStateJson();
+            if (sj != null && !sj.isEmpty()) {
+                try {
+                    List<Item> ws = parseState(sj);
+                    dx("state", "webview dump parsed videos=" + (ws == null ? 0 : ws.size()));
+                    if (ws != null && !ws.isEmpty()) {
+                        Diag.log("XhsWeb", "state(webview) feed ok items=" + ws.size());
+                        probeCdn(ws.get(0).playUrl);
+                        return ws;
+                    }
+                } catch (Throwable t) { dx("state", "webview dump parse failed " + t); }
+            }
+            // v6.0: 接口明确拒绝（账号异常 / 登录失效）→ 直接给出真实原因 + 重新登录入口，不再走注定失败的直连
+            String fc = com.sanhe.sv.net.XhsWebFeed.lastFailCode();
+            if (fc != null && !fc.isEmpty() && !"0".equals(fc) && !"-99".equals(fc) && !"-98".equals(fc)) {
+                int code = -1;
+                try { code = Integer.parseInt(fc); } catch (Throwable ignored) {}
+                String fm = com.sanhe.sv.net.XhsWebFeed.lastFailMsg();
+                dx("feed", "webview homefeed refused http=" + com.sanhe.sv.net.XhsWebFeed.lastFailHttp() + " code=" + code + " msg=" + fm);
+                throw errorFor(code, fm);
+            }
+            String pe = com.sanhe.sv.net.XhsWebFeed.lastNameError();
+            if (pe != null && !pe.isEmpty()) throw new XhsError("小红书打开失败：" + pe + "，请检查网络后点这里重试", false);
         }
         if (web != null && !web.isEmpty()) {
             try {
@@ -107,7 +136,7 @@ public class XhsApi {
                 Diag.dlog("xhs", "feed", "webview parse failed " + t);
             }
         }
-        // v5.5: ③ 直连接口（未签名，通常 code -1）
+        // v5.5: ④ 直连接口（未签名，通常 code -1）
         Diag.log("XhsWeb", "web feed empty, trying direct api");
         Diag.dlog("xhs", "feed", "source=direct (webview got nothing)");
         try {
@@ -115,7 +144,14 @@ public class XhsApi {
             Diag.dlog("xhs", "feed", "source=direct items=" + (got == null ? -1 : got.size()));
             return got;
         } catch (XhsError e) {
-            if (web == null) throw new XhsError("小红书网页版没返回视频列表（可能网页改版了）。可到 我的→Cookie→小红书 重新登录后再试，或点这里重试", false);
+            // v6.0: 直连也失败时优先报网页补发拿到的真实原因（否则网页版又只能给模糊提示）
+            String fc = com.sanhe.sv.net.XhsWebFeed.lastFailCode();
+            if (fc != null && !fc.isEmpty() && !"0".equals(fc) && !"-99".equals(fc) && !"-98".equals(fc)) {
+                int code = -1;
+                try { code = Integer.parseInt(fc); } catch (Throwable ignored) {}
+                throw errorFor(code, com.sanhe.sv.net.XhsWebFeed.lastFailMsg());
+            }
+            if (web == null) throw new XhsError("小红书网页版没返回视频列表（可能网页改版了，或接口被风控拒绝 code " + (e.getMessage() == null ? "?" : e.getMessage()) + "）。可到 我的→Cookie→小红书 重新登录后再试，或点这里重试", false);
             throw e;
         }
     }
@@ -128,7 +164,7 @@ public class XhsApi {
      * 被跳到 /login 或页面没有登录态 -> 抛 XhsError(needLogin) 或返回空。
      */
     private List<Item> stateFeed() throws Exception {
-        XhsWebFeed.HtmlResult hr = XhsWebFeed.fetchExplore("https://www.xiaohongshu.com/explore", 12000);
+        XhsWebFeed.HtmlResult hr = XhsWebFeed.fetchExplore("https://www.xiaohongshu.com/explore", 7000);
         if (hr == null) return null;
         String fu = hr.finalUrl == null ? "" : hr.finalUrl;
         boolean loginWall = fu.contains("/login");
@@ -140,9 +176,19 @@ public class XhsApi {
         String raw = extractInitialState(hr.html);
         if (raw == null) { dx("state", "no __INITIAL_STATE__ object in html"); return null; }
         dx("state", "__INITIAL_STATE__ len=" + raw.length() + " hasUndefined=" + (raw.indexOf("undefined") >= 0));
+        return parseState(raw);
+    }
+
+    /**
+     * v6.0: 解析 __INITIAL_STATE__ 文本（原生从 HTML 抽出来的，或隐藏网页里 JSON.stringify 出来的）。
+     * 页面原文是 JS 对象字面量：含 undefined、new Set([...]) 等 JSON 不认的写法，先清洗再交给 JSONObject。
+     */
+    static List<Item> parseState(String raw) throws Exception {
+        if (raw == null || raw.isEmpty()) return null;
+        String js = raw.replace(":undefined", ":null").replace(",undefined", ",null").replace("[undefined", "[null");
+        js = js.replace("new Set(", "(").replace("new Map(", "(");
         JSONObject root;
         try {
-            String js = raw.replace(":undefined", ":null").replace(",undefined", ",null").replace("[undefined", "[null");
             root = new JSONObject(js);
         } catch (Throwable t) { dx("state", "state json parse failed " + t); return null; }
         JSONArray notes = findNotes(root);
@@ -164,7 +210,11 @@ public class XhsApi {
         return out;
     }
 
-    /** Pulls the JS object right after `window.__INITIAL_STATE__ =` by brace balancing (strings respected). */
+    /**
+     * Pulls the JS object right after `window.__INITIAL_STATE__ =`.
+     * v6.0: 先按「到 </script> 为止」截取（比花括号配对稳，不再被字符串里的 } 提前截断——v5.9 日志里
+     * 「Unterminated object at character 63608」就是截短了），失败再退回花括号配对（三种引号都认）。
+     */
     static String extractInitialState(String html) {
         if (html == null) return null;
         int at = html.indexOf("__INITIAL_STATE__");
@@ -173,23 +223,29 @@ public class XhsApi {
         int n = html.length();
         while (i < n && html.charAt(i) != '{') {
             char ch = html.charAt(i);
-            if (ch != ' ' && ch != '\t' && ch != '\r' && ch != '\n' && ch != '=') break;   // not `= {`
+            if (ch != ' ' && ch != '\t' && ch != '\r' && ch != '\n' && ch != '=' && ch != ':') break;   // not `= {`
             i++;
         }
         if (i >= n || html.charAt(i) != '{') return null;
-        int depth = 0; boolean inStr = false, esc = false;
+        int se = html.indexOf("</script", i);
+        if (se > i && se - i < 3 * 1024 * 1024) {
+            String cand = html.substring(i, se).trim();
+            if (cand.endsWith(";")) cand = cand.substring(0, cand.length() - 1).trim();
+            if (cand.length() > 2 && cand.charAt(cand.length() - 1) == '}') return cand;
+        }
+        int depth = 0; char quote = 0; boolean esc = false;
         for (int j = i; j < n; j++) {
             char ch = html.charAt(j);
-            if (inStr) {
+            if (quote != 0) {
                 if (esc) esc = false;
                 else if (ch == '\\') esc = true;
-                else if (ch == '"') inStr = false;
+                else if (ch == quote) quote = 0;
                 continue;
             }
-            if (ch == '"') inStr = true;
+            if (ch == '"' || ch == '\'' || ch == '`') quote = ch;
             else if (ch == '{') depth++;
             else if (ch == '}') { depth--; if (depth == 0) return html.substring(i, j + 1); }
-            if (j - i > 2 * 1024 * 1024) break;
+            if (j - i > 3 * 1024 * 1024) break;
         }
         return null;
     }

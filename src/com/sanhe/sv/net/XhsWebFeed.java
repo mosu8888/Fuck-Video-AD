@@ -65,6 +65,15 @@ public final class XhsWebFeed {
     private static volatile String lastUrl = "";
     private static volatile boolean lastLoginWall = false;    // v5.1: the most recent nextFeedJson() ended on the login wall
 
+    // v6.0: 网页里自己补发的 homefeed 返回了非 0 的 code（例如 300011 账号异常）——记下来，立刻结束等待并把原因告诉 XhsApi
+    private static volatile String lastFailCode = "";
+    private static volatile String lastFailMsg = "";
+    private static volatile int lastFailStatus = 0;
+    private static volatile boolean apiRejected = false;   // 接口给了明确拒绝（账号异常/登录失效等），再等也没用
+    // v6.0: 页面里 __INITIAL_STATE__ 的 JSON.stringify 结果（能正确处理 undefined / new Set，原生 JSONObject 直接解析页面原文会失败）
+    private static volatile String stateJson = null;
+    private static volatile String pageError = "";
+
     // v5.5: debug counters (kept small; only used for logging)
     private static volatile int reqLogBudget = 60;
     private static volatile int apiLogBudget = 120;
@@ -76,7 +85,7 @@ public final class XhsWebFeed {
     }
 
     /** Injected before the page's own scripts (both into the HTML and on page events) as a safety net. */
-    private static final String HOOK = " (function(){  if(window.__xhsHook)return;window.__xhsHook=true;  function post(k,t){try{XhsBridge.onResponse(k,t);}catch(e){}}  function dg(m){try{XhsBridge.onDiag(String(m));}catch(e){}}  function want(t){return typeof t==='string'&&t.length>200&&(t.indexOf('\"feeds\"')>=0||t.indexOf('\"notes\"')>=0||t.indexOf('\"note_card\"')>=0);}  dg('hook installed fetch='+(typeof window.fetch)+' xhr='+(typeof XMLHttpRequest)+' webmsxyw='+(typeof window._webmsxyw)+' ua='+(navigator.userAgent||'').length);  try{   var _f=window.fetch;   if(_f){window.fetch=function(){var s=this,a=arguments,u='';try{u=String((a[0]&&a[0].url)||a[0]||'');}catch(e){}    return _f.apply(s,a).then(function(r){try{      var st=r.status,cu=(r&&r.url)||u,cli=String(cu).split('?')[0];      if(cli.indexOf('/api/')>=0)dg('fetch '+cli+' status='+st);      if(r&&r.clone){r.clone().text().then(function(t){if(want(t)){post('feed',t);dg('fetch HIT '+cli+' status='+st+' len='+t.length);}});}    }catch(e){}return r;});};}  }catch(e){dg('hook fetch err '+e);}  try{   var _o=XMLHttpRequest.prototype.open,_s=XMLHttpRequest.prototype.send;   XMLHttpRequest.prototype.open=function(m,u){try{this.__u=String(u).split('?')[0];}catch(e){}return _o.apply(this,arguments);};   XMLHttpRequest.prototype.send=function(){var x=this;try{x.addEventListener('load',function(){try{     if(String(x.__u||'').indexOf('/api/')>=0)dg('xhr '+x.__u+' status='+x.status);     if(x.status===200&&want(x.responseText)){post('feed',x.responseText);dg('xhr HIT '+x.__u+' status=200 len='+x.responseText.length);}   }catch(e){}});}catch(e){}return _s.apply(this,arguments);};  }catch(e){dg('hook xhr err '+e);}  window.__xhsNext=function(){try{var all=document.querySelectorAll('*');for(var i=0;i<all.length;i++){var e=all[i];try{if(e.scrollHeight&&e.clientHeight&&e.scrollHeight>e.clientHeight+60&&e.clientHeight>120){e.scrollTop=e.scrollHeight;try{e.dispatchEvent(new Event('scroll'));}catch(_){}}}catch(_){}}try{window.scrollTo(0,document.body.scrollHeight);window.dispatchEvent(new Event('scroll'));}catch(_){}try{window.dispatchEvent(new WheelEvent('wheel',{deltaY:1200,bubbles:true}));}catch(_){}}catch(e){}};  window.__xhsState=function(){try{    var n=-1,hk=!!window.__xhsHook;    try{var s=window.__INITIAL_STATE__;var arr=(s&&s.note&&s.note.noteData&&s.note.noteData.data&&s.note.noteData.data.notes)||null;n=arr?arr.length:-1;}catch(e){}    dg('state hook='+hk+' notes='+n+' sign='+(typeof window._webmsxyw)+' ready='+document.readyState+' url='+String(location.href).split('?')[0]+' title='+String(document.title||'').substring(0,40));  }catch(e){dg('state err '+e);}};  window.__xhsSelfFetch=function(base){try{    var body={cursor_score:'',num:18,refresh_type:1,note_index:0,unread_begin_note_id:'',unread_end_note_id:'',unread_note_count:0,category:'homefeed_recommend',search_key:'',need_num:8,image_formats:['jpg','webp','avif'],need_filter_image:false};    var path='/api/sns/web/v1/homefeed';    var hs={'Content-Type':'application/json;charset=UTF-8'};    var sign='none';    try{ if(typeof window._webmsxyw==='function'){var r=window._webmsxyw(path,body); if(r&&typeof r==='object'){sign='ok';for(var k in r){try{if(typeof r[k]==='string'||typeof r[k]==='number')hs[k]=String(r[k]);}catch(e){}}}else sign='bad';} }catch(e){sign='err '+e;}    dg('selffetch base='+base+' sign='+sign+' hdrNames='+Object.keys(hs).join(','));    fetch(base+path,{method:'POST',headers:hs,body:JSON.stringify(body),credentials:'include'}).then(function(r){return r.text().then(function(t){      dg('selffetch resp '+base+' status='+r.status+' len='+(t?t.length:0)+' prev='+String(t||'').replace(/\\s+/g,' ').substring(0,100));      if(want(t))post('feed',t);    });}).catch(function(e){dg('selffetch fail '+base+' '+e);});  }catch(e){dg('selffetch err '+e);}};  dg('hook done next='+(typeof window.__xhsNext)+' state='+(typeof window.__xhsState)+' self='+(typeof window.__xhsSelfFetch)); })(); ";
+    private static final String HOOK = " (function(){  if(window.__xhsHook)return;window.__xhsHook=true;  function post(k,t){try{XhsBridge.onResponse(k,t);}catch(e){}}  function fail(base,st,code,msg){try{XhsBridge.onFail(String(base),String(st),String(code),String(msg));}catch(e){}}  function dg(m){try{XhsBridge.onDiag(String(m));}catch(e){}}  function want(t){return typeof t==='string'&&t.length>200&&(t.indexOf('\"feeds\"')>=0||t.indexOf('\"notes\"')>=0||t.indexOf('\"note_card\"')>=0);}  dg('hook installed fetch='+(typeof window.fetch)+' xhr='+(typeof XMLHttpRequest)+' webmsxyw='+(typeof window._webmsxyw)+' ua='+(navigator.userAgent||'').length);  try{   var _f=window.fetch;   if(_f){window.fetch=function(){var s=this,a=arguments,u='';try{u=String((a[0]&&a[0].url)||a[0]||'');}catch(e){}    return _f.apply(s,a).then(function(r){try{      var st=r.status,cu=(r&&r.url)||u,cli=String(cu).split('?')[0];      if(cli.indexOf('/api/')>=0)dg('fetch '+cli+' status='+st);      if(r&&r.clone){r.clone().text().then(function(t){if(want(t)){post('feed',t);dg('fetch HIT '+cli+' status='+st+' len='+t.length);}});}    }catch(e){}return r;});};}  }catch(e){dg('hook fetch err '+e);}  try{   var _o=XMLHttpRequest.prototype.open,_s=XMLHttpRequest.prototype.send;   XMLHttpRequest.prototype.open=function(m,u){try{this.__u=String(u).split('?')[0];}catch(e){}return _o.apply(this,arguments);};   XMLHttpRequest.prototype.send=function(){var x=this;try{x.addEventListener('load',function(){try{     if(String(x.__u||'').indexOf('/api/')>=0)dg('xhr '+x.__u+' status='+x.status);     if(x.status===200&&want(x.responseText)){post('feed',x.responseText);dg('xhr HIT '+x.__u+' status=200 len='+x.responseText.length);}   }catch(e){}});}catch(e){}return _s.apply(this,arguments);};  }catch(e){dg('hook xhr err '+e);}  window.__xhsNext=function(){try{var all=document.querySelectorAll('*');for(var i=0;i<all.length;i++){var e=all[i];try{if(e.scrollHeight&&e.clientHeight&&e.scrollHeight>e.clientHeight+60&&e.clientHeight>120){e.scrollTop=e.scrollHeight;try{e.dispatchEvent(new Event('scroll'));}catch(_){}}}catch(_){}}try{window.scrollTo(0,document.body.scrollHeight);window.dispatchEvent(new Event('scroll'));}catch(_){}try{window.dispatchEvent(new WheelEvent('wheel',{deltaY:1200,bubbles:true}));}catch(_){}}catch(e){}};  window.__xhsState=function(){try{    var n=-1,hk=!!window.__xhsHook;    try{var s=window.__INITIAL_STATE__;var arr=(s&&s.note&&s.note.noteData&&s.note.noteData.data&&s.note.noteData.data.notes)||null;n=arr?arr.length:-1;}catch(e){}    dg('state hook='+hk+' notes='+n+' sign='+(typeof window._webmsxyw)+' ready='+document.readyState+' url='+String(location.href).split('?')[0]+' title='+String(document.title||'').substring(0,40));  }catch(e){dg('state err '+e);}};  window.__xhsSelfFetch=function(base){try{    var body={cursor_score:'',num:18,refresh_type:1,note_index:0,unread_begin_note_id:'',unread_end_note_id:'',unread_note_count:0,category:'homefeed_recommend',search_key:'',need_num:8,image_formats:['jpg','webp','avif'],need_filter_image:false};    var path='/api/sns/web/v1/homefeed';    var hs={'Content-Type':'application/json;charset=UTF-8'};    var sign='none';    try{ if(typeof window._webmsxyw==='function'){var r=window._webmsxyw(path,body); if(r&&typeof r==='object'){sign='ok';for(var k in r){try{if(typeof r[k]==='string'||typeof r[k]==='number')hs[k]=String(r[k]);}catch(e){}}}else sign='bad';} }catch(e){sign='err '+e;}    dg('selffetch base='+base+' sign='+sign+' hdrNames='+Object.keys(hs).join(','));    fetch(base+path,{method:'POST',headers:hs,body:JSON.stringify(body),credentials:'include'}).then(function(r){return r.text().then(function(t){      dg('selffetch resp '+base+' status='+r.status+' len='+(t?t.length:0)+' prev='+String(t||'').replace(/\\s+/g,' ').substring(0,100));      if(want(t)){post('feed',t);}else if(t&&t.length<800){try{var j=JSON.parse(t);var c=(j&&j.code!==undefined&&j.code!==null)?j.code:-1;fail(base,r.status,c,String((j&&(j.msg||j.message))||'').substring(0,120));dg('selffetch FAIL base='+base+' status='+r.status+' code='+c);}catch(e2){fail(base,r.status,-99,String(t).substring(0,80));}}    });}).catch(function(e){dg('selffetch fail '+base+' '+e);fail(base,0,-98,String(e).substring(0,80));});  }catch(e){dg('selffetch err '+e);}};  window.__xhsDumpState=function(){try{var s=window.__INITIAL_STATE__;var t='';try{t=s?JSON.stringify(s):'';}catch(e){}try{XhsBridge.onState(t||'');}catch(e){}}catch(e){}};  dg('hook done next='+(typeof window.__xhsNext)+' state='+(typeof window.__xhsState)+' self='+(typeof window.__xhsSelfFetch)+' dump='+(typeof window.__xhsDumpState)); })(); ";
 
     private static final class Bridge {
         @JavascriptInterface public void onResponse(String kind, String body) {
@@ -89,6 +98,21 @@ public final class XhsWebFeed {
             }
             Diag.log("XhsWeb", "captured " + kind + " len=" + body.length());
             d("captured", "kind=" + kind + " len=" + body.length() + " preview=" + Diag.preview(body, 200));
+        }
+        @JavascriptInterface public void onState(String json) {
+            if (json == null || json.length() < 40) { d("state", "JS dump empty len=" + (json == null ? 0 : json.length())); return; }
+            synchronized (LOCK) { stateJson = json; LOCK.notifyAll(); }
+            d("state", "JS dump len=" + json.length());
+        }
+        @JavascriptInterface public void onFail(String base, String status, String code, String msg) {
+            int c;
+            try { c = Integer.parseInt(code == null ? "" : code.trim()); } catch (Throwable t) { c = -99; }
+            int st = 0;
+            try { st = Integer.parseInt(status == null ? "" : status.trim()); } catch (Throwable t) { st = 0; }
+            boolean definitive = (c != 0 && c != -1 && c != -99 && c != -98);
+            synchronized (LOCK) { lastFailStatus = st; lastFailCode = String.valueOf(c); lastFailMsg = msg == null ? "" : msg; if (definitive) apiRejected = true; LOCK.notifyAll(); }
+            Diag.log("XhsWeb", "homefeed api refused base=" + base + " http=" + st + " code=" + c + (msg == null || msg.isEmpty() ? "" : (" msg=" + msg)));
+            d("selffetch", "REFUSED base=" + base + " http=" + st + " code=" + c + " msg=" + (msg == null ? "" : msg));
         }
         @JavascriptInterface public void onDiag(String msg) {
             d("js", msg == null ? "" : msg);
@@ -142,6 +166,7 @@ public final class XhsWebFeed {
                 try { if (!ensureWeb(ctx)) return null; } catch (Throwable t) { return null; }
             }
             lastLoginWall = false;
+            synchronized (LOCK) { lastFailCode = ""; lastFailMsg = ""; lastFailStatus = 0; apiRejected = false; stateJson = null; }
             if (!HOME.equals(currentUrl) || loginRedirect) { d("feed", "openTarget " + HOME + " (currentUrl=" + currentUrl + " loginRedirect=" + loginRedirect + ")"); openTarget(HOME); }
             long start = SystemClock.uptimeMillis();
             long deadline = start + timeoutMs;
@@ -162,17 +187,34 @@ public final class XhsWebFeed {
                         d("feed", "LOGIN WALL lastUrl=" + Diag.urlForLog(lastUrl) + " captured=" + captured.size());
                         return null;
                     }
+                    if (pageError.length() > 0 && captured.isEmpty()) {
+                        d("feed", "PAGE ERROR " + pageError + " after=" + (SystemClock.uptimeMillis() - start) + "ms");
+                        return null;
+                    }
+                    if (stateHasVideo(stateJson)) {
+                        // v6.0: 页面 __INITIAL_STATE__ 里已经带着能播的视频笔记，不用再等 homefeed 接口
+                        Diag.log("XhsWeb", "state(webview) has video notes after " + (SystemClock.uptimeMillis() - start) + "ms — use it");
+                        d("feed", "STOP state dump has video notes after=" + (SystemClock.uptimeMillis() - start) + "ms");
+                        return null;
+                    }
+                    if (apiRejected) {
+                        // v6.0: 接口已经明确拒绝（账号异常 / 登录失效），立刻结束，不再空等超时
+                        Diag.log("XhsWeb", "homefeed refused code=" + lastFailCode + " msg=" + lastFailMsg + " — stop waiting at " + (SystemClock.uptimeMillis() - start) + "ms");
+                        d("feed", "STOP apiRejected code=" + lastFailCode + " msg=" + lastFailMsg + " after=" + (SystemClock.uptimeMillis() - start) + "ms captured=" + captured.size());
+                        return null;
+                    }
                     long now = SystemClock.uptimeMillis();
                     if (now >= deadline) break;
                     if (now - lastNudge > 3500L || lastNudge == 0) {
                         lastNudge = now;
                         nudge();
                     }
-                    // v5.5: 页面自己没发 homefeed 时，用页面里的签名函数主动补发（先 edith，再同域 www）
-                    if (!sf1 && now - start > 5000L) { sf1 = true; js("window.__xhsSelfFetch&&window.__xhsSelfFetch('https://edith.xiaohongshu.com');"); }
-                    if (!sf2 && now - start > 8000L) { sf2 = true; js("window.__xhsSelfFetch&&window.__xhsSelfFetch('https://www.xiaohongshu.com');"); }
-                    if (!askedState && now - start > 10500L) { askedState = true; js("window.__xhsState&&window.__xhsState();"); }
-                    try { LOCK.wait(300); } catch (InterruptedException e) { break; }
+                    // v6.0: 页面加载好就问一次 __INITIAL_STATE__（JSON.stringify，原生解析更可靠）
+                    if (!askedState && now - start > 2600L) { askedState = true; js("window.__xhsState&&window.__xhsState();window.__xhsDumpState&&window.__xhsDumpState();"); }
+                    // v5.5: 页面自己没发 homefeed 时，用页面里的签名函数主动补发（先 edith，再同域 www；edith 已明确拒绝就不再试 www）
+                    if (!sf1 && now - start > 3200L) { sf1 = true; js("window.__xhsSelfFetch&&window.__xhsSelfFetch('https://edith.xiaohongshu.com');"); }
+                    if (!sf2 && !apiRejected && now - start > 5600L) { sf2 = true; js("window.__xhsSelfFetch&&window.__xhsSelfFetch('https://www.xiaohongshu.com');"); }
+                    try { LOCK.wait(200); } catch (InterruptedException e) { break; }
                 }
             }
             Diag.log("XhsWeb", "timeout waiting for homefeed, captured=" + captured.size() + " served=" + served + " url=" + lastUrl);
@@ -185,6 +227,24 @@ public final class XhsWebFeed {
 
     /** True when the last homefeed attempt ended on xiaohongshu's login wall (cookie not logged in / expired). */
     public static boolean lastWasLoginRedirect() { return lastLoginWall; }
+
+    private static boolean stateHasVideo(String sj) {
+        if (sj == null || sj.length() < 200) return false;
+        if (sj.indexOf("\"notes\":[") < 0) return false;
+        return sj.indexOf("masterUrl") >= 0 || sj.indexOf("master_url") >= 0;
+    }
+
+    /** v6.0: 本次网页补发 homefeed 被接口拒绝时的 code / msg（"" 表示没有明确拒绝）。 */
+    public static String lastNameError() { return pageError == null ? "" : pageError; }
+    public static String lastFailCode() { return lastFailCode == null ? "" : lastFailCode; }
+    public static String lastFailMsg() { return lastFailMsg == null ? "" : lastFailMsg; }
+    public static int lastFailHttp() { return lastFailStatus; }
+
+    /** v6.0: 页面里 __INITIAL_STATE__ 的 JSON.stringify 结果（可能为 null）。 */
+    public static String lastStateJson() { return stateJson; }
+
+    /** v6.0: 让隐藏页立刻把 __INITIAL_STATE__ 吐出来（已经加载好的话，几十毫秒内回来）。 */
+    public static void requestState() { js("window.__xhsDumpState&&window.__xhsDumpState();"); }
 
     /** v5.1: true when the saved cookie carries a real (non-guest) xiaohongshu session. */
     public static boolean hasRealLogin() {
@@ -212,7 +272,7 @@ public final class XhsWebFeed {
 
     /** Navigates the hidden page to a new address and starts a fresh capture window. */
     private static void openTarget(String url) {
-        synchronized (LOCK) { captured.clear(); served = 0; currentUrl = url; }
+        synchronized (LOCK) { captured.clear(); served = 0; currentUrl = url; pageError = ""; }
         Handler h = main;
         if (h == null) return;
         h.post(new Runnable() { @Override public void run() {
@@ -338,6 +398,7 @@ public final class XhsWebFeed {
             cookieFp = String.valueOf(Cookies.header(XHS_PF));
             loginRedirect = false;
             lastUrl = "";
+            pageError = "";
             hookInstalls = 0;
             w.setWebViewClient(new WebViewClient() {
                 @Override public void onPageStarted(WebView v, String url, android.graphics.Bitmap fav) {
@@ -351,6 +412,27 @@ public final class XhsWebFeed {
                     d("page", "onPageCommitVisible " + Diag.urlForLog(url));
                     try { v.evaluateJavascript(HOOK, null); } catch (Throwable ignored) {}
                 }
+                @Override public void onReceivedError(WebView v, WebResourceRequest req, android.webkit.WebResourceError err) {
+                    try {
+                        if (req != null && req.isForMainFrame()) {
+                            String u = req.getUrl() == null ? "" : req.getUrl().toString();
+                            String dsc = err == null ? "" : (err.getErrorCode() + " " + err.getDescription());
+                            d("page", "onReceivedError main frame " + Diag.urlForLog(u) + " " + dsc);
+                            Diag.log("XhsWeb", "onReceivedError " + u + " " + dsc);
+                            if (u.contains("/explore")) { pageError = "网页加载失败：" + dsc; synchronized (LOCK) { LOCK.notifyAll(); } }
+                        }
+                    } catch (Throwable ignored) {}
+                }
+                @Override public void onReceivedHttpError(WebView v, WebResourceRequest req, WebResourceResponse resp) {
+                    try {
+                        if (req != null && req.getUrl() != null) {
+                            String u = req.getUrl().toString();
+                            int sc = resp == null ? 0 : resp.getStatusCode();
+                            if (req.isForMainFrame() || u.indexOf("/api/") >= 0) d("page", "onReceivedHttpError " + u + " status=" + sc);
+                            if (req.isForMainFrame()) { pageError = "网页返回 HTTP " + sc; synchronized (LOCK) { LOCK.notifyAll(); } }
+                        }
+                    } catch (Throwable ignored) {}
+                }
                 @Override public void onPageFinished(WebView v, String url) {
                     lastUrl = url == null ? "" : url;
                     boolean login = url != null && url.contains("/login");
@@ -361,7 +443,7 @@ public final class XhsWebFeed {
                     try {
                         v.evaluateJavascript("(function(){try{var o={title:String(document.title||'').substring(0,40),ready:String(document.readyState||''),hook:!!window.__xhsHook,sign:(typeof window._webmsxyw),url:String(location.href).split('?')[0]};XhsBridge.onDiag('pageinfo '+JSON.stringify(o));}catch(e){XhsBridge.onDiag('pageinfo err '+e);}})();", null);
                     } catch (Throwable ignored) {}
-                    try { v.evaluateJavascript("window.__xhsState&&window.__xhsState();", null); } catch (Throwable ignored) {}
+                    try { v.evaluateJavascript("window.__xhsState&&window.__xhsState();window.__xhsDumpState&&window.__xhsDumpState();", null); } catch (Throwable ignored) {}
                     if (!login) {
                         // 已登录的 explore 页面自己会发 homefeed；若还没截到，主动催一次滚动
                         try { v.evaluateJavascript("window.__xhsNext&&window.__xhsNext();", null); } catch (Throwable ignored) {}

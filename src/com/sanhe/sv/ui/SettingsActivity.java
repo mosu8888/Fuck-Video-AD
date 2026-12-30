@@ -121,6 +121,9 @@ public class SettingsActivity extends Activity {
 
         for (String p : Cookies.PLATFORMS) list.addView(card(p));
 
+        // v6.0: 调试日志开关（默认关闭）
+        list.addView(dbgCard());
+
         TextView foot = new TextView(this);
         foot.setText("没有登录＝游客模式：小抖 / 小快 / 小B 照常能刷；小红书推荐流必须登录（接口另有签名校验，当前版本尚未打通）。\nCookie 失效时重新登录一次即可。");
         foot.setTextColor(0xFF77777C);
@@ -277,6 +280,67 @@ public class SettingsActivity extends Activity {
             btns.addView(clear, xlp);
         }
         card.addView(btns, blp);
+        return card;
+    }
+
+    /** v6.0: 「调试日志」卡片 —— 默认关；打开后才写 debug_* 并自动上传（只上传不含 cookie 值的排查日志）。 */
+    private View dbgCard() {
+        final boolean on = com.sanhe.sv.diag.Diag.debugEnabled();
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(round(0xFF1B1B1E, 12));
+        card.setPadding(dp(14), dp(12), dp(14), dp(12));
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        clp.bottomMargin = dp(10);
+        card.setLayoutParams(clp);
+
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        TextView name = new TextView(this);
+        name.setText("调试日志");
+        name.setTextColor(Color.WHITE);
+        name.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        name.getPaint().setFakeBoldText(true);
+        top.addView(name, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        final TextView sw = new TextView(this);
+        sw.setText(on ? "已开启 · 点击关闭" : "已关闭 · 点击开启");
+        sw.setTextColor(on ? 0xFF3DDC84 : 0xFF9E9E9E);
+        sw.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        sw.setPadding(dp(10), dp(6), dp(10), dp(6));
+        sw.setBackground(round(on ? 0x223DDC84 : 0x228A8A8E, 10));
+        sw.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) {
+            com.sanhe.sv.diag.Diag.setDebugEnabled(SettingsActivity.this, !com.sanhe.sv.diag.Diag.debugEnabled());
+            build();
+        } });
+        top.addView(sw, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        card.addView(top);
+
+        TextView desc = new TextView(this);
+        desc.setText("默认关闭。开启后会记录各平台加载过程的排查日志（不含 Cookie / 令牌的值），并自动上传到只有我能看到的私有空间，方便你反馈「刷不出来 / 卡住」时我直接查原因。上传成功后，手机里对应的 debug 日志文件会自动删除（不留占用空间）；上传失败会保留并自动重试。关闭时不写任何调试日志、不上传。");
+        desc.setTextColor(0xFF9E9E9E);
+        desc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        desc.setLineSpacing(dp(3), 1f);
+        desc.setPadding(0, dp(8), 0, 0);
+        card.addView(desc);
+
+        TextView st = new TextView(this);
+        if (on) {
+            long at = com.sanhe.sv.diag.LogUploader.lastOkAt();
+            String err = com.sanhe.sv.diag.LogUploader.lastError();
+            String line = "已开启";
+            if (at > 0) line += " · 最近上传：" + new java.text.SimpleDateFormat("MM-dd HH:mm:ss", java.util.Locale.CHINA).format(new java.util.Date(at));
+            else line += " · 尚无上传（开始刷视频后会自动上传）";
+            if (err != null && err.length() > 0) line += " · 上次失败，重试中";
+            st.setText(line);
+            st.setTextColor(at > 0 ? 0xFF3DDC84 : 0xFF9E9E9E);
+        } else {
+            st.setText("未开启：不写调试日志，不上传任何数据");
+            st.setTextColor(0xFF77777C);
+        }
+        st.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        st.setPadding(0, dp(8), 0, 0);
+        card.addView(st);
         return card;
     }
 

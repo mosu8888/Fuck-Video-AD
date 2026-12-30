@@ -35,6 +35,8 @@ public class FeedManager {
     public int maxIndex = 0;
     public boolean loading = false;
     public String error = null;
+    /** v6.0: 本页的错误是「需要重新登录」（小红书要求登录 / 账号异常），页面据此显示「重新登录」按钮。 */
+    public boolean errorNeedLogin = false;
     public boolean ended = false;
     public int lastAdded = 0;
     /**
@@ -182,7 +184,7 @@ public class FeedManager {
     }
 
     private void load(final int want) {
-        loading = true; error = null; ended = false;
+        loading = true; error = null; errorNeedLogin = false; ended = false;
         final int gen = ++loadGen;                 // v5.0: late answers from an older load are dropped
         notifyUpdate();
         com.sanhe.sv.diag.Diag.boot("load want=" + want + " platform=" + platform);
@@ -193,6 +195,7 @@ public class FeedManager {
 
     private void doLoad(int want, int gen) {
         String err = null;
+        boolean needLoginErr = false;
         int added = 0;
         boolean timedOut = false;
         // v3.2: time budget so a slow / repeating source can never leave the first screen spinning
@@ -245,25 +248,28 @@ public class FeedManager {
             }
         } catch (Throwable t) {
             err = friendly(t);
+            if (t instanceof com.sanhe.sv.net.XhsApi.XhsError) needLoginErr = ((com.sanhe.sv.net.XhsApi.XhsError) t).needLogin;
             // v3.7: every batch failure lands in sherror/error_*.txt
             try { com.sanhe.sv.diag.Diag.error("feed-" + platform, "rawBatch failed (want=" + want + "): " + err, t); } catch (Throwable ignored) {}
             try { com.sanhe.sv.diag.Diag.dlog(platform, "feed", "rawBatch THREW " + t.getClass().getSimpleName() + ": " + err); } catch (Throwable ignored) {}
         }
         if (err == null && timedOut && added == 0 && items.isEmpty()) err = "加载超时了，点这里重试";
         final String ferr = err;
+        final boolean fNeedLogin = needLoginErr;
         final int fadded = added;
         final boolean fto = timedOut;
         com.sanhe.sv.diag.Diag.boot("doLoad done want=" + want + " added=" + added + " total=" + (android.os.SystemClock.elapsedRealtime() - t0) + "ms");
         com.sanhe.sv.diag.Diag.dlog(platform, "feed", "doLoad done want=" + want + " added=" + added + " timedOut=" + timedOut + " err=" + (err == null ? "-" : err) + " total=" + (android.os.SystemClock.elapsedRealtime() - t0) + "ms");
         main.post(new Runnable() { @Override public void run() {
             if (gen != loadGen) return;               // v5.0: an older load's answer (page closed / reloaded) is ignored
-            onLoaded(want, fadded, ferr, fto);
+            onLoaded(want, fadded, ferr, fto, fNeedLogin);
         } });
     }
 
-    private void onLoaded(int want, int added, String err, boolean timedOut) {
+    private void onLoaded(int want, int added, String err, boolean timedOut, boolean needLogin) {
         loading = false;
         lastAdded = added;
+        errorNeedLogin = (err != null) && needLogin;
         if (err != null) error = err;
         else if (added == 0 || timedOut) ended = true;      // v3.2: a cut-short batch counts as "nothing more for now"
         if (items.isEmpty() && error == null) error = "暂时没有拿到视频";

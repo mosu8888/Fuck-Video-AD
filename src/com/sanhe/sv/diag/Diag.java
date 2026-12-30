@@ -96,6 +96,9 @@ public final class Diag {
         installCrashHandler();
         startAnrWatchdog();
         ensureDbgThread();
+        // v6.0: 调试日志开关，默认关闭；只有用户在设置页手动打开后才写 debug_* 并上传
+        try { DBG_ON = appCtx.getSharedPreferences(DBG_PREF, Context.MODE_PRIVATE).getBoolean("debug_log", false); } catch (Throwable t) { DBG_ON = false; }
+        if (DBG_ON) { try { com.sanhe.sv.diag.LogUploader.onEnabled(appCtx); } catch (Throwable ignored) {} }
         log("Diag", "diagnostics installed");
     }
 
@@ -610,6 +613,26 @@ public final class Diag {
     // 每条链路的关键步骤都进这里，方便对着日志定位问题（不含 cookie 值 / token）。
     // 上限：单文件 2MB（写满加一行说明后停写）；sherror 里最多保留最近 5 个 debug_*.txt（新文件落盘时删最旧的）。
 
+    // v6.0: 调试日志总开关（默认关）
+    public static final String DBG_PREF = "sv_dbg";
+    private static volatile boolean DBG_ON = false;
+    public static boolean debugEnabled() { return DBG_ON; }
+    public static void setDebugEnabled(Context ctx, boolean on) {
+        DBG_ON = on;
+        try {
+            if (ctx != null) ctx.getApplicationContext().getSharedPreferences(DBG_PREF, Context.MODE_PRIVATE).edit().putBoolean("debug_log", on).apply();
+        } catch (Throwable ignored) {}
+        if (on) {
+            ensureDbgThread();
+            synchronized (DBG_LOCK) { DBG_SINKS.clear(); }      // 每次开启从新文件写起
+            try { com.sanhe.sv.diag.LogUploader.onEnabled(ctx == null ? appCtx : ctx.getApplicationContext()); } catch (Throwable ignored) {}
+            dlog("app", "dbg", "debug logging ON");
+        } else {
+            try { com.sanhe.sv.diag.LogUploader.onDisabled(); } catch (Throwable ignored) {}
+            synchronized (DBG_LOCK) { DBG_SINKS.clear(); }
+        }
+    }
+
     private static final long DBG_MAX_BYTES = 2L * 1024 * 1024;
     private static final int DBG_KEEP_FILES = 5;
     private static final int DBG_MAX_LINE = 1500;
@@ -628,6 +651,52 @@ public final class Diag {
         boolean media = false;
         long written = 0L;
         boolean capped = false;
+        long lines = 0L;                 // v6.1: total debug lines noted for this channel (upload bookkeeping)
+    }
+
+    /** v6.1: how many debug lines have been noted for this channel so far (0 if none yet). */
+    public static long debugLineSeq(String channel) {
+        if (channel == null) return 0L;
+        synchronized (DBG_LOCK) {
+            DebugSink s = DBG_SINKS.get(channel);
+            return s == null ? 0L : s.lines;
+        }
+    }
+
+    /**
+     * v6.1: called by LogUploader right after a chunk of this channel was uploaded successfully.
+     * Only when nothing new was logged since the uploaded snapshot (lines == seqAtUpload) do we drop the
+     * local debug_* file; otherwise the file stays so the remaining lines can still be uploaded (and deleted
+     * after that next success). Never throws.
+     */
+    public static void afterDebugUploaded(String channel, long seqAtUpload) {
+        if (!DBG_ON || channel == null) return;
+        try {
+            File f = null; Uri u = null; String name = null; boolean media = false;
+            synchronized (DBG_LOCK) {
+                DebugSink s = DBG_SINKS.get(channel);
+                if (s == null) return;
+                if (s.lines != seqAtUpload) return;      // new lines arrived after the snapshot: keep the file for now
+                // everything in "pending" belongs to the snapshot that was just uploaded -> drop it, do not write
+                s.pending.setLength(0);
+                f = s.file; u = s.uri; name = s.name; media = s.media;
+                s.file = null; s.uri = null; s.written = 0L; s.capped = false;
+                DBG_SINKS.remove(channel);               // next lines (if any) start a fresh file with a new timestamped name
+            }
+            boolean deleted = false;
+            if (f != null && !media) {
+                try { if (f.exists()) deleted = f.delete(); else deleted = true; } catch (Throwable ignored) {}
+            } else if (u != null && appCtx != null) {
+                try {
+                    int n = appCtx.getContentResolver().delete(u, null, null);
+                    deleted = n > 0;
+                } catch (Throwable ignored) {}
+                deleted = true;   // MediaStore row gone (or never created) — the file is not kept by us
+            } else {
+                deleted = true;   // nothing had been flushed to disk yet
+            }
+            log("Diag", "debug log uploaded & local file deleted: " + name + " ok=" + deleted);
+        } catch (Throwable ignored) {}
     }
 
     private static void ensureDbgThread() {
@@ -643,6 +712,7 @@ public final class Diag {
 
     /** v5.5: one debug line into sherror/debug_<channel>_vNN_<time>.txt (channel = xhs / dy / bv / app ...). Never throws. */
     public static void dlog(String channel, String tag, String msg) {
+        if (!DBG_ON) return;          // v6.0: 开关关闭时不产生任何 debug 日志
         try {
             if (channel == null || channel.isEmpty()) channel = "app";
             String m = msg == null ? "" : msg;
@@ -658,7 +728,9 @@ public final class Diag {
                     DBG_SINKS.put(channel, s);
                 }
                 if (!s.capped && s.pending.length() < 262144) s.pending.append(line);
+                s.lines++;
             }
+            try { com.sanhe.sv.diag.LogUploader.note(channel, line); } catch (Throwable ignored) {}
             Handler h = dbgHandler;
             if (h != null) { h.removeCallbacks(DBG_FLUSH_RUN); h.postDelayed(DBG_FLUSH_RUN, 700); }
         } catch (Throwable ignored) {}
@@ -669,6 +741,7 @@ public final class Diag {
 
     /** v5.5: appends every pending debug line to its file. Safe to call from any thread. */
     public static void flushDebug() {
+        if (!DBG_ON) return;
         try {
             if (appCtx == null) return;
             java.util.ArrayList<DebugSink> list;
