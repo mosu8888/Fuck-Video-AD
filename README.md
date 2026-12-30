@@ -34,6 +34,19 @@ ANDROID_HOME=/path/to/android-sdk ECJ_JAR=/path/to/ecj.jar ./build.sh
 
 也可以把 `src/`、`res/`、`AndroidManifest.xml` 直接放进 Android Studio 工程里编译（包名 `com.sanhe.sv`，minSdk 24，targetSdk 34）。
 
+## 崩溃 / 卡死报告
+
+App 自带诊断记录：一旦闪退（未捕获异常），或主线程卡住超过 5 秒（App 自检的卡顿 / ANR），会自动写一份纯文本报告，方便直接复制出来发给开发者分析。
+
+- 文件名：`上滑_crash_yyyyMMdd_HHmmss.txt`（闪退）/ `上滑_anr_yyyyMMdd_HHmmss.txt`（卡死）
+- 存放位置（按顺序尝试，取第一个写得进去的）：
+  1. 手机存储根目录 `/storage/emulated/0/`（Android 9 及以下；Android 10 已声明旧版存储兼容）
+  2. 公共「下载」文件夹 `Download/`（Android 10 及以上，文件管理里直接能看到）
+  3. App 自己的外部目录 `Android/data/com.sanhe.sv/files/`
+  4. App 内部目录（需 adb 或 root 才能取出）
+- 保存成功会弹一条 Toast 告诉你完整路径。
+- 报告内容：时间、版本号、机型 / 系统 / ABI、内存、线程、异常堆栈（卡死报告含主线程和全部线程堆栈、`/data/anr` 可读时附最新文件）、App 最近约 300 条运行日志。全部只存在本机，不会上传。
+
 ## 目录结构
 
 ```
@@ -45,6 +58,7 @@ src/com/sanhe/sv/
   feed/FeedManager.java      单个页签的视频队列、预取节奏、上下滑状态
   data/                      预取缓存、本地流式播放、下载保存、本机记录
   net/                       抖音 / 快手 / B站 / 抖音直播接口与 HTTP、网络状态
+  diag/Diag.java             崩溃 / 卡死报告与最近日志（v3.6）
   sign/                      a_bogus、SM3 等请求签名实现
   model/                     视频、评论数据模型
 ```

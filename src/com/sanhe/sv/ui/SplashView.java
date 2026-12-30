@@ -15,7 +15,7 @@ import android.widget.TextView;
 import com.sanhe.sv.R;
 
 /**
- * v3.4 launch screen: app icon + 「上滑」 + spinner while the first batch is loading and the
+ * v3.4 launch screen: app icon + 「上滑」 + spinner (v3.6: no platform subtitle) while the first batch is loading and the
  * first clip is getting ready. Stays opaque over the feed until then, so the viewer never stares
  * at a black screen. On failure it says why and offers 重试; when ready the host slides it up.
  */
@@ -26,7 +26,6 @@ public class SplashView extends FrameLayout {
     private final SpinnerView spinner;
     private final TextView status;
     private final TextView retry;
-    private final TextView sub;
 
     private int dp(float v) { return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics()); }
 
@@ -57,19 +56,10 @@ public class SplashView extends FrameLayout {
         nlp.topMargin = dp(14);
         col.addView(name, nlp);
 
-        sub = new TextView(c);
-        sub.setText("小抖 · 小快 · 小B");
-        sub.setTextColor(0xB3FFFFFF);
-        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        sub.setGravity(Gravity.CENTER);
-        sub.setLetterSpacing(0.12f);
-        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        slp.topMargin = dp(8);
-        col.addView(sub, slp);
-
+        // v3.6: the 「小抖 · 小快 · 小B」 line is gone — launch screen = icon + 上滑 + spinner only
         spinner = new SpinnerView(c);
         LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(dp(46), dp(46));
-        plp.topMargin = dp(56);
+        plp.topMargin = dp(64);
         plp.gravity = Gravity.CENTER_HORIZONTAL;
         col.addView(spinner, plp);
 

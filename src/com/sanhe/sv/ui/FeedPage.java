@@ -626,7 +626,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         authorView.setPadding(0, 0, 0, 0);
         authorAvatar = makeAvatar(c);
         authorRow = makeAuthorRow(c, authorAvatar, authorView);
-        { Object[] t = (Object[]) authorRow.getTag(); progressTrack = (FrameLayout) t[0]; progressFill = (View) t[1]; }
+        { Object tg = authorRow.getTag(); if (tg instanceof Object[]) { Object[] t = (Object[]) tg; progressTrack = (FrameLayout) t[0]; progressFill = (View) t[1]; } }
         authorRow.setClickable(true);
         authorRow.setOnClickListener(new OnClickListener() { @Override public void onClick(View v) { openAuthor(); } });
         LayoutParams alp = new LayoutParams(LayoutParams.WRAP_CONTENT, dp(ISLAND_H_DP));
@@ -1106,7 +1106,10 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         if (progressTrack == null || authorRow == null || authorView == null) return;
         int nw = authorView.getWidth();
         if (nw <= 0) return;
-        LayoutParams lp = (LayoutParams) progressTrack.getLayoutParams();
+        // v3.6 CRASH FIX: the bar lives inside the author capsule, which is a LINEAR layout, so its
+        // LayoutParams are LinearLayout.LayoutParams — casting them to FrameLayout.LayoutParams threw
+        // ClassCastException the moment the first clip started (v3.5 crash on launch).
+        android.view.ViewGroup.LayoutParams lp = progressTrack.getLayoutParams();
         if (lp != null && lp.width != nw) { lp.width = nw; progressTrack.setLayoutParams(lp); }
     }
 
@@ -1859,6 +1862,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             first = urlCandidates.isEmpty() ? it.playUrl : urlCandidates.get(0);
         }
         video.setLooping(!liveMode);                // v3.3: live rooms stop at the end instead of looping a stale buffer
+        com.sanhe.sv.diag.Diag.log("Feed", "start " + it.platform + " key=" + showingKey + " cached=" + (cached != null) + " live=" + liveMode);
         video.setSource(first, playingCached ? null : vh);   // hides the old clip's frame until the new one renders (and resets zoom to 1x)
         updateZoomUi();
         if (visible && !userPaused && !blocked()) video.play();
@@ -1874,6 +1878,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         frameMask.setVisibility(VISIBLE);
         moreText.setVisibility(GONE);
         video.setStartPositionMs(resumeMs);          // v3.5: resume position (0 for a normal start)
+        com.sanhe.sv.diag.Diag.log("Feed", "startUrl key=" + showingKey + " resumeMs=" + resumeMs);
         video.setSource(url, videoHeaders());
         if (visible && !userPaused && !blocked()) video.play();
         updateLoadingBadge();

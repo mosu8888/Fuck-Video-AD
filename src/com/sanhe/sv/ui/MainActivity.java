@@ -77,6 +77,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
+        com.sanhe.sv.diag.Diag.log("Main", "MainActivity.onCreate");
         store = Store.get(this);
         // starts upright like before; a landscape clip may unlock sensor rotation later (see Orientation)
         setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
@@ -281,6 +282,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
         final SplashView sv = splash;
         if (sv == null || splashDismissed) return;
         splashDismissed = true;
+        com.sanhe.sv.diag.Diag.log("Main", "dismissSplash");
         uiTick.removeCallbacks(splashPoll);
         final int h = sv.getHeight() > 0 ? sv.getHeight() : Math.max(1, rootView.getHeight());
         sv.animate().translationY(-h).setDuration(300)
@@ -456,6 +458,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
 
     @Override protected void onResume() {
         super.onResume();
+        com.sanhe.sv.diag.Diag.log("Main", "onResume tab=" + cur);
         Awake.onResume(this);
         if (pages[cur] != null && !firstShow) pages[cur].onShow();
         firstShow = false;
@@ -532,6 +535,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
         } catch (Throwable ignored) { return; }
         if (text.isEmpty()) return;
         final com.sanhe.sv.net.ClipLink.Found f = com.sanhe.sv.net.ClipLink.detect(text);
+        com.sanhe.sv.diag.Diag.log("Clip", "clipboard text len=" + text.length() + " link=" + (f != null));
         if (f == null) return;
         String u = f.url == null ? "" : f.url;
         int q = u.indexOf('?');
@@ -543,6 +547,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
         sp.edit().putString("last", sig).apply();
         new Thread(new Runnable() { @Override public void run() {
             final com.sanhe.sv.model.Item it = com.sanhe.sv.net.ClipLink.resolve(f);
+            com.sanhe.sv.diag.Diag.log("Clip", "resolve " + f.platform + " -> " + (it != null));
             runOnUiThread(new Runnable() { @Override public void run() {
                 if (isFinishing() || isDestroyed()) return;
                 if (it == null) {
