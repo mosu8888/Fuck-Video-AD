@@ -91,6 +91,9 @@ description: 「上滑」安卓短视频聚合 App（仓库 mosu8888/Fuck-Video-
 5. 计算 `sha256sum`，交付时把文件名、大小、SHA-256 一起告诉用户。
 6. 同步到用户电脑 `C:\Users\zhiwen\Downloads\`：**先列一遍 Downloads 目录**，确认没有同名文件再拷；只拷 APK。
 7. 源码提交并 push 到 `main`（见第 3 节）。
+8. **自动安装到用户手机**（用户 2026-12-31 要求：「有新的 apk 自动帮我安装到手机里面」）：手机连在用户电脑上时，用电脑端 adb 装最新包：
+   `C:\Android\adb.exe -s 3B65BT012R200000 install -r "C:\Users\zhiwen\Downloads\<最新>.apk"`（先 `adb devices` 确认在线；`Success` 后再用 `dumpsys package com.sanhe.sv` 核对 versionName/versionCode/lastUpdateTime）。
+   装失败要如实回报原因（掉线、未授权、签名不一致等）；用户手机不在线时说明「已放 Downloads，未安装」。
 
 ---
 
@@ -225,6 +228,6 @@ v6.6 规则：
 - 中文、短句、直接说结论和下一步；不要客套和长篇报告。
 - **耗时任务先给时间预估**，过程中持续汇报进度或卡住的原因（用户对长时间没产出会直接不满）。
 - 做不到或卡住要**如实说**，例如「这一版没做进去，暂时没有新包」，不要假装完成；没在真机上验证的要说「未验证」。
-- 发版时告诉用户：APK 文件名、大小、SHA-256、这一版改了什么、哪些还没验证、GitHub commit。
+- 发版时告诉用户：APK 文件名、大小、SHA-256、这一版改了什么、哪些还没验证、GitHub commit、**以及是否已自动 adb install 成功**。
 - 用户会直接发日志截图/链接/机型信息，回复要具体到「哪个环节、为什么、下一步怎么改」。
-- 额外规则（来自长期记忆）：不输出 txt/README 附件；调研不发 HTML 报告；额度剩约 1% 先推 GitHub 再停工；每次出新 APK 同时推源码到 `main`。
+- 额外规则（来自长期记忆）：不输出 txt/README 附件；调研不发 HTML 报告；额度剩约 1% 先推 GitHub 再停工；每次出新 APK 同时推源码到 `main`；每次出新 APK 同步 Downloads 后自动 adb install -r 装到用户手机并回报安装结果（2026-12-31 起）。
