@@ -1,0 +1,220 @@
+package com.sanhe.sv.net;
+
+import com.sanhe.sv.model.Comment;
+import com.sanhe.sv.model.Item;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/** Kuaishou (快手) web GraphQL client: guest feed works without login or signature. */
+public class KsApi {
+    public static final String UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36";
+    private static final String GQL = "https://www.kuaishou.com/graphql";
+    private static final String FEED_QUERY = "query visionNewRecoFeed($page: String) { visionNewRecoFeed(page: $page) { result pcursor feeds { photo { ... on PhotoEntity { id photoUrl duration caption videoRatio coverUrl realLikeCount likeCount commentCount } } author { id name headerUrl } } } }";
+    // v2.5: one author's published videos (profile page), same feed shape as the recommendation query
+    private static final String PROFILE_QUERY = "query visionProfilePhotoList($pcursor: String, $userId: String, $page: String, $webPageArea: String) { visionProfilePhotoList(pcursor: $pcursor, userId: $userId, page: $page, webPageArea: $webPageArea) { result pcursor feeds { photo { ... on PhotoEntity { id photoUrl duration caption videoRatio coverUrl realLikeCount likeCount commentCount } } author { id name headerUrl } } } }";
+    private static final String COMMENT_QUERY = "query commentListQuery($photoId: String, $pcursor: String) { visionCommentList(photoId: $photoId, pcursor: $pcursor) { commentCount pcursor rootComments { commentId authorId authorName content headurl timestamp likedCount liked status subCommentCount __typename } __typename } }";
+
+    private String userCookie = "";
+    private String guestCookie = "";
+    private boolean warmed = false;
+
+    public void setCookie(String c) { this.userCookie = c == null ? "" : c.trim(); }
+
+    private synchronized String cookieHeader() {
+        if (!warmed) {
+            warmed = true;
+            try {
+                Http.Resp r = Http.get("https://www.kuaishou.com/", Http.map("User-Agent", UA));
+                String sc = r.headers.get("set-cookie");
+                if (sc != null) {
+                    StringBuilder sb = new StringBuilder();
+                    for (String line : sc.split("\n")) {
+                        String kv = line.split(";", 2)[0].trim();
+                        if (kv.contains("=") && sb.indexOf(kv.split("=", 2)[0] + "=") < 0) {
+                            if (sb.length() > 0) sb.append("; ");
+                            sb.append(kv);
+                        }
+                    }
+                    guestCookie = sb.toString();
+                }
+            } catch (Exception ignored) {}
+        }
+        String all = guestCookie;
+        if (!userCookie.isEmpty()) all = all.isEmpty() ? userCookie : all + "; " + userCookie;
+        return all;
+    }
+
+    private String gql(String operation, String variablesJson, String query) throws Exception {
+        String body = "{\"operationName\":\"" + operation + "\",\"variables\":" + variablesJson + ",\"query\":" + JSONObject.quote(query) + "}";
+        Http.Resp r = Http.post(GQL, Http.map("User-Agent", UA, "Content-Type", "application/json", "Origin", "https://www.kuaishou.com", "Referer", "https://www.kuaishou.com/", "Cookie", cookieHeader()), body);
+        return r.body;
+    }
+
+    /** Fetches one recommendation batch (about 20 videos). */
+    public List<Item> feed() throws Exception {
+        String body = gql("visionNewRecoFeed", "{\"page\":\"pc\"}", FEED_QUERY);
+        JSONObject d = new JSONObject(body);
+        JSONObject rec = d.optJSONObject("data") == null ? null : d.optJSONObject("data").optJSONObject("visionNewRecoFeed");
+        List<Item> out = new ArrayList<>();
+        if (rec == null) throw new Exception("快手返回异常: " + body.substring(0, Math.min(120, body.length())));
+        JSONArray feeds = rec.optJSONArray("feeds");
+        if (feeds == null) return out;
+        return parseFeeds(feeds);
+    }
+
+    private static List<Item> parseFeeds(JSONArray feeds) {
+        List<Item> out = new ArrayList<>();
+        for (int i = 0; i < feeds.length(); i++) {
+            JSONObject f = feeds.optJSONObject(i);
+            if (f == null) continue;
+            JSONObject p = f.optJSONObject("photo");
+            if (p == null) continue;
+            String url = p.optString("photoUrl", "");
+            if (url.isEmpty()) continue;
+            Item it = new Item();
+            it.platform = "ks";
+            it.id = p.optString("id");
+            it.title = p.optString("caption", "");
+            it.playUrl = url;
+            it.coverUrl = p.optString("coverUrl", "");
+            it.diggCount = p.has("realLikeCount") && !p.isNull("realLikeCount") ? p.optLong("realLikeCount", -1) : -1;
+            it.commentCount = p.has("commentCount") && !p.isNull("commentCount") ? p.optLong("commentCount", -1) : -1;
+            it.topics = extractTopics(it.title);
+            JSONObject a = f.optJSONObject("author");
+            it.author = a == null ? "" : a.optString("name", "");
+            it.avatarUrl = a == null ? "" : a.optString("headerUrl", "");
+            it.authorId = a == null ? "" : a.optString("id", "");     // v2.5: for the profile page
+            out.add(it);
+        }
+        return out;
+    }
+
+    // ---------------- author profile works (v2.5) ----------------
+    public static class PostsResult {
+        public List<Item> items = new ArrayList<>();
+        public String pcursor = "";
+        public boolean hasMore = false;
+    }
+
+    /**
+     * One page of an author's published videos (快手网页版 visionProfilePhotoList).
+     * Pass "" for the first page, then the returned pcursor; "no_more" means the end.
+     */
+    public PostsResult posts(String userId, String pcursor) throws Exception {
+        if (userId == null || userId.isEmpty()) throw new Exception("缺少博主信息");
+        String vars = "{\"pcursor\":" + JSONObject.quote(pcursor == null ? "" : pcursor) + ",\"userId\":" + JSONObject.quote(userId)
+                + ",\"page\":\"profile\",\"webPageArea\":\"profile\"}";
+        String body = gql("visionProfilePhotoList", vars, PROFILE_QUERY);
+        JSONObject d;
+        try { d = new JSONObject(body); } catch (Exception e) { throw new Exception("快手主页返回异常 (len=" + body.length() + ")"); }
+        JSONObject rec = d.optJSONObject("data") == null ? null : d.optJSONObject("data").optJSONObject("visionProfilePhotoList");
+        if (rec == null) throw new Exception("快手返回异常: " + body.substring(0, Math.min(120, body.length())));
+        PostsResult res = new PostsResult();
+        String err = rec.optString("error_msg", "");
+        if (!err.isEmpty() && rec.optJSONArray("feeds") == null) throw new Exception("快手主页：" + err);
+        JSONArray feeds = rec.optJSONArray("feeds");
+        if (feeds != null) res.items = parseFeeds(feeds);
+        String cur = rec.optString("pcursor", "");
+        res.pcursor = cur;
+        res.hasMore = !cur.isEmpty() && !"no_more".equals(cur);
+        Object result = rec.opt("result");
+        if (result instanceof Number && ((Number) result).intValue() != 1 && res.items.isEmpty()) {
+            throw new Exception("快手主页暂时拿不到作品 (result=" + result + ")");
+        }
+        return res;
+    }
+
+    public static class CommentResult {
+        public List<Comment> comments = new ArrayList<>();
+        public boolean captcha = false;
+        public String message = "";
+    }
+
+    public CommentResult comments(String photoId) throws Exception {
+        CommentResult res = new CommentResult();
+        String vars = "{\"photoId\":" + JSONObject.quote(photoId) + ",\"pcursor\":\"\"}";
+        String body = gql("commentListQuery", vars, COMMENT_QUERY);
+        JSONObject d = new JSONObject(body);
+        JSONArray errs = d.optJSONArray("errors");
+        if (errs != null && errs.length() > 0) {
+            String m = errs.optJSONObject(0).optString("message", "");
+            res.captcha = m.toLowerCase().contains("captcha");
+            res.message = res.captcha ? "快手评论被验证码拦截了（游客或未登录状态常见），填了快手 Cookie 后可以再试" : ("快手评论加载失败：" + m);
+            return res;
+        }
+        JSONObject data = d.optJSONObject("data");
+        JSONObject vc = data == null ? null : data.optJSONObject("visionCommentList");
+        if (vc == null) { res.message = "快手没有返回评论"; return res; }
+        JSONArray arr = vc.optJSONArray("rootComments");
+        if (arr == null || arr.length() == 0) {
+            res.message = "没有评论，或快手要求登录后才给看评论";
+            return res;
+        }
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject c = arr.optJSONObject(i);
+            if (c == null) continue;
+            res.comments.add(new Comment(c.optString("authorName", ""), c.optString("content", ""), c.optLong("likedCount", 0)));
+        }
+        return res;
+    }
+
+    static final Pattern HASH = Pattern.compile("#([^#\\s\\u00a0]+)");
+    public static String extractTopics(String caption) {
+        if (caption == null) return "";
+        StringBuilder sb = new StringBuilder();
+        Matcher m = HASH.matcher(caption);
+        while (m.find()) {
+            String t = m.group(1).replace("\u00a0", "").trim();
+            if (t.isEmpty()) continue;
+            if (sb.length() > 0) sb.append(',');
+            sb.append(t);
+        }
+        return sb.toString();
+    }
+    // ---------------- keyword search (v3.2) ----------------
+    private static final String SEARCH_QUERY = "query visionSearchPhoto($keyword: String, $pcursor: String, $page: String, $searchKey: String) { visionSearchPhoto(keyword: $keyword, pcursor: $pcursor, page: $page, searchKey: $searchKey) { result pcursor feeds { type author { id name headerUrl } photo { ... on PhotoEntity { id caption likeCount realLikeCount coverUrl photoUrl duration videoRatio } } } } }";
+
+    public static class SearchPage {
+        public List<Item> items = new ArrayList<>();
+        public String pcursor = "";
+        public boolean hasMore = false;
+    }
+
+    /**
+     * One page of Kuaishou web keyword search (graphql visionSearchPhoto, same gql helper as the feed).
+     * As a guest Kuaishou usually answers result=400002 (slider captcha) — that answer is passed on as-is.
+     */
+    public SearchPage search(String keyword, String pcursor) throws Exception {
+        SearchPage out = new SearchPage();
+        String kw = keyword == null ? "" : keyword.trim();
+        if (kw.isEmpty()) return out;
+        String vars = "{\"keyword\":" + JSONObject.quote(kw) + ",\"pcursor\":" + JSONObject.quote(pcursor == null ? "" : pcursor)
+                + ",\"page\":\"search\",\"searchKey\":" + JSONObject.quote(kw) + "}";
+        String body = "{\"operationName\":\"visionSearchPhoto\",\"variables\":" + vars + ",\"query\":" + JSONObject.quote(SEARCH_QUERY) + "}";
+        Http.Resp r = Http.post(GQL, Http.map("User-Agent", UA, "Content-Type", "application/json", "Origin", "https://www.kuaishou.com",
+                "Referer", "https://www.kuaishou.com/search/video?searchKey=" + java.net.URLEncoder.encode(kw, "UTF-8"), "Cookie", cookieHeader()), body);
+        JSONObject d = new JSONObject(r.body);
+        JSONObject data = d.optJSONObject("data");
+        if (data != null && !data.has("visionSearchPhoto")) {
+            int rc = data.optInt("result", 0);
+            if (rc == 400002) throw new Exception("快手搜索要求滑块验证（400002），游客暂时用不了");
+            String msg = d.optString("message", "");
+            throw new Exception("快手搜索失败" + (rc != 0 ? "（" + rc + "）" : "") + (msg.isEmpty() ? "" : "：" + msg));
+        }
+        JSONObject res = data == null ? null : data.optJSONObject("visionSearchPhoto");
+        if (res == null) throw new Exception("快手搜索返回异常");
+        int result = res.optInt("result", 0);
+        if (result == 400002) throw new Exception("快手搜索要求滑块验证（400002），游客暂时用不了");
+        JSONArray feeds = res.optJSONArray("feeds");
+        if (feeds != null) out.items = parseFeeds(feeds);
+        out.pcursor = res.optString("pcursor", "");
+        out.hasMore = !out.pcursor.isEmpty() && !"no_more".equals(out.pcursor) && !out.items.isEmpty();
+        return out;
+    }
+}

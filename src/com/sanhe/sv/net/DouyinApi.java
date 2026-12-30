@@ -1,0 +1,376 @@
+package com.sanhe.sv.net;
+
+import com.sanhe.sv.model.Comment;
+import com.sanhe.sv.model.Item;
+import com.sanhe.sv.sign.ABogus;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.List;
+
+import java.net.URLEncoder;
+import java.util.Map;
+import java.util.Random;
+
+/** Douyin web API client (ported from MyDouyin internal/dy). */
+public class DouyinApi {
+    public static final String UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36";
+    public static final String BASE = "device_platform=webapp&aid=6383&channel=channel_pc_web&pc_client_type=1&version_code=190500&version_name=19.5.0&cookie_enabled=true&screen_width=1920&screen_height=1080&browser_language=zh-CN&browser_platform=Win32&browser_name=Chrome&browser_version=130.0.0.0&browser_online=true&engine_name=Blink&engine_version=130.0.0.0&os_name=Windows&os_version=10&cpu_core_num=8&device_memory=8&platform=PC";
+    private static final String ALNUM = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    private static final String TOKEN = ALNUM + "=-_";
+
+    private final ABogus signer = new ABogus(UA);
+    private final Random rnd = new Random();
+    private String userCookie = "";
+    private String ttwid = "";
+    private String msToken = "";
+    private String verifyFp = "";
+
+    public void setCookie(String c) { this.userCookie = c == null ? "" : c.trim(); }
+
+    public synchronized void ensureGuest() {
+        if (!ttwid.isEmpty()) return;
+        try {
+            Http.Resp r = Http.post("https://ttwid.bytedance.com/ttwid/union/register/",
+                    Http.map("Content-Type", "application/json"),
+                    "{\"region\":\"cn\",\"aid\":1768,\"needFid\":false,\"service\":\"www.ixigua.com\",\"migrate_info\":{\"ticket\":\"\",\"source\":\"node\"},\"cbUrlProtocol\":\"https\",\"union\":true}");
+            String t = r.cookie("ttwid");
+            if (t != null) ttwid = t;
+        } catch (Exception ignored) {}
+        if (msToken.isEmpty()) msToken = rand(107, TOKEN);
+        if (verifyFp.isEmpty()) verifyFp = "verify_" + Long.toString(System.currentTimeMillis(), 36) + "_" + rand(8, ALNUM) + "_" + rand(4, ALNUM) + "_" + rand(4, ALNUM) + "_" + rand(4, ALNUM) + "_" + rand(12, ALNUM);
+    }
+
+    public String cookieHeader() {
+        StringBuilder sb = new StringBuilder();
+        if (!ttwid.isEmpty()) sb.append("ttwid=").append(ttwid).append("; ");
+        if (!userCookie.isEmpty()) sb.append(userCookie);
+        String s = sb.toString().trim();
+        if (s.endsWith(";")) s = s.substring(0, s.length() - 1);
+        return s;
+    }
+
+    public String get(String path, String extra) throws Exception {
+        ensureGuest();
+        String q = BASE;
+        q += "&verifyFp=" + enc(verifyFp) + "&fp=" + enc(verifyFp);
+        if (extra != null && !extra.isEmpty()) q += "&" + extra;
+        if (!q.contains("msToken=")) q += "&msToken=" + enc(msToken);
+        q += "&a_bogus=" + enc(signer.sign(q, ""));
+        Http.Resp r = Http.get("https://www.douyin.com" + path + "?" + q, Http.map("User-Agent", UA, "Referer", "https://www.douyin.com/", "Cookie", cookieHeader()));
+        return r.body;
+    }
+
+    public String post(String path, String extra, String body) throws Exception {
+        ensureGuest();
+        String q = BASE;
+        q += "&verifyFp=" + enc(verifyFp) + "&fp=" + enc(verifyFp);
+        if (extra != null && !extra.isEmpty()) q += "&" + extra;
+        if (!q.contains("msToken=")) q += "&msToken=" + enc(msToken);
+        q += "&a_bogus=" + enc(signer.sign(q, body));
+        Http.Resp r = Http.post("https://www.douyin.com" + path + "?" + q,
+                Http.map("User-Agent", UA, "Referer", "https://www.douyin.com/", "Cookie", cookieHeader(), "Content-Type", "application/x-www-form-urlencoded; charset=UTF-8"), body);
+        return r.body;
+    }
+
+    private String rand(int n, String chars) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < n; i++) sb.append(chars.charAt(rnd.nextInt(chars.length())));
+        return sb.toString();
+    }
+    private static String enc(String s) throws Exception { return URLEncoder.encode(s, "UTF-8"); }
+
+    private int refreshIndex = 0;
+
+    /** One web tab-feed call returns roughly 2-10 videos. */
+    public synchronized List<Item> feed() throws Exception {
+        String body = get("/aweme/v1/web/tab/feed/", "count=10&refresh_index=" + (refreshIndex++ % 6) + "&video_type_select=1&aweme_pc_rec_raw_data=%7B%7D&globalwid=&pull_type=0");
+        JSONObject d = new JSONObject(body);
+        JSONArray list = d.optJSONArray("aweme_list");
+        if (list == null) {
+            throw new Exception("抖音返回异常 (status=" + d.optInt("status_code", -1) + ", len=" + body.length() + ")");
+        }
+        return parseAwemeList(list);
+    }
+
+    /** Converts a list of aweme objects; image posts and entries without a playable video are skipped. */
+    private static List<Item> parseAwemeList(JSONArray list) {
+        List<Item> out = new ArrayList<>();
+        if (list == null) return out;
+        for (int i = 0; i < list.length(); i++) {
+            Item it = parseAweme(list.optJSONObject(i));
+            if (it != null) out.add(it);
+        }
+        return out;
+    }
+
+    /** One aweme object -> Item; null for image posts / entries without a playable video. */
+    static Item parseAweme(JSONObject a) {
+        if (a == null) return null;
+        {
+            JSONArray images = a.optJSONArray("images");
+            if (images != null && images.length() > 0) return null; // skip image posts
+            JSONObject v = a.optJSONObject("video");
+            if (v == null) return null;
+            String direct = firstUrl(v.optJSONObject("play_addr"));
+            if (direct.isEmpty()) direct = firstUrl(v.optJSONObject("play_addr_h264"));
+            JSONObject pa = v.optJSONObject("play_addr");
+            String vid = pa == null ? "" : pa.optString("uri", "");
+            if (vid.isEmpty()) {
+                JSONObject p264 = v.optJSONObject("play_addr_h264");
+                vid = p264 == null ? "" : p264.optString("uri", "");
+            }
+            if (vid.isEmpty() && direct.isEmpty()) return null;
+            Item it = new Item();
+            it.platform = "dy";
+            it.id = a.optString("aweme_id", "");
+            it.title = a.optString("desc", "");
+            // The CDN url inside the feed response is rejected (403) when fetched cold;
+            // the play gateway issues a fresh signed redirect instead.  The feed's default
+            // play_addr is only 540p, but video.bit_rate lists every gear the clip has,
+            // so ask the gateway for the best one this clip actually offers
+            // (the gateway tops out at 1080p; asking for more just returns the 1080p gear).
+            if (!vid.isEmpty()) {
+                String ratio = bestRatio(v);
+                it.playUrl = playUrl(vid, ratio);
+                it.extra = direct;
+            } else {
+                it.playUrl = direct;
+            }
+            it.coverUrl = firstUrl(v.optJSONObject("cover"));
+            if (it.coverUrl.isEmpty()) it.coverUrl = firstUrl(v.optJSONObject("origin_cover"));
+            JSONObject au = a.optJSONObject("author");
+            it.author = au == null ? "" : au.optString("nickname", "");
+            it.avatarUrl = au == null ? "" : firstUrl(au.optJSONObject("avatar_thumb"));
+            if (it.avatarUrl.isEmpty() && au != null) it.avatarUrl = firstUrl(au.optJSONObject("avatar_medium"));
+            // v2.5: author identity for the profile page (sec_uid preferred; uid kept as fallback marker)
+            if (au != null) {
+                String sec = au.optString("sec_uid", "");
+                if (!sec.isEmpty()) it.authorId = sec;
+                else {
+                    String uid = au.optString("uid", "");
+                    if (!uid.isEmpty()) it.authorId = "uid:" + uid;
+                }
+            }
+            JSONObject st = a.optJSONObject("statistics");
+            if (st != null) { it.diggCount = st.optLong("digg_count", -1); it.commentCount = st.optLong("comment_count", -1); }
+            StringBuilder tags = new StringBuilder();
+            JSONArray te = a.optJSONArray("text_extra");
+            if (te != null) for (int k = 0; k < te.length(); k++) {
+                JSONObject t = te.optJSONObject(k);
+                String h = t == null ? "" : t.optString("hashtag_name", "");
+                if (!h.isEmpty()) { if (tags.length() > 0) tags.append(','); tags.append(h); }
+            }
+            it.topics = tags.toString();
+            return it;
+        }
+    }
+
+    // ---------------- author profile works (v2.5) ----------------
+    public static class PostsResult {
+        public List<Item> items = new ArrayList<>();
+        public long maxCursor = 0;
+        public boolean hasMore = false;
+    }
+
+    /**
+     * One page of an author's published videos: /aweme/v1/web/aweme/post/ (web, same a_bogus signing as the feed).
+     * cursor starts at 0; pass the previous maxCursor for the next page.
+     */
+    public PostsResult posts(String authorId, long cursor) throws Exception {
+        String sec = authorId == null ? "" : authorId;
+        if (sec.startsWith("uid:")) throw new Exception("抖音没有给出这位博主的 sec_uid，暂时打不开他的主页");
+        if (sec.isEmpty()) throw new Exception("缺少博主信息");
+        String body = get("/aweme/v1/web/aweme/post/", "sec_user_id=" + enc(sec) + "&max_cursor=" + cursor
+                + "&locate_query=false&show_live_replay_strategy=1&need_time_list=1&time_list_query=0&whale_cut_token=&cut_version=1&count=18&publish_video_strategy_type=2");
+        JSONObject d;
+        try { d = new JSONObject(body); } catch (Exception e) { throw new Exception("抖音主页返回异常 (len=" + body.length() + ")"); }
+        JSONArray list = d.optJSONArray("aweme_list");
+        if (list == null) {
+            int sc = d.optInt("status_code", -1);
+            if (sc == 8) throw new Exception("抖音接口要求登录，暂时打不开这位博主的主页");
+            throw new Exception("抖音返回异常 (status=" + sc + ", len=" + body.length() + ")");
+        }
+        PostsResult res = new PostsResult();
+        res.items = parseAwemeList(list);
+        res.maxCursor = d.optLong("max_cursor", 0);
+        res.hasMore = d.optInt("has_more", 0) == 1;
+        return res;
+    }
+
+    // ---------------- keyword search (v2.6) ----------------
+    public static class SearchResult {
+        public List<Item> items = new ArrayList<>();
+        public long cursor = 0;
+        public boolean hasMore = false;
+        public String searchId = "";
+        public int statusCode = 0;
+        /** Non-empty when the server refused / gave no usable data; shown to the viewer as-is. */
+        public String message = "";
+        /** True when the refusal is the "login required" wall (status 2483), not a network problem. */
+        public boolean loginRequired = false;
+    }
+
+    /**
+     * One page of Douyin web keyword search: /aweme/v1/web/general/search/single/ (same a_bogus signing as the feed).
+     * Video cards sit in data[].aweme_info and are converted with the very same parser as the tab feed,
+     * so play url / 1080p gear / author / counts behave exactly like the home stream.
+     * offset starts at 0; pass the previous cursor for the next page.
+     */
+    public SearchResult search(String keyword, int offset, String searchId) throws Exception {
+        SearchResult res = new SearchResult();
+        String kw = keyword == null ? "" : keyword.trim();
+        if (kw.isEmpty()) { res.message = "搜索失败：关键词是空的"; return res; }
+        String body = get("/aweme/v1/web/general/search/single/",
+                "search_channel=aweme_general&enable_history=1&keyword=" + enc(kw)
+                        + "&search_source=normal_search&query_correct_type=1&is_filter_search=0&from_group_id="
+                        + "&offset=" + offset + "&count=10&need_filter_settings=0&list_type=single"
+                        + "&search_id=" + (searchId == null ? "" : searchId));
+        JSONObject d;
+        try { d = new JSONObject(body); } catch (Exception e) { throw new Exception("搜索失败：抖音返回异常 (len=" + body.length() + ")"); }
+        int sc = d.optInt("status_code", 0);
+        res.statusCode = sc;
+        if (sc != 0) {
+            String msg = d.optString("status_msg", "");
+            res.loginRequired = sc == 2483 || sc == 8;
+            res.message = "搜索失败：" + (msg.isEmpty() ? ("抖音返回 status=" + sc) : msg);
+            return res;
+        }
+        JSONArray data = d.optJSONArray("data");
+        if (data != null) {
+            for (int i = 0; i < data.length(); i++) {
+                JSONObject card = data.optJSONObject(i);
+                if (card == null) continue;
+                // type 1 = video card; other cards (user / live / challenge / ads) carry no aweme_info
+                JSONObject info = card.optJSONObject("aweme_info");
+                if (info == null) continue;
+                Item it = parseAweme(info);
+                if (it != null) res.items.add(it);
+            }
+        }
+        res.cursor = d.optLong("cursor", offset + 10);
+        res.hasMore = d.optInt("has_more", 0) == 1;
+        res.searchId = d.optString("extra", "");
+        if (res.items.isEmpty() && data == null) res.message = "搜索没有返回结果";
+        return res;
+    }
+
+    /** Play-gateway url for one video at a given quality tier ("1080p" / "720p" / "540p"). */
+    public static String playUrl(String vid, String ratio) {
+        return "https://www.douyin.com/aweme/v1/play/?video_id=" + vid + "&ratio=" + ratio + "&line=0";
+    }
+
+    /**
+     * Highest quality tier the clip actually has, read from video.bit_rate (progressive mp4 gears only).
+     * The gateway serves up to the 1080p gear even when the clip also has 1440p/4K gears, so anything
+     * with a >=1080p gear is requested as 1080p.
+     */
+    public static String bestRatio(JSONObject v) {
+        int best = 0;
+        JSONArray brs = v == null ? null : v.optJSONArray("bit_rate");
+        if (brs != null) {
+            for (int i = 0; i < brs.length(); i++) {
+                JSONObject b = brs.optJSONObject(i);
+                if (b == null) continue;
+                String fmt = b.optString("format", "");
+                if (!fmt.isEmpty() && !"mp4".equals(fmt)) continue;   // gateway only hands out progressive mp4
+                JSONObject p = b.optJSONObject("play_addr");
+                if (p == null) continue;
+                if (firstUrl(p).isEmpty() && p.optString("uri", "").isEmpty()) continue;
+                int w = p.optInt("width", 0), h = p.optInt("height", 0);
+                int shortSide = (w > 0 && h > 0) ? Math.min(w, h) : gearHeight(b.optString("gear_name", ""));
+                if (shortSide > best) best = shortSide;
+            }
+        }
+        if (best >= 1080) return "1080p";
+        if (best >= 720) return "720p";
+        return "540p";
+    }
+
+    /** Fallback from the gear name, e.g. normal_1080_0 -> 1080, adapt_lowest_4_1 -> 2160. */
+    private static int gearHeight(String name) {
+        if (name == null) return 0;
+        if (name.contains("2160") || name.contains("_4_")) return 2160;
+        if (name.contains("1440")) return 1440;
+        if (name.contains("1080")) return 1080;
+        if (name.contains("720")) return 720;
+        if (name.contains("540")) return 540;
+        return 0;
+    }
+
+    /**
+     * Older liked entries were saved with ratio=540p. On replay, ask for 1080p instead:
+     * if the clip has no 1080p gear the gateway returns its 540p gear (no worse than before),
+     * and if the 1080p request fails the player falls back to 720p / 540p.
+     */
+    public static void upgradeLegacy(Item it) {
+        if (it == null || !"dy".equals(it.platform)) return;
+        String p = it.playUrl;
+        if (p == null || !p.contains("/aweme/v1/play/") || !p.contains("video_id=")) return;
+        String ratio = queryParam(p, "ratio");
+        if ("1080p".equals(ratio) || "720p".equals(ratio)) return;
+        String vid = queryParam(p, "video_id");
+        if (!vid.isEmpty()) it.playUrl = playUrl(vid, "1080p");
+    }
+
+    /** Reads one query parameter from a url (no decoding needed for ids / ratios). */
+    public static String queryParam(String url, String name) {
+        if (url == null) return "";
+        int q = url.indexOf('?');
+        if (q < 0) return "";
+        String tail = url.substring(q + 1);
+        int hash = tail.indexOf('#');
+        if (hash >= 0) tail = tail.substring(0, hash);
+        for (String kv : tail.split("&")) {
+            int eq = kv.indexOf('=');
+            if (eq > 0 && kv.substring(0, eq).equals(name)) return kv.substring(eq + 1);
+        }
+        return "";
+    }
+
+    private static String firstUrl(JSONObject o) {
+        if (o == null) return "";
+        JSONArray u = o.optJSONArray("url_list");
+        if (u == null) return "";
+        for (int i = 0; i < u.length(); i++) {
+            String s = u.optString(i, "");
+            if (s.startsWith("http")) return s.replace("http://", "https://");
+        }
+        return "";
+    }
+
+    public static class CommentResult {
+        public List<Comment> comments = new ArrayList<>();
+        public boolean hasMore = false;
+        public String message = "";
+    }
+
+    public CommentResult comments(String awemeId, int cursor) throws Exception {
+        CommentResult res = new CommentResult();
+        String body = get("/aweme/v1/web/comment/list/", "aweme_id=" + awemeId + "&cursor=" + cursor + "&count=20&item_type=0&insert_ids=&whale_cut_token=&cut_version=1&rcFT=");
+        JSONObject d = new JSONObject(body);
+        JSONArray arr = d.optJSONArray("comments");
+        res.hasMore = d.optInt("has_more", 0) == 1;
+        if (arr == null || arr.length() == 0) {
+            res.message = d.optInt("status_code", 0) == 0 ? "还没有评论" : ("抖音没有返回评论 (status=" + d.optInt("status_code", -1) + ")");
+            return res;
+        }
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject c = arr.optJSONObject(i);
+            if (c == null) continue;
+            JSONObject u = c.optJSONObject("user");
+            res.comments.add(new Comment(u == null ? "" : u.optString("nickname", ""), c.optString("text", ""), c.optLong("digg_count", 0)));
+        }
+        return res;
+    }
+
+    /** Best-effort platform like: only meaningful when a logged-in cookie is configured. */
+    public boolean digg(String awemeId) {
+        try {
+            String body = get("/aweme/v1/web/commit/item/digg/", "aweme_id=" + awemeId + "&type=4");
+            return new JSONObject(body).optInt("status_code", -1) == 0;
+        } catch (Exception e) { return false; }
+    }
+}

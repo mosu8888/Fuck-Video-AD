@@ -1,0 +1,2125 @@
+package com.sanhe.sv.ui;
+
+import android.Manifest;
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.BroadcastReceiver;
+import android.content.DialogInterface;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkRequest;
+import android.content.Context;
+import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
+import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.VelocityTracker;
+import android.view.View;
+import android.view.ViewConfiguration;
+import android.view.Window;
+import android.view.WindowManager;
+import android.view.animation.DecelerateInterpolator;
+import android.view.animation.OvershootInterpolator;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import com.sanhe.sv.data.Downloader;
+import com.sanhe.sv.data.Prefetcher;
+import com.sanhe.sv.data.Store;
+import com.sanhe.sv.feed.FeedManager;
+import com.sanhe.sv.model.Item;
+import com.sanhe.sv.net.DouyinApi;
+import com.sanhe.sv.net.KsApi;
+import com.sanhe.sv.net.MediaUrls;
+import com.sanhe.sv.net.NetState;
+
+import java.io.File;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * One vertical feed for a single platform.
+ *
+ * Layout: [ peekLayer (neighbour preview) ] underneath [ content (current page) ].
+ * Dragging moves both layers with the finger so the next/previous clip (or its
+ * loading placeholder) slides in from the edge; releasing snaps with an easing
+ * animation (settle to the neighbour, or spring back).
+ */
+public class FeedPage extends FrameLayout implements FeedManager.Callback {
+    /** Author / title: plain white text with a black outline, no background box (legible on dark and bright footage alike). */
+    private static final int AUTHOR_TEXT = 0xFFFFFFFF;
+
+    public interface Host {
+        void openMy();
+        /** True = the clip on screen is a landscape video, the screen may turn sideways (if auto-rotate is on). */
+        void onOrientationHint(boolean landscape);
+        /** v2.9: true when the host draws the loading spinner on its bottom platform-icon row instead of the page centre. */
+        default boolean showsLoadingInIconBar() { return false; }
+        /** v2.9: called whenever the "clip not on screen yet / loading" state changes. */
+        default void onLoadingState(boolean loading) {}
+        /** v3.0: true when the host draws the pause mark on its bottom selected icon instead of the page centre. */
+        default void onPausedState(boolean paused) {}
+    }
+
+    public final String platform;
+    /** Active queue: the video feed, or the live-room list while liveMode (v3.2) is on. */
+    public FeedManager mgr;
+    private FeedManager videoMgr, liveMgr;       // v3.2: 抖音 tab keeps a second, manually-driven queue for live rooms
+    private boolean liveMode = false;
+    private LinearLayout liveCell, downloadCellL, commentCellL;
+    private IconView liveIcon;
+    private TextView liveLabel;
+    private final Host host;
+    private final Store store;
+    private final Handler main = new Handler(Looper.getMainLooper());
+
+    private DouyinApi dyApi;
+    private KsApi ksApi;
+
+    // layers
+    private FrameLayout content;       // current page (video + all chrome)
+    private FrameLayout peekLayer;     // neighbour preview sitting behind content
+    private ImageView peekCover;
+    private TextView peekAuthor, peekTitle, peekHint;
+    private CircleImageView peekAvatar;
+    private LinearLayout peekAuthorRow;
+
+    // current page views
+    private ImageView cover;
+    private CropVideoView video;
+    private LinearLayout stateBox;
+    private TextView stateText;
+    private FrameLayout loadBadge;      // centre spinner in a white translucent rounded box (no text)
+    private FrameLayout peekLoadBadge;  // same badge on the neighbour placeholder while the next batch loads
+    private TextView authorView;
+    private LinearLayout authorRow;
+    private CircleImageView authorAvatar;
+    private TextView titleView;
+    private TextView moreText;
+    // v2.5: 很赞 + 评论 belong to each clip's own page and slide with it (likeBar inside content,
+    // peekLikeBar inside the neighbour preview); 垃圾 / 我的 / 下载 live in fixedBar on the root layer and never move.
+    private LinearLayout likeBar;       // inside content: 很赞 + 评论 of the clip on screen
+    private LinearLayout peekLikeBar;   // inside peekLayer: 很赞 + 评论 of the neighbour clip
+    private LinearLayout fixedBar;      // root level right: 垃圾 (never translates)
+    private LinearLayout leftBar;       // v2.8 root level left: 我的 / 下载 (never translates)
+    private View rightFrame;            // v3.2 hairline frame around the whole right-hand column (很赞 / 评论 + 垃圾)
+    private int likeBarH = 0;           // measured height of likeBar (很赞 / 评论 cells)
+    private IconView likeIcon, dislikeIcon, commentIcon, personIcon, downloadIcon;
+    private IconView peekLikeIcon, peekCommentIcon;
+    private TextView likeLabel, commentLabel;
+    private TextView peekLikeLabel, peekCommentLabel;
+    private int fixedBarH = 0;          // measured height of fixedBar: likeBar sits directly above it
+    // quality tiers for the current clip, best first (Douyin only: 1080p -> 720p -> 540p)
+    private List<String> urlCandidates = new ArrayList<>();
+    private int urlIdx = 0;
+    // v2.2 prefetch cache: next clips downloaded in the background, old ones deleted as we swipe on
+    private Prefetcher prefetcher;
+    private boolean playingCached = false;      // current clip is playing from the local prefetch file
+    private static final int AVATAR_DP = 26;
+    private Item pendingDl = null;              // clip waiting for the storage permission (Android 9 and older)
+    private static final int REQ_STORAGE = 41;
+    private View frameMask;      // black overlay between the video surface and the cover: hides the previous clip until the new one paints
+    private boolean videoError = false;
+    private BurstView burstView;
+    private IconView playOverlay;
+    private FrameLayout progressTrack;
+    private View progressFill;   // long playback progress bar directly under the title (v2.2)
+    private TextView zoomResetBtn;  // left-side "还原" pill, only visible while the picture is zoomed in
+    private int contentW = 0;
+    private int progressPct = 0;                // 0..1000, kept so the bar survives the bind/next hand-off
+    // v2.3 cellular-data guard: on mobile data the viewer is asked once whether to keep playing
+    private boolean mobileBlocked = false;      // answered "否": paused, prefetch stopped
+    private boolean mobileAsking = false;       // question dialog is on screen
+    private boolean pausedByGate = false;       // pause came from the guard, not from a tap
+    private AlertDialog mobileDialog;
+    // v2.4 unplayable watchdog: 20 s without a first frame -> toast and skip to the next clip
+    private static final long WATCHDOG_MS = 20000L;
+    private static final long LIVE_WATCHDOG_MS = 12000L;   // v3.3: live rooms get 12 s before we give up and hop to the next room
+    private Runnable watchdog;
+    private long watchdogDeadline = 0;
+    private final HashSet<String> badKeys = new HashSet<>();   // clips that failed to start; never replayed
+    private int skipGuard = 0;
+    private ConnectivityManager.NetworkCallback netCb;
+    private boolean netWatching = false;
+
+    // state
+    private String showingKey = null;
+    private boolean visible = false;
+    private boolean userPaused = false;
+    private boolean frameShown = false;   // current clip has already painted its first frame
+    private boolean buffering = false;    // player reports buffering
+    private int bottomInset = 0;
+    private int topInset = 0;
+    private int leftInset = 0;
+    private int rightInset = 0;
+    private int bottomReserve = 0;   // extra space kept clear at the lower-left for the host's platform icons
+    // right-hand action column, kept so it can shrink into a compact column on a landscape screen
+    private final List<LinearLayout> cells = new ArrayList<>();
+    private boolean compactBar = false;
+    private boolean peekHintWanted = false;     // the neighbour placeholder wants its loading words shown (portrait only)
+    private boolean landscapeNow = false;      // v2.5: sideways screen -> text overlays hidden, video kept inside the system bars
+
+    // drag state
+    private int touchSlop;
+    private VelocityTracker vt;
+    private boolean dragging = false;
+    private boolean animating = false;
+    private boolean peekUp = false;
+    private boolean peekPrepared = false;
+    private boolean peekHasItem = false;
+    private boolean pendingAdvance = false;
+    private boolean zooming = false;                  // >=2 fingers down: pinch zoom owns the gesture
+    private float lastSpan = 0f;                      // finger distance at the previous pinch event (px)
+    private float downX, downY;
+    private long downT;
+
+    // v2.5: author profile page mode + clip we started from (its own replay is always allowed once)
+    private boolean profileMode = false;
+    private String seedKey = "";
+    private boolean dyMain = false;      // v3.2: the 小抖 tab's own home feed (video + live toggle live here)
+
+    public FeedPage(Context ctx, String platform, Host host) {
+        this(ctx, platform, host, null);
+    }
+
+    /**
+     * @param seed optional clip to start from (a liked video the viewer tapped); swiping up
+     *             continues with that platform's live feed.
+     */
+    public FeedPage(Context ctx, String platform, Host host, Item seed) {
+        this(ctx, platform, host, seed, null, false, "");
+    }
+
+    /**
+     * v2.5: full constructor. A non-null custom source replaces the platform recommendation feed
+     * (used by the author profile page); profileMode hides the author pill and skips the
+     * "already watched" filter so an author's whole listing stays browsable.
+     */
+    public FeedPage(Context ctx, String platform, Host host, Item seed, FeedManager.Source customSrc, boolean profileMode, String prefetchNs) {
+        super(ctx);
+        this.platform = platform;
+        this.host = host;
+        this.store = Store.get(ctx);
+        this.profileMode = profileMode;
+        dyMain = "dy".equals(platform) && customSrc == null && !profileMode && seed == null;
+        setBackgroundColor(Color.BLACK);
+        setClickable(true);
+        build();
+        FeedManager.Source src;
+        if (customSrc != null) {
+            src = customSrc;
+        } else if ("dy".equals(platform)) {
+            final DouyinApi api = new DouyinApi();
+            dyApi = api;
+            src = new FeedManager.Source() { @Override public List<Item> rawBatch() throws Exception { return api.feed(); } };
+        } else if ("ks".equals(platform)) {
+            final KsApi api = new KsApi();
+            ksApi = api;
+            src = new FeedManager.Source() { @Override public List<Item> rawBatch() throws Exception { return api.feed(); } };
+        } else if ("bv".equals(platform)) {
+            final com.sanhe.sv.net.BiliApi api = new com.sanhe.sv.net.BiliApi();
+            src = new FeedManager.Source() { @Override public List<Item> rawBatch() throws Exception { return api.feed(); } };
+        } else {
+            src = new FeedManager.Source() { @Override public List<Item> rawBatch() throws Exception {
+                throw new Exception("小红书必须登录才能看推荐，暂未开放");
+            } };
+        }
+        videoMgr = new FeedManager(platform, src, new FeedManager.Callback() {
+            @Override public void onUpdate() { if (mgr == videoMgr) FeedPage.this.onUpdate(); }
+        });
+        mgr = videoMgr;
+        if (dyMain) {
+            final com.sanhe.sv.net.DouyinLiveApi lapi = new com.sanhe.sv.net.DouyinLiveApi();
+            liveMgr = new FeedManager(com.sanhe.sv.net.DouyinLiveApi.PLATFORM, new FeedManager.Source() {
+                @Override public List<Item> rawBatch() throws Exception { return lapi.feed(); }
+            }, new FeedManager.Callback() {
+                @Override public void onUpdate() { if (mgr == liveMgr) FeedPage.this.onUpdate(); }
+            });
+            liveMgr.manual = true;      // v3.2: 直播不预加载下一条 —— 刷到最后一间再拉
+        }
+        prefetcher = new Prefetcher(getContext(), platform, prefetchNs);
+        if (seed != null) {
+            // liked clips saved before v1.9 carry ratio=540p; replay them at 1080p (falls back if unsupported)
+            if ("dy".equals(platform)) DouyinApi.upgradeLegacy(seed);
+            seedKey = seed.key();
+            mgr.seed(seed);
+        }
+    }
+
+    private int dp(float v) { return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics()); }
+
+    /** White translucent rounded box holding only a spinning loader icon (used wherever a clip is not on screen yet). */
+    private FrameLayout makeLoadingBadge() {
+        Context c = getContext();
+        FrameLayout box = new FrameLayout(c);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setShape(GradientDrawable.RECTANGLE);
+        bg.setColor(0x99FFFFFF);
+        bg.setCornerRadius(dp(22));
+        bg.setCornerRadius(dp(26));
+        box.setBackground(bg);
+        box.setClickable(false);
+        box.setFocusable(false);
+        SpinnerView sp = new SpinnerView(c);
+        box.addView(sp, new FrameLayout.LayoutParams(dp(34), dp(34), Gravity.CENTER));
+        return box;
+    }
+
+    /** Show the spinner badge whenever the current clip is not on screen yet (loading / buffering) or the list is loading. */
+    private void updateLoadingBadge() {
+        if (loadBadge == null) return;
+        boolean show;
+        if (mgr.current() == null) show = mgr.error == null && !mgr.ended;   // loading the first batch
+        else show = !userPaused && !videoError && (!frameShown || buffering || pendingAdvance);
+        // v2.9: in portrait the host shows the spinner on the bottom platform-icon row (no badge in the middle of the picture);
+        // landscape hides that row, so the badge comes back centred there.
+        boolean hostBar = host != null && host.showsLoadingInIconBar() && !landscapeNow;
+        if (host != null) host.onLoadingState(visible && show && !landscapeNow);
+        loadBadge.setVisibility(show && !hostBar ? VISIBLE : GONE);
+    }
+
+    /** Bottom transient line: only error messages stay as words; loading states use the spinner badge instead. */
+    private void refreshMoreText() {
+        boolean err = moreText.getText().toString().startsWith("视频播放出错");
+        moreText.setVisibility(!userPaused && err ? VISIBLE : GONE);
+    }
+
+    /** Translucent rounded box whose width follows the text inside it. */
+    private GradientDrawable pill(int color, int radiusDp) {
+        GradientDrawable g = new GradientDrawable();
+        g.setShape(GradientDrawable.RECTANGLE);
+        g.setColor(color);
+        g.setCornerRadius(dp(radiusDp));
+        return g;
+    }
+
+    /**
+     * v3.2: quiet hairline frame — 1dp translucent white rounded outline, transparent inside.
+     * Used to box the five chrome regions (author pill, left column, title, bottom tab row, right column).
+     */
+    static GradientDrawable frameBox(int radiusDp, float density) {
+        GradientDrawable g = new GradientDrawable();
+        g.setShape(GradientDrawable.RECTANGLE);
+        g.setColor(0x33000000);
+        g.setCornerRadius(radiusDp * density);
+        g.setStroke(Math.max(1, Math.round(1f * density)), 0x40FFFFFF);
+        return g;
+    }
+
+    private GradientDrawable frameBox(int radiusDp) {
+        return frameBox(radiusDp, getResources().getDisplayMetrics().density);
+    }
+
+    /** Round 26dp author avatar: plain picture, no outline; default silhouette until (or unless) it loads. */
+    private CircleImageView makeAvatar(Context c) {
+        CircleImageView v = new CircleImageView(c);
+        v.setImageResource(com.sanhe.sv.R.drawable.ic_default_avatar);
+        return v;
+    }
+
+    /** [avatar] [author name] on one line. */
+    private LinearLayout makeAuthorRow(Context c, CircleImageView avatar, TextView name) {
+        LinearLayout row = new LinearLayout(c);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setBackground(frameBox(14));            // v3.3: hairline frame hugging the author pill
+        row.setPadding(dp(10), dp(5), dp(12), dp(5));
+        LinearLayout.LayoutParams avp = new LinearLayout.LayoutParams(dp(AVATAR_DP), dp(AVATAR_DP));
+        avp.rightMargin = dp(7);
+        row.addView(avatar, avp);
+        row.addView(name, new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
+        return row;
+    }
+
+    private void loadAvatar(Item it, CircleImageView view) {
+        if (view == null) return;
+        String url = it == null || it.avatarUrl == null ? "" : it.avatarUrl;
+        android.graphics.drawable.Drawable ph = getContext().getDrawable(com.sanhe.sv.R.drawable.ic_default_avatar);
+        if (url.isEmpty()) { view.setTag(""); view.setImageDrawable(ph); return; }
+        ImageLoader.load(url, view, avatarHeaders(url), ph);
+    }
+
+    private Map<String, String> avatarHeaders(String url) {
+        if ("dy".equals(platform) || url.contains("douyinpic") || url.contains("douyin")) {
+            return com.sanhe.sv.net.Http.map("User-Agent", DouyinApi.UA, "Referer", "https://www.douyin.com/");
+        }
+        if ("bv".equals(platform) || url.contains("hdslb")) {
+            return com.sanhe.sv.net.Http.map("User-Agent", com.sanhe.sv.net.BiliApi.UA, "Referer", com.sanhe.sv.net.BiliApi.REFERER);
+        }
+        return com.sanhe.sv.net.Http.map("User-Agent", KsApi.UA, "Referer", "https://www.kuaishou.com/");
+    }
+
+    private void build() {
+        touchSlop = ViewConfiguration.get(getContext()).getScaledTouchSlop();
+        Context c = getContext();
+
+        // ---------- neighbour preview layer (behind) ----------
+        peekLayer = new FrameLayout(c);
+        peekLayer.setBackgroundColor(Color.BLACK);
+        peekCover = new ImageView(c);
+        peekCover.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        peekLayer.addView(peekCover, new FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+
+        peekAuthor = new TextView(c);
+        peekAuthor.setTextColor(AUTHOR_TEXT);
+        peekAuthor.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+        peekAuthor.setSingleLine(true);
+        peekAuthor.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        peekAuthor.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        peekAuthor.setPadding(dp(4), dp(5), dp(8), dp(5));
+        peekAuthor.setShadowLayer(dp(3.5f), 0f, dp(1), 0xF0000000);
+        peekAvatar = makeAvatar(c);
+        peekAuthorRow = makeAuthorRow(c, peekAvatar, peekAuthor);
+        FrameLayout.LayoutParams palp = new FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+        palp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+        palp.topMargin = dp(56);
+        peekLayer.addView(peekAuthorRow, palp);
+
+        peekTitle = new TextView(c);
+        peekTitle.setTextColor(AUTHOR_TEXT);
+        peekTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        peekTitle.setMaxLines(4);
+        peekTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        peekTitle.setLineSpacing(dp(2), 1f);
+        peekTitle.setPadding(dp(8), dp(5), dp(8), dp(5));
+        peekTitle.setShadowLayer(dp(3f), 0f, dp(1), 0xF0000000);
+        peekTitle.setBackground(frameBox(12));      // v3.2 hairline frame
+        FrameLayout.LayoutParams ptl = new FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+        ptl.gravity = Gravity.BOTTOM | Gravity.START;
+        ptl.leftMargin = dp(14); ptl.rightMargin = dp(86); ptl.bottomMargin = dp(30);
+        peekLayer.addView(peekTitle, ptl);
+
+        peekHint = new TextView(c);
+        peekHint.setTextColor(0xE6FFFFFF);
+        peekHint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        peekHint.setGravity(Gravity.CENTER);
+        peekHint.setLineSpacing(dp(4), 1f);
+        peekHint.setVisibility(GONE);
+        peekLayer.addView(peekHint, new FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER));
+
+        peekLoadBadge = makeLoadingBadge();
+        peekLoadBadge.setVisibility(GONE);
+        FrameLayout.LayoutParams plbp = new FrameLayout.LayoutParams(dp(52), dp(52));
+        plbp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;    // v2.9: sits just above the bottom icon row
+        plbp.bottomMargin = dp(76);
+        peekLayer.addView(peekLoadBadge, plbp);
+
+        // v2.5: the neighbour clip's 很赞 / 评论, revealed as the page slides (display only)
+        peekLikeBar = new LinearLayout(c);
+        peekLikeBar.setOrientation(LinearLayout.VERTICAL);
+        peekLikeBar.setGravity(Gravity.CENTER_HORIZONTAL);
+        peekLikeIcon = addCell(peekLikeBar, IconView.HEART, "很赞", null);
+        peekLikeLabel = (TextView) ((LinearLayout) peekLikeBar.getChildAt(peekLikeBar.getChildCount() - 1)).getChildAt(1);
+        if ("dy".equals(platform)) {            // v2.5/2.6: 快手 and B站 comments are not wired up → button only on 小抖
+            peekCommentIcon = addCell(peekLikeBar, IconView.COMMENT, "评论", null);
+            peekCommentLabel = (TextView) ((LinearLayout) peekLikeBar.getChildAt(peekLikeBar.getChildCount() - 1)).getChildAt(1);
+        }
+        peekLikeBar.setVisibility(INVISIBLE);
+        FrameLayout.LayoutParams pklp = new FrameLayout.LayoutParams(dp(64), LayoutParams.WRAP_CONTENT);
+        pklp.gravity = Gravity.BOTTOM | Gravity.END;
+        pklp.rightMargin = dp(4); pklp.bottomMargin = dp(28);
+        peekLayer.addView(peekLikeBar, pklp);
+
+        addView(peekLayer, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+
+        // ---------- current page (front) ----------
+        content = new FrameLayout(c);
+        content.setBackgroundColor(Color.BLACK);
+        addView(content, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+
+        video = new CropVideoView(c);
+        content.addView(video, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+
+        // black mask directly above the video surface: hides the previous clip's last frame
+        // until the new clip reports its first frame (replaces the old "hide the TextureView" trick,
+        // which stopped the player from ever delivering frame callbacks).
+        frameMask = new View(c);
+        frameMask.setBackgroundColor(Color.BLACK);
+        frameMask.setClickable(false);
+        frameMask.setFocusable(false);
+        content.addView(frameMask, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+
+        // cover sits on top of the video surface and is hidden after the first frame
+        cover = new ImageView(c);
+        cover.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        content.addView(cover, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+        video.setListener(new CropVideoView.Listener() {
+            @Override public void onReady() {
+                refreshMoreText();
+                updateLoadingBadge();
+                notifyOrientation();
+            }
+            @Override public void onBuffering(boolean b) {
+                buffering = b;
+                updateLoadingBadge();
+            }
+            @Override public void onError(final String message) {
+                final String keyAtError = showingKey;
+                // Try the next lower quality tier first (e.g. 1080p -> 720p -> 540p);
+                // only complain when every tier failed. Posted so the old player is fully
+                // torn down before the retry replaces it.
+                main.post(new Runnable() { @Override public void run() {
+                    if (keyAtError == null || !keyAtError.equals(showingKey)) return;
+                    if (playingCached) {
+                        // the prefetched file was unreadable: drop it and stream the network url instead
+                        playingCached = false;
+                        Item cur = mgr.current();
+                        if (prefetcher != null && cur != null) prefetcher.invalidate(cur);
+                        urlIdx = 0;
+                        if (!urlCandidates.isEmpty()) { startUrl(urlCandidates.get(0)); return; }
+                    }
+                    if (urlIdx + 1 < urlCandidates.size()) {
+                        urlIdx++;
+                        startUrl(urlCandidates.get(urlIdx));
+                        return;
+                    }
+                    // every quality tier failed: treat like a 20 s stall -> toast + skip to the next clip
+                    frameShown = false; buffering = false; videoError = false;
+                    updateLoadingBadge();
+                    notifyOrientation();
+                    onClipUnplayable(keyAtError);
+                }});
+            }
+            @Override public void onVideoSize(int w, int h) {
+                if (visible) notifyOrientation();
+            }
+            @Override public void onCompletion() {
+                // v3.3: a live room ended (host went offline / stream cut): quietly move to the next room
+                if (!liveMode) return;
+                final String keyAtEnd = showingKey;
+                main.post(new Runnable() { @Override public void run() {
+                    if (!liveMode || keyAtEnd == null || !keyAtEnd.equals(showingKey) || !visible) return;
+                    skipToNextRoom(keyAtEnd);
+                }});
+            }
+            @Override public void onFirstFrame() {
+                frameShown = true; buffering = false; videoError = false;
+                cancelWatchdog();
+                if (visible) notifyOrientation();
+                frameMask.setVisibility(GONE);
+                updateLoadingBadge();
+                if (cover.getVisibility() == VISIBLE) {
+                    cover.postDelayed(new Runnable() { @Override public void run() { if (frameShown) cover.setVisibility(GONE); } }, 120);
+                }
+                refreshMoreText();
+            }
+        });
+        video.setProgressListener(new Runnable() { @Override public void run() {
+            int dur = video.getDurationMs();
+            if (dur <= 0) return;
+            int pos = video.getPositionMs();
+            setProgress((int) (1000L * pos / dur));
+        }});
+
+        // author: horizontally centred near the top, inside a translucent rounded box that hugs its text
+        authorView = new TextView(c);
+        authorView.setTextColor(AUTHOR_TEXT);
+        authorView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+        authorView.setSingleLine(true);
+        authorView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        authorView.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        authorView.setPadding(dp(4), dp(5), dp(8), dp(5));
+        authorView.setShadowLayer(dp(3.5f), 0f, dp(1), 0xF0000000);
+        authorAvatar = makeAvatar(c);
+        authorRow = makeAuthorRow(c, authorAvatar, authorView);
+        authorRow.setClickable(true);
+        authorRow.setOnClickListener(new OnClickListener() { @Override public void onClick(View v) { openAuthor(); } });
+        LayoutParams alp = new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+        alp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+        alp.topMargin = dp(8);
+        alp.leftMargin = dp(20); alp.rightMargin = dp(20);
+        content.addView(authorRow, alp);
+
+        // title: bottom-left, inside its own translucent rounded box that hugs the text
+        titleView = new TextView(c);
+        titleView.setTextColor(AUTHOR_TEXT);
+        titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        titleView.setMaxLines(4);
+        titleView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        titleView.setLineSpacing(dp(2), 1f);
+        titleView.setPadding(dp(8), dp(5), dp(8), dp(5));
+        titleView.setGravity(Gravity.CENTER_HORIZONTAL);   // v3.3: same padding left/right, text centred in its box
+        titleView.setShadowLayer(dp(3f), 0f, dp(1), 0xF0000000);
+        titleView.setBackground(frameBox(12));      // v3.2 hairline frame
+        LayoutParams tlp = new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+        tlp.gravity = Gravity.BOTTOM | Gravity.START;
+        tlp.leftMargin = dp(14); tlp.rightMargin = dp(86); tlp.bottomMargin = dp(34) + dp(74);
+        content.addView(titleView, tlp);
+
+        // playback progress (v2.3): long hairline centred above the home gesture bar, directly under the
+        // centred 抖音/快手 icons; left end = title's left edge, right end = right edge of the action column.
+        progressTrack = new FrameLayout(c);
+        GradientDrawable trackBg = new GradientDrawable();
+        trackBg.setColor(0x55FFFFFF); trackBg.setCornerRadius(dp(2));
+        progressTrack.setBackground(trackBg);
+        progressTrack.setClipToOutline(true);
+        LayoutParams prlp = new LayoutParams(LayoutParams.MATCH_PARENT, dp(4));
+        prlp.gravity = Gravity.BOTTOM | Gravity.START;
+        prlp.leftMargin = dp(14); prlp.rightMargin = dp(4); prlp.bottomMargin = dp(10);
+        content.addView(progressTrack, prlp);
+        progressFill = new View(c);
+        GradientDrawable fillBg = new GradientDrawable();
+        fillBg.setColor(0xFFFFFFFF); fillBg.setCornerRadius(dp(2));
+        progressFill.setBackground(fillBg);
+        LayoutParams flp = new LayoutParams(0, LayoutParams.MATCH_PARENT);
+        flp.gravity = Gravity.START | Gravity.CENTER_VERTICAL;
+        progressTrack.addView(progressFill, flp);
+
+
+        // small transient status at bottom centre ("正在加载更多…")
+        moreText = new TextView(c);
+        moreText.setTextColor(0xE6FFFFFF);
+        moreText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        moreText.setGravity(Gravity.CENTER);
+        moreText.setShadowLayer(4f, 0, 1, 0xAA000000);
+        moreText.setVisibility(GONE);
+        LayoutParams mlp = new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+        mlp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+        mlp.bottomMargin = dp(8);
+        content.addView(moreText, mlp);
+
+        // action column (v2.5): 很赞 + 评论 live inside `content`, so they slide with the clip;
+        // 垃圾 / 我的 / 下载 are added to the root layer (fixedBar) right after, so they stay put.
+        likeBar = new LinearLayout(c);
+        likeBar.setOrientation(LinearLayout.VERTICAL);
+        likeBar.setGravity(Gravity.CENTER_HORIZONTAL);
+        likeIcon = addCell(likeBar, IconView.HEART, "很赞", new OnClickListener() { @Override public void onClick(View v) { doLike(); } });
+        likeLabel = (TextView) ((LinearLayout) likeBar.getChildAt(likeBar.getChildCount() - 1)).getChildAt(1);
+        if ("dy".equals(platform)) {            // v2.5: 小快 shows 很赞 / 垃圾 / 我的 / 下载 only
+            commentIcon = addCell(likeBar, IconView.COMMENT, "评论", new OnClickListener() { @Override public void onClick(View v) { doComment(); } });
+            commentLabel = (TextView) ((LinearLayout) likeBar.getChildAt(likeBar.getChildCount() - 1)).getChildAt(1);
+            commentCellL = (LinearLayout) commentIcon.getParent();
+        }
+        LayoutParams rlp = new LayoutParams(dp(64), LayoutParams.WRAP_CONTENT);
+        rlp.gravity = Gravity.BOTTOM | Gravity.END;
+        rlp.rightMargin = dp(4); rlp.bottomMargin = dp(28);
+        content.addView(likeBar, rlp);
+
+        // v2.8: right column keeps 很赞 / 评论 / 垃圾 only; 我的 + 下载 move to a left-hand column (leftBar).
+        fixedBar = new LinearLayout(c);
+        fixedBar.setOrientation(LinearLayout.VERTICAL);
+        fixedBar.setGravity(Gravity.CENTER_HORIZONTAL);
+        dislikeIcon = addCell(fixedBar, IconView.POOP, "垃圾", new OnClickListener() { @Override public void onClick(View v) { doDislike(); } });
+        LayoutParams frlp = new LayoutParams(dp(64), LayoutParams.WRAP_CONTENT);
+        frlp.gravity = Gravity.BOTTOM | Gravity.END;
+        frlp.rightMargin = dp(4); frlp.bottomMargin = dp(28);
+        addView(fixedBar, frlp);                 // root layer: above content, never translated
+        fixedBar.addOnLayoutChangeListener(new OnLayoutChangeListener() {
+            @Override public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
+                final int hh = b - t;
+                if (hh > 0 && hh != fixedBarH) {
+                    fixedBarH = hh;              // likeBar / peekLikeBar sit right on top of it: relayout
+                    post(new Runnable() { @Override public void run() { applyLayout(); } });
+                }
+            }
+        });
+
+        // v2.8: left-hand column: 我的 + 下载 (root level, never slides with the clip; hidden in landscape)
+        leftBar = new LinearLayout(c);
+        leftBar.setOrientation(LinearLayout.VERTICAL);
+        leftBar.setGravity(Gravity.CENTER_HORIZONTAL);
+        if (dyMain) {
+            // v3.2: live toggle sits directly ABOVE 我的 on the left column (dy main page only)
+            liveIcon = addCell(leftBar, IconView.LIVE, "看直播", new OnClickListener() { @Override public void onClick(View v) { toggleLive(); } });
+            liveCell = (LinearLayout) liveIcon.getParent();
+            liveLabel = (TextView) liveCell.getChildAt(1);
+        }
+        personIcon = addCell(leftBar, IconView.PERSON, "我的", new OnClickListener() { @Override public void onClick(View v) { host.openMy(); } });
+        downloadIcon = addCell(leftBar, IconView.DOWNLOAD, "下载", new OnClickListener() { @Override public void onClick(View v) { doDownload(); } });
+        downloadCellL = (LinearLayout) downloadIcon.getParent();
+        leftBar.setBackground(frameBox(14));        // v3.3 hairline frame around 我的 / 下载
+        leftBar.setPadding(dp(2), dp(4), dp(2), dp(4));
+        LayoutParams llp = new LayoutParams(dp(64), LayoutParams.WRAP_CONTENT);
+        llp.gravity = Gravity.BOTTOM | Gravity.START;
+        llp.leftMargin = dp(4); llp.bottomMargin = dp(28);
+        addView(leftBar, llp);
+        // v3.2: one hairline frame around the whole right-hand column (很赞 / 评论 live in the sliding
+        // content layer while 垃圾 is root-level, so the frame itself is a static root-level view).
+        rightFrame = new View(c);
+        rightFrame.setBackground(frameBox(14));
+        rightFrame.setClickable(false);
+        FrameLayout.LayoutParams rflp = new FrameLayout.LayoutParams(dp(64), dp(100));
+        rflp.gravity = Gravity.BOTTOM | Gravity.END;
+        rflp.rightMargin = dp(4); rflp.bottomMargin = dp(28);
+        addView(rightFrame, rflp);
+        likeBar.addOnLayoutChangeListener(new OnLayoutChangeListener() {
+            @Override public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
+                final int lh = b - t;
+                if (lh > 0 && lh != likeBarH) {
+                    likeBarH = lh;
+                    post(new Runnable() { @Override public void run() { applyLayout(); } });
+                }
+            }
+        });
+        leftBar.setVisibility(profileMode ? GONE : VISIBLE);    // author page keeps its back arrow only
+
+        // decorative particle layer for like / dislike feedback (never takes touches)
+        burstView = new BurstView(c);
+        content.addView(burstView, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+
+        // centred translucent play badge shown only while the viewer has paused the clip
+        playOverlay = new IconView(c, IconView.PLAY);
+        playOverlay.setClickable(false);
+        playOverlay.setVisibility(GONE);
+        LayoutParams polp = new LayoutParams(dp(84), dp(84));
+        polp.gravity = Gravity.CENTER;
+        content.addView(playOverlay, polp);
+
+        // full-page state overlay (error / ended only — "loading" is shown by the spinner badge)
+        stateBox = new LinearLayout(c);
+        stateBox.setOrientation(LinearLayout.VERTICAL);
+        stateBox.setGravity(Gravity.CENTER);
+        stateBox.setPadding(dp(28), dp(28), dp(28), dp(28));
+        stateText = new TextView(c);
+        stateText.setTextColor(0xE6FFFFFF);
+        stateText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        stateText.setGravity(Gravity.CENTER);
+        stateText.setLineSpacing(dp(4), 1f);
+        stateBox.addView(stateText, new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
+        LayoutParams slp = new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT);
+        content.addView(stateBox, slp);
+        stateBox.setOnClickListener(new OnClickListener() { @Override public void onClick(View v) {
+            if (mgr.error != null || mgr.ended) { mgr.retry(); }
+        }});
+
+        // centre loading badge (white translucent rounded box + spinner icon only, never takes touches)
+        loadBadge = makeLoadingBadge();
+        loadBadge.setVisibility(GONE);
+        LayoutParams lblp = new LayoutParams(dp(52), dp(52));
+        lblp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;    // v2.9: bottom centre (icon row area), never the middle of the picture
+        lblp.bottomMargin = dp(19);
+        content.addView(loadBadge, lblp);
+
+        // left-side "还原" pill: appears only while the clip is pinched larger than 1x,
+        // tap to go back to the original fitted size (then it hides itself)
+        zoomResetBtn = new TextView(c);
+        zoomResetBtn.setText("还原");
+        zoomResetBtn.setTextColor(Color.WHITE);
+        zoomResetBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        zoomResetBtn.setGravity(Gravity.CENTER);
+        zoomResetBtn.setIncludeFontPadding(false);
+        zoomResetBtn.setPadding(dp(16), dp(9), dp(16), dp(9));
+        GradientDrawable zb = new GradientDrawable();
+        zb.setShape(GradientDrawable.RECTANGLE);
+        zb.setColor(0x99000000);
+        zb.setCornerRadius(dp(20));
+        zb.setStroke(Math.max(1, dp(1)), 0x59FFFFFF);
+        zoomResetBtn.setBackground(zb);
+        zoomResetBtn.setVisibility(GONE);
+        zoomResetBtn.setOnClickListener(new OnClickListener() { @Override public void onClick(View v) {
+            video.resetZoom();
+            updateZoomUi();
+        }});
+        LayoutParams zlp = new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+        zlp.gravity = Gravity.START | Gravity.CENTER_VERTICAL;
+        zlp.leftMargin = dp(12);
+        content.addView(zoomResetBtn, zlp);
+
+    }
+
+    /** Manual pinch: ratio of the current two-finger distance to the previous one, pivoting on the midpoint. */
+    private void pinchTouch(MotionEvent e) {
+        final int action = e.getActionMasked();
+        if (action == MotionEvent.ACTION_POINTER_UP || action == MotionEvent.ACTION_POINTER_DOWN
+                || action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            lastSpan = 0f;                       // finger set changed: re-measure the baseline below
+        }
+        if (e.getPointerCount() < 2) { lastSpan = 0f; return; }
+        float dx = e.getX(0) - e.getX(1), dy = e.getY(0) - e.getY(1);
+        float span = (float) Math.sqrt(dx * dx + dy * dy);
+        float fx = (e.getX(0) + e.getX(1)) / 2f, fy = (e.getY(0) + e.getY(1)) / 2f;
+        if (lastSpan > 1f && span > 1f && mgr.current() != null) {
+            float factor = span / lastSpan;
+            if (Math.abs(factor - 1f) > 0.0005f) {
+                video.applyZoomGesture(fx, fy, factor);
+                updateZoomUi();
+            }
+        }
+        lastSpan = span;
+    }
+
+    private void updateZoomUi() {
+        if (zoomResetBtn == null || video == null) return;
+        zoomResetBtn.setVisibility(video.isZoomed() ? VISIBLE : GONE);
+    }
+
+    private IconView addCell(LinearLayout bar, int type, String label, OnClickListener l) {
+        LinearLayout cell = new LinearLayout(getContext());
+        cell.setOrientation(LinearLayout.VERTICAL);
+        cell.setGravity(Gravity.CENTER_HORIZONTAL);
+        cell.setPadding(dp(6), dp(9), dp(6), dp(9));
+        IconView icon = new IconView(getContext(), type);
+        cell.addView(icon, new LinearLayout.LayoutParams(dp(32), dp(32)));
+        // white label with a soft dark shadow: stays legible over bright frames
+        TextView tv = new TextView(getContext());
+        tv.setText(label);
+        tv.setTextColor(Color.WHITE);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        tv.setGravity(Gravity.CENTER);
+        tv.setShadowLayer(dp(2.8f), 0f, dp(1), 0xE6000000);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(3);
+        cell.addView(tv, lp);
+        if (l != null) {                         // display-only cells (neighbour preview) take no clicks
+            cell.setClickable(true);
+            cell.setOnClickListener(l);
+            cell.setContentDescription(label);
+        }
+        bar.addView(cell, new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
+        cells.add(cell);
+        return icon;
+    }
+
+    // ---------------- insets & orientation-aware layout ----------------
+    public void setInsets(int top, int bottom) { setInsets(top, bottom, 0, 0); }
+
+    public void setInsets(int top, int bottom, int left, int right) {
+        topInset = top; bottomInset = bottom; leftInset = left; rightInset = right;
+        applyLayout();
+    }
+
+    /** Height (px) to keep clear above the bottom inset, so the title sits above the host's platform icons. */
+    public void setBottomReserve(int px) {
+        bottomReserve = Math.max(0, px);
+        applyLayout();
+    }
+
+    /** True while the clip on screen is a landscape video (and the page is the visible one). */
+    public boolean wantsLandscape() {
+        return visible && !liveMode && mgr != null && mgr.current() != null && !videoError && video != null && video.isLandscape();
+    }
+
+    /** Tell the host whether the screen may turn sideways for the clip that is on screen now. */
+    private void notifyOrientation() {
+        if (visible && host != null) host.onOrientationHint(wantsLandscape());
+    }
+
+    /**
+     * Places the floating chrome for the current window shape. Portrait keeps the classic
+     * layout; on a landscape screen (a landscape clip while the phone is held sideways) the
+     * action column switches to a compact size, insets on every side are respected, and the
+     * title is capped to 3 lines so it never climbs over the video.
+     */
+    private void applyLayout() {
+        if (authorView == null || likeBar == null || fixedBar == null || titleView == null) return;
+        int w = getWidth(), h = getHeight();
+        boolean land = w > 0 && h > 0 && w > h;
+        landscapeNow = land;
+        int top = topInset, bottom = bottomInset, left = leftInset, right = rightInset;
+
+        // v2.5 landscape: the picture is kept clear of the status bar (top) and the home / gesture bar
+        // (bottom) by letterboxing it inside the band between them; portrait stays edge to edge.
+        LayoutParams vlp = (LayoutParams) video.getLayoutParams();
+        vlp.topMargin = land ? top : 0;
+        vlp.bottomMargin = land ? bottom : 0;
+        video.setLayoutParams(vlp);
+        LayoutParams clp = (LayoutParams) cover.getLayoutParams();
+        clp.topMargin = land ? top : 0;
+        clp.bottomMargin = land ? bottom : 0;
+        cover.setLayoutParams(clp);
+        if (peekCover != null) {
+            FrameLayout.LayoutParams pclp = (FrameLayout.LayoutParams) peekCover.getLayoutParams();
+            pclp.topMargin = land ? top : 0;
+            pclp.bottomMargin = land ? bottom : 0;
+            peekCover.setLayoutParams(pclp);
+        }
+
+        // v2.5 landscape: only the author pill (avatar + name), the title and the bottom strip
+        // (progress bar / platform icons) are hidden. The right-hand button column stays.
+        if (!profileMode) authorRow.setVisibility(land ? GONE : VISIBLE);
+        titleView.setVisibility(land ? GONE : VISIBLE);
+        peekAuthorRow.setVisibility(land ? GONE : VISIBLE);
+        peekTitle.setVisibility(land ? GONE : VISIBLE);
+        peekHint.setVisibility(land || !peekHintWanted ? GONE : VISIBLE);
+
+        LayoutParams alp = (LayoutParams) authorRow.getLayoutParams();
+        // v2.5: author (avatar + name) sits right below the status bar / cutout, not half a screen lower
+        alp.topMargin = top + dp(land ? 6 : 8);
+        alp.leftMargin = left + dp(20); alp.rightMargin = right + dp(20);
+        authorRow.setLayoutParams(alp);
+
+        int barBottom = bottom + dp(land ? 10 : 26);
+        LayoutParams frlp = (LayoutParams) fixedBar.getLayoutParams();
+        frlp.bottomMargin = barBottom;
+        frlp.rightMargin = right + dp(4);
+        fixedBar.setLayoutParams(frlp);
+        LayoutParams rlp = (LayoutParams) likeBar.getLayoutParams();     // stacked directly above fixedBar
+        rlp.bottomMargin = barBottom + fixedBarH;
+        rlp.rightMargin = right + dp(4);
+        likeBar.setLayoutParams(rlp);
+        if (peekLikeBar != null) {
+            FrameLayout.LayoutParams pklp = (FrameLayout.LayoutParams) peekLikeBar.getLayoutParams();
+            pklp.bottomMargin = barBottom + fixedBarH;
+            pklp.rightMargin = right + dp(4);
+            peekLikeBar.setLayoutParams(pklp);
+        }
+        if (rightFrame != null) {                                       // v3.2 frame around the whole right column
+            FrameLayout.LayoutParams rflp = (FrameLayout.LayoutParams) rightFrame.getLayoutParams();
+            rflp.bottomMargin = barBottom;
+            rflp.rightMargin = right + dp(4);
+            rflp.height = fixedBarH + likeBarH;
+            rightFrame.setLayoutParams(rflp);
+            rightFrame.setVisibility(VISIBLE);
+        }
+        // v2.8: 我的 / 下载 sit at the lower left in portrait only
+        int leftColReserve = 0;
+        if (leftBar != null) {
+            leftBar.setVisibility(land || profileMode ? GONE : VISIBLE);
+            LayoutParams llp = (LayoutParams) leftBar.getLayoutParams();
+            llp.bottomMargin = barBottom;
+            llp.leftMargin = left + dp(4);
+            leftBar.setLayoutParams(llp);
+            leftColReserve = dp(66);
+        }
+
+        LayoutParams tlp = (LayoutParams) titleView.getLayoutParams();
+        // v3.0: title sits right above the bottom icon row (was ~34dp gap on top of the reserved strip)
+        int titleGap = land ? 12 : (bottomReserve > 0 ? 4 : 26);
+        tlp.bottomMargin = bottom + dp(titleGap) + bottomReserve;
+        // v3.3: equal gaps left and right (columns end 68dp from each edge + 12dp clearance = 80dp)
+        tlp.leftMargin = left + dp(80);
+        tlp.rightMargin = right + dp(80);
+        titleView.setLayoutParams(tlp);
+        titleView.setMaxLines(land ? 3 : 4);
+
+        // progress bar: under the centred platform icons, above the home / gesture bar
+        LayoutParams prlp = (LayoutParams) progressTrack.getLayoutParams();
+        prlp.gravity = Gravity.BOTTOM | Gravity.START;
+        prlp.leftMargin = left + dp(14);         // left end = title's left edge
+        prlp.rightMargin = right + dp(4);        // right end = right edge of the action column
+        prlp.bottomMargin = bottom + dp(land ? 6 : 10);
+        progressTrack.setLayoutParams(prlp);
+
+        LayoutParams mlp = (LayoutParams) moreText.getLayoutParams();
+        mlp.bottomMargin = bottom + dp(land ? 16 : 22);
+        moreText.setLayoutParams(mlp);
+
+        LayoutParams zlp = (LayoutParams) zoomResetBtn.getLayoutParams();
+        zlp.leftMargin = left + dp(12);
+        zoomResetBtn.setLayoutParams(zlp);
+
+        // peek layer mirrors the same insets
+        FrameLayout.LayoutParams palp = (FrameLayout.LayoutParams) peekAuthorRow.getLayoutParams();
+        palp.topMargin = top + dp(land ? 6 : 8);        // v2.6: same slot as the content layer's author row (no jump / flash after sliding)
+        palp.leftMargin = left + dp(20); palp.rightMargin = right + dp(20);
+        peekAuthorRow.setLayoutParams(palp);
+        FrameLayout.LayoutParams ptl = (FrameLayout.LayoutParams) peekTitle.getLayoutParams();
+        ptl.bottomMargin = bottom + dp(titleGap) + bottomReserve;
+        ptl.leftMargin = left + dp(80);
+        ptl.rightMargin = right + dp(80);
+        peekTitle.setLayoutParams(ptl);
+        peekTitle.setMaxLines(land ? 3 : 4);
+
+        // v2.9: loading badge lives at the bottom (portrait) / centred (landscape); the host may draw it on its icon row
+        LayoutParams lblp = (LayoutParams) loadBadge.getLayoutParams();
+        lblp.gravity = land ? Gravity.CENTER : (Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        lblp.leftMargin = 0; lblp.rightMargin = 0;
+        lblp.topMargin = 0;
+        lblp.bottomMargin = land ? 0 : (bottom + dp(19));
+        loadBadge.setLayoutParams(lblp);
+        FrameLayout.LayoutParams plbp = (FrameLayout.LayoutParams) peekLoadBadge.getLayoutParams();
+        plbp.gravity = land ? Gravity.CENTER : (Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        plbp.leftMargin = 0; plbp.rightMargin = 0;
+        plbp.topMargin = 0;
+        plbp.bottomMargin = land ? 0 : (bottom + dp(76));
+        peekLoadBadge.setLayoutParams(plbp);
+
+        applyCompactBar(land);
+        applyPillWidths();
+        updateLoadingBadge();
+        updatePauseUi();
+        updateProgressUi();
+    }
+
+    /** On a landscape screen the five buttons have to fit in ~360dp of height: shrink icons, labels and gaps. */
+    private void applyCompactBar(boolean compact) {
+        if (compact == compactBar) return;
+        compactBar = compact;
+        int iconPx = dp(compact ? 25 : 32);
+        int padV = dp(compact ? 4 : 9);
+        float labelSp = compact ? 10.5f : 12f;
+        for (int i = 0; i < cells.size(); i++) {
+            LinearLayout cell = cells.get(i);
+            cell.setPadding(dp(6), padV, dp(6), padV);
+            View ic = cell.getChildAt(0);
+            LinearLayout.LayoutParams ilp = (LinearLayout.LayoutParams) ic.getLayoutParams();
+            ilp.width = iconPx; ilp.height = iconPx;
+            ic.setLayoutParams(ilp);
+            TextView tv = (TextView) cell.getChildAt(1);
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, labelSp);
+            LinearLayout.LayoutParams tlp = (LinearLayout.LayoutParams) tv.getLayoutParams();
+            tlp.topMargin = dp(compact ? 1 : 3);
+            tv.setLayoutParams(tlp);
+        }
+    }
+
+    /** Pill boxes hug their text; cap them so a very long line never runs under the right-hand buttons. */
+    private void applyPillWidths() {
+        int w = contentW > 0 ? contentW : getWidth();
+        if (w <= 0) return;
+        int authorMax = Math.max(dp(120), w - dp(40));
+        int titleMax = Math.max(dp(120), w - leftInset - rightInset - dp(160));   // v3.3: 80dp clear on both sides
+        int nameMax = Math.max(dp(60), authorMax - dp(38) - dp(AVATAR_DP) - dp(11));   // v3.2: room for the frame padding
+        authorView.setMaxWidth(nameMax);
+        titleView.setMaxWidth(titleMax - dp(16));
+        peekAuthor.setMaxWidth(nameMax);
+        peekTitle.setMaxWidth(titleMax - dp(16));
+    }
+
+    @Override protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+        super.onSizeChanged(w, h, oldw, oldh);
+        contentW = w;
+        applyLayout();
+        if (!dragging && !animating) {
+            content.setTranslationY(0);
+            peekLayer.setTranslationY(h);
+        }
+        post(new Runnable() { @Override public void run() { updateProgressUi(); } });   // after children are laid out
+    }
+
+    // ---------------- playback progress ----------------
+    /** Called from the player about every 200 ms. */
+    private void updateProgressUi() {
+        if (progressFill == null || progressTrack == null) return;
+        boolean has = mgr != null && mgr.current() != null && !liveMode;      // v3.2: live has no progress bar
+        progressTrack.setVisibility(landscapeNow ? GONE : (has ? VISIBLE : INVISIBLE));   // v2.5: hidden sideways
+        int trackW = progressTrack.getWidth();
+        if (trackW <= 0) return;                 // not laid out yet: onSizeChanged posts another update
+        int fill = (int) (trackW * (progressPct / 1000f) + 0.5f);
+        View v = progressFill;
+        if (v.getLayoutParams().width != fill) {
+            v.getLayoutParams().width = fill;
+            v.requestLayout();
+        }
+    }
+
+    private void setProgress(int pct) {
+        if (liveMode) return;
+        if (pct < 0) pct = 0;
+        if (pct > 1000) pct = 1000;
+        progressPct = pct;
+        if (progressTrack != null) {
+            if (!landscapeNow) progressTrack.setVisibility(VISIBLE);
+            int trackW = progressTrack.getWidth();
+            if (trackW > 0) {
+            int fill = (int) (trackW * (progressPct / 1000f) + 0.5f);
+            View v = progressFill;
+            if (v.getLayoutParams().width != fill) {
+                v.getLayoutParams().width = fill;
+                v.requestLayout();
+            }
+            }
+        }
+    }
+
+    // ---------------- lifecycle ----------------
+    public void onShow() {
+        visible = true; userPaused = false;
+        setPausedUi(false);
+        mgr.start();
+        if (!profileMode) mgr.pruneWatchedAhead(store);
+        mgr.ensurePrefetch();     // seeded replay (from 「我的」) has no batch yet: line up the next 3 right away
+        render();
+        Item c = mgr.current();
+        if (c != null) {
+            likeIcon.setActive(store.isLiked(c.key()));
+            dislikeIcon.setActive(store.isDisliked(c.key()));
+        }
+        watchNetwork(true);
+        onNetworkGate();
+        if (!frameShown && watchdog == null && showingKey != null) { watchdogDeadline = SystemClock.uptimeMillis() + (liveMode ? LIVE_WATCHDOG_MS : WATCHDOG_MS); scheduleWatchdog(); }
+        notifyOrientation();
+    }
+
+    /** v3.2: re-push spinner / pause state to the host (called after a tab switch and by the host's safety tick). */
+    public void syncHostIndicators() {
+        if (!visible) return;
+        updateLoadingBadge();
+        updatePauseUi();
+    }
+
+    /** v3.2: true when the 抖音 tab is currently showing the live-room feed. */
+    public boolean isLiveMode() { return liveMode; }
+
+    /** v3.2: 看直播 <-> 看视频. Swaps the 抖音 tab's queue between the video feed and the live-room feed. */
+    private void toggleLive() {
+        if (liveMgr == null || animating || dragging) return;
+        setLiveMode(!liveMode);
+    }
+
+    private void setLiveMode(boolean on) {
+        if (liveMgr == null || on == liveMode) return;
+        // leaving: silence the old queue's playback state so nothing from it leaks into the new one
+        video.pause();
+        cancelWatchdog();
+        liveMode = on;
+        mgr = on ? liveMgr : videoMgr;
+        applyLiveChrome();
+        showingKey = null;
+        pendingAdvance = false;
+        userPaused = false;
+        frameShown = false; buffering = false; videoError = false; progressPct = 0;
+        if (liveIcon != null) liveIcon.setType(on ? IconView.VIDEO : IconView.LIVE);
+        if (liveLabel != null) liveLabel.setText(on ? "看视频" : "看直播");
+        if (liveCell != null) liveCell.setContentDescription(on ? "看视频" : "看直播");
+        if (liveMode) dismissMobileDialog();
+        render();
+        if (visible) {
+            Item c = mgr.current();
+            if (c != null) {
+                likeIcon.setActive(store.isLiked(c.key()));
+                dislikeIcon.setActive(store.isDisliked(c.key()));
+            }
+            refreshPrefetch();
+        }
+        notifyOrientation();
+        updateLoadingBadge();
+    }
+
+    /** Live-room chrome: no comment / download cells, no progress bar, no prefetch. */
+    private void applyLiveChrome() {
+        if (commentCellL != null) commentCellL.setVisibility(liveMode ? GONE : VISIBLE);
+        if (downloadCellL != null) downloadCellL.setVisibility(liveMode ? GONE : VISIBLE);
+        updateProgressUi();
+        applyLayout();
+    }
+
+    public void onHide() {
+        boolean was = visible;
+        visible = false;
+        // v3.2: only a page that was actually on screen may clear the host's indicators — otherwise
+        // hiding tab B after showing tab A wiped A's loading spinner (black first screen, no spinner).
+        if (was && host != null) { host.onLoadingState(false); host.onPausedState(false); }
+        video.pause();
+        watchNetwork(false);
+        dismissMobileDialog();
+        // v2.5: keep the prefetch window (current + next two) when leaving the tab so returning is instant;
+        // mobile-data "否" and real teardown still stop and clean it up.
+    }
+
+    public void destroy() {
+        cancelWatchdog();
+        watchNetwork(false);
+        dismissMobileDialog();
+        if (prefetcher != null) prefetcher.clearAll();
+        video.destroy();
+    }
+
+    // ---------------- cellular-data guard (v2.3) ----------------
+    private boolean blocked() { return mobileBlocked || mobileAsking; }
+
+    private void watchNetwork(boolean on) {
+        if (on == netWatching) return;
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getContext().getApplicationContext()
+                    .getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return;
+            if (on) {
+                netCb = new ConnectivityManager.NetworkCallback() {
+                    @Override public void onAvailable(Network n) { onNetChanged(); }
+                    @Override public void onCapabilitiesChanged(Network n, android.net.NetworkCapabilities c) { onNetChanged(); }
+                    @Override public void onLost(Network n) { onNetChanged(); }
+                };
+                cm.registerDefaultNetworkCallback(netCb);
+                netWatching = true;
+            } else if (netCb != null) {
+                cm.unregisterNetworkCallback(netCb);
+                netWatching = false;
+                netCb = null;
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private void onNetChanged() {
+        post(new Runnable() { @Override public void run() {
+            if (visible) onNetworkGate();
+        }});
+    }
+
+    /** Decides what to do given the current connection: play, ask, block, or (back on Wi-Fi) release. */
+    private void onNetworkGate() {
+        boolean mobile = NetState.isMobile(getContext());
+        if (!mobile) {
+            boolean was = mobileBlocked || mobileAsking;
+            mobileBlocked = false;
+            dismissMobileDialog();
+            if (was && pausedByGate) { pausedByGate = false; userPaused = false; resumeFromPause(); }
+            if (!userPaused && mgr.current() != null) video.play();
+            refreshPrefetch();
+            return;
+        }
+        int d = NetState.decision();
+        if (d == NetState.ALLOWED) {
+            mobileBlocked = false;
+            if (!mobileAsking && !userPaused && mgr.current() != null) video.play();
+            refreshPrefetch();
+            return;
+        }
+        if (d == NetState.DENIED) { blockForMobile(); return; }
+        askMobile();
+    }
+
+    /** 「否」 (or an earlier 「否」 this session): pause playback and stop all prefetching. */
+    private void blockForMobile() {
+        mobileBlocked = true;
+        if (mgr.current() != null) {
+            userPaused = true;
+            pausedByGate = true;
+            video.pause();
+            moreText.setVisibility(GONE);
+            updateLoadingBadge();
+            updatePauseUi();
+        }
+        if (prefetcher != null) prefetcher.stop(mgr.current());
+    }
+
+    private void askMobile() {
+        if (mobileAsking) return;
+        if (getContext() instanceof Activity && ((Activity) getContext()).isFinishing()) return;
+        mobileAsking = true;
+        pausedByGate = true;
+        video.pause();
+        updateLoadingBadge();
+        if (prefetcher != null) prefetcher.stop(mgr.current());
+        try {
+            mobileDialog = new AlertDialog.Builder(getContext())
+                    .setMessage("目前是移动网络是否继续播放")
+                    .setCancelable(false)
+                    .setPositiveButton("是", new DialogInterface.OnClickListener() { @Override public void onClick(DialogInterface di, int w) {
+                        mobileAsking = false;
+                        mobileDialog = null;
+                        NetState.decide(true);
+                        pausedByGate = false;
+                        mobileBlocked = false;
+                        if (visible && mgr.current() != null) { userPaused = false; resumeFromPause(); }
+                        refreshPrefetch();
+                    }})
+                    .setNegativeButton("否", new DialogInterface.OnClickListener() { @Override public void onClick(DialogInterface di, int w) {
+                        mobileAsking = false;
+                        mobileDialog = null;
+                        NetState.decide(false);
+                        blockForMobile();
+                    }})
+                    .create();
+            mobileDialog.show();
+        } catch (Throwable t) {
+            mobileAsking = false;
+            mobileDialog = null;
+        }
+    }
+
+    private void dismissMobileDialog() {
+        if (mobileDialog != null) {
+            try { mobileDialog.dismiss(); } catch (Throwable ignored) {}
+            mobileDialog = null;
+        }
+        mobileAsking = false;
+    }
+
+    /**
+     * Prefetch window (v2.2): keep the current clip + the next two on disk.
+     * Missing ones are downloaded in the background (next first, then next-next);
+     * anything the viewer already swiped past is removed immediately.
+     */
+    private void refreshPrefetch() {
+        if (prefetcher == null) return;
+        if (!visible) return;
+        if (liveMode) return;         // v3.2: 直播不预加载下一条（也不做整文件预下载）
+        Item cur = mgr.current();
+        if (mobileBlocked || mobileAsking) {
+            // mobile data not confirmed (or declined): no background downloading at all
+            if (cur != null) prefetcher.stop(cur); else prefetcher.setWindow(null, null);
+            return;
+        }
+        if (cur == null) { prefetcher.setWindow(null, null); return; }
+        ArrayList<Item> ahead = new ArrayList<>();
+        int idx = mgr.index;
+        for (int i = idx + 1; i <= idx + Prefetcher.AHEAD && i < mgr.items.size(); i++) ahead.add(mgr.items.get(i));
+        prefetcher.setWindow(cur, ahead);
+    }
+
+    // ---------------- FeedManager.Callback ----------------
+    @Override public void onUpdate() {
+        if (!visible) return;
+        if (pendingAdvance && !dragging && !animating) {
+            if (mgr.hasNext()) {
+                pendingAdvance = false;
+                preparePeek(true);
+                content.setTranslationY(0);
+                peekLayer.setTranslationY(getHeight());
+                animateCommit(-1);
+                return;
+            }
+            if (mgr.error != null) { pendingAdvance = false; toast(mgr.error); }
+            else if (mgr.ended) { pendingAdvance = false; }
+        }
+        render();
+        refreshPrefetch();
+    }
+
+    private void render() {
+        Item it = mgr.current();
+        if (it == null) {
+            showingKey = null;
+            frameShown = false; buffering = false;
+            progressPct = 0;
+            updateProgressUi();
+            updatePauseUi();
+            video.stop();
+            video.resetZoom();
+            videoError = false;
+            frameMask.setVisibility(VISIBLE);
+            cover.setVisibility(VISIBLE); cover.setImageDrawable(null);
+            likeIcon.setActive(false);
+            refreshCounts(null);
+            peekLikeBar.setVisibility(INVISIBLE);
+            moreText.setVisibility(GONE);
+            updateZoomUi();
+            if (mgr.error != null) {
+                stateBox.setVisibility(VISIBLE);
+                stateText.setText(mgr.error + (platform.equals("xhs") ? "" : "\n点这里重试"));
+            } else if (mgr.ended) {
+                stateBox.setVisibility(VISIBLE);
+                stateText.setText(liveMode ? "暂时没有更多直播了，点这里刷新" : "暂时没有更多视频了，点这里刷新");
+            } else {
+                // loading the very first batch: spinner badge only, no words
+                stateBox.setVisibility(GONE);
+            }
+            updateLoadingBadge();
+            return;
+        }
+        stateBox.setVisibility(GONE);
+        if (!profileMode && !dragging && !animating) mgr.pruneWatchedAhead(store);   // an author's own listing stays complete
+        boolean skip = badKeys.contains(it.key());
+        // v2.6: swiping back down re-enters clips already shown in this tab (index <= maxIndex);
+        // the watched filter only applies to clips the viewer has not reached yet.
+        boolean history = mgr.index <= mgr.maxIndex;
+        if (!skip && !profileMode && !history && !it.key().equals(showingKey)) {
+            if (!it.key().equals(seedKey) && FeedManager.isWatched(store, it)) skip = true;
+        }
+        if (skip) {
+            if (mgr.hasNext() && skipGuard++ < 12) { mgr.next(); render(); return; }
+            if (mgr.manual) mgr.demandMore(); else mgr.ensurePrefetch();
+            if (mgr.hasNext() && skipGuard++ < 12) { mgr.next(); render(); return; }
+            if (mgr.loading) { updateLoadingBadge(); return; }
+            // nothing fresh left to show: never fall back to a watched / broken clip
+            showingKey = null;
+            frameShown = false; buffering = false;
+            progressPct = 0;
+            updateProgressUi();
+            updatePauseUi();
+            video.stop();
+            video.resetZoom();
+            frameMask.setVisibility(VISIBLE);
+            cover.setVisibility(VISIBLE); cover.setImageDrawable(null);
+            updateZoomUi();
+            stateBox.setVisibility(VISIBLE);
+            stateText.setText(mgr.error != null ? mgr.error + "\n点这里重试" : (liveMode ? "暂时没有更多直播了，点这里刷新" : "暂时没有更多视频了，点这里刷新"));
+            updateLoadingBadge();
+            return;
+        }
+        if (!it.key().equals(showingKey)) {
+            showingKey = it.key();
+            skipGuard = 0;
+            userPaused = false;
+            updatePauseUi();
+            bind(it);
+        }
+        refreshMoreText();
+    }
+
+    // ---------------- unplayable watchdog (v2.4) ----------------
+    private void cancelWatchdog() {
+        if (watchdog != null) {
+            main.removeCallbacks(watchdog);
+            watchdog = null;
+        }
+    }
+
+    /** Starts the 20 s countdown for the clip that was just bound. Retries keep the same deadline. */
+    private void armWatchdog() {
+        cancelWatchdog();
+        if (showingKey == null) return;
+        long wait = liveMode ? LIVE_WATCHDOG_MS : WATCHDOG_MS;
+        watchdogDeadline = SystemClock.uptimeMillis() + wait;
+        scheduleWatchdog();
+    }
+
+    private void scheduleWatchdog() {
+        final String key = showingKey;
+        final Runnable r = new Runnable() { @Override public void run() {
+            if (watchdog != this) return;
+            watchdog = null;
+            if (showingKey == null || !showingKey.equals(key) || frameShown) return;
+            long now = SystemClock.uptimeMillis();
+            if (!visible || userPaused || blocked()) {
+                // time spent paused / hidden does not count
+                watchdogDeadline += 700;
+                watchdog = this;
+                main.postDelayed(this, 700);
+                return;
+            }
+            if (now < watchdogDeadline) {
+                watchdog = this;
+                main.postDelayed(this, watchdogDeadline - now);
+                return;
+            }
+            onClipUnplayable(key);
+        }};
+        watchdog = r;
+        main.postDelayed(r, liveMode ? LIVE_WATCHDOG_MS : WATCHDOG_MS);
+    }
+
+    /** 20 s passed without a first frame: tell the viewer and move on to the next clip. */
+    private void onClipUnplayable(final String key) {
+        if (showingKey == null || !key.equals(showingKey) || frameShown) return;
+        badKeys.add(key);
+        Item cur = mgr.current();
+        if (cur != null && prefetcher != null) prefetcher.invalidate(cur);   // drop a bad prefetched file if any
+        if (liveMode) { skipToNextRoom(key); return; }
+        toast("视频无法播放");
+        videoError = false;
+        frameShown = false; buffering = false;
+        if (!visible) return;
+        if (mgr.hasNext()) {
+            if (!animating && !dragging) {
+                preparePeek(true);
+                content.setTranslationY(0);
+                peekLayer.setTranslationY(getHeight());
+                animateCommit(-1);
+            } else {
+                mgr.next();
+                showingKey = null;
+                resetPosition();
+                render();
+            }
+        } else {
+            // nothing queued behind: fetch more; onUpdate() glides on to the new clip once it lands
+            pendingAdvance = true;
+            if (mgr.manual) mgr.demandMore();
+            else if (!mgr.loading) mgr.ensurePrefetch();
+            render();
+        }
+        refreshPrefetch();
+    }
+
+    /** v3.3: a live room could not be played (timeout / all tiers failed / stream ended): tell the viewer once and jump on. */
+    private void skipToNextRoom(final String key) {
+        if (showingKey == null || !key.equals(showingKey) || frameShown) return;
+        badKeys.add(key);
+        toast("直播加载失败，已跳到下一间");
+        frameShown = false; buffering = false; videoError = false;
+        updateLoadingBadge();
+        if (!visible) return;
+        if (mgr.hasNext()) {
+            if (!animating && !dragging) {
+                preparePeek(true);
+                content.setTranslationY(0);
+                peekLayer.setTranslationY(getHeight());
+                animateCommit(-1);
+            } else {
+                mgr.next();
+                showingKey = null;
+                resetPosition();
+                render();
+            }
+        } else {
+            pendingAdvance = true;
+            if (mgr.manual) mgr.demandMore();
+            else if (!mgr.loading) mgr.ensurePrefetch();
+            render();
+        }
+    }
+
+    private Map<String, String> videoHeaders() {
+        if (liveMode) return com.sanhe.sv.net.Http.map("User-Agent", DouyinApi.UA, "Referer", "https://live.douyin.com/");
+        if ("dy".equals(platform)) return com.sanhe.sv.net.Http.map("User-Agent", DouyinApi.UA, "Referer", "https://www.douyin.com/");
+        if ("ks".equals(platform)) return com.sanhe.sv.net.Http.map("User-Agent", KsApi.UA, "Referer", "https://www.kuaishou.com/");
+        if ("bv".equals(platform)) return com.sanhe.sv.net.Http.map("User-Agent", com.sanhe.sv.net.BiliApi.UA, "Referer", com.sanhe.sv.net.BiliApi.REFERER);
+        return null;
+    }
+
+    /** v2.5: tap the author pill → that author's own video listing; back returns to this same clip. */
+    private void openAuthor() {
+        if (profileMode) return;
+        if (liveMode) { toast("直播暂不支持进主播主页"); return; }
+        if ("bv".equals(platform)) { toast("B站暂时看不了博主主页"); return; }
+        Item it = mgr.current();
+        if (it == null) return;
+        Context c = getContext();
+        if (!(c instanceof Activity)) {
+            Toast.makeText(c, "打开博主主页需要在主界面里点", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (it.authorId == null || it.authorId.isEmpty()) {
+            Toast.makeText(c, "没有拿到这位博主的主页信息", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        try {
+            android.content.Intent in = new android.content.Intent(c, AuthorActivity.class);
+            in.putExtra(AuthorActivity.EXTRA_PLATFORM, it.platform);
+            in.putExtra(AuthorActivity.EXTRA_AUTHOR_ID, it.authorId);
+            in.putExtra(AuthorActivity.EXTRA_AUTHOR, it.author == null ? "" : it.author);
+            in.putExtra(AuthorActivity.EXTRA_AVATAR, it.avatarUrl == null ? "" : it.avatarUrl);
+            c.startActivity(in);
+        } catch (Throwable t) {
+            Toast.makeText(c, "打开博主主页失败", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private Map<String, String> coverHeaders() {
+        if ("dy".equals(platform)) return com.sanhe.sv.net.Http.map("User-Agent", DouyinApi.UA, "Referer", "https://www.douyin.com/");
+        if ("ks".equals(platform)) return com.sanhe.sv.net.Http.map("User-Agent", KsApi.UA);
+        if ("bv".equals(platform)) return com.sanhe.sv.net.Http.map("User-Agent", com.sanhe.sv.net.BiliApi.UA, "Referer", com.sanhe.sv.net.BiliApi.REFERER);
+        return null;
+    }
+
+    private void bind(final Item it) {
+        // v2.5: whatever is actually put on screen goes into the persistent watched ledger
+        // v3.2: live rooms never enter the watched ledger (they are ephemeral, not short videos)
+        if (!liveMode) FeedManager.markWatched(store, it);
+        if (mgr.index > mgr.maxIndex) mgr.maxIndex = mgr.index;   // v2.6: everything up to here may be revisited by swiping down
+        authorRow.setVisibility(profileMode || landscapeNow ? GONE : VISIBLE);
+        String an = it.author == null || it.author.isEmpty() ? "" : it.author;
+        if (liveMode) authorView.setText(an.isEmpty() ? "抖音直播" : an + " · 直播中");
+        else authorView.setText(an.isEmpty() ? "未知作者" : an);
+        if (!it.avatarUrl.isEmpty()) loadAvatar(it, authorAvatar); else authorAvatar.setImageDrawable(null);
+        String ti = it.title == null ? "" : it.title.trim();
+        if (liveMode) {
+            String badge = it.badge == null || it.badge.isEmpty() ? "直播" : it.badge;
+            titleView.setText("直播 · " + badge + (ti.isEmpty() ? "" : "\n" + ti));
+        } else titleView.setText(ti);
+        likeIcon.setActive(store.isLiked(it.key()));
+        dislikeIcon.setActive(store.isDisliked(it.key()));
+        refreshCounts(it);
+        Map<String, String> vh = videoHeaders();
+        if (it.coverUrl != null && !it.coverUrl.isEmpty()) {
+            cover.setVisibility(VISIBLE);
+            ImageLoader.load(it.coverUrl, cover, coverHeaders());
+        } else {
+            cover.setVisibility(GONE);
+        }
+        moreText.setText("");
+        moreText.setVisibility(GONE);
+        frameShown = false; buffering = false; videoError = false;
+        frameMask.setVisibility(VISIBLE);        // black out the old clip's frame until the new one paints
+        setProgress(0);                           // new clip starts from the left edge
+        urlCandidates = liveMode ? MediaUrls.candidates(it) : MediaUrls.playOrder(it);   // v3.3: 抖音 playback opens on 720p, best tier as fallback
+        urlIdx = 0;
+        File cached = prefetcher == null ? null : prefetcher.completed(it);
+        // v2.5: not finished yet, but a chunk is already on disk -> stream it through the loopback
+        // server straight out of the .part file (same download feeds playback, no second fetch).
+        String partial = (cached == null && prefetcher != null) ? prefetcher.streamUrl(it) : null;
+        playingCached = cached != null || partial != null;
+        String first;
+        if (cached != null) {
+            first = "file://" + cached.getAbsolutePath();   // prefetched earlier: opens from disk
+        } else if (partial != null) {
+            first = partial;                                // loopback stream of the prefetch in progress
+        } else {
+            first = urlCandidates.isEmpty() ? it.playUrl : urlCandidates.get(0);
+        }
+        video.setLooping(!liveMode);                // v3.3: live rooms stop at the end instead of looping a stale buffer
+        video.setSource(first, playingCached ? null : vh);   // hides the old clip's frame until the new one renders (and resets zoom to 1x)
+        updateZoomUi();
+        if (visible && !userPaused && !blocked()) video.play();
+        refreshPrefetch();                        // the window just moved: start pulling the next clips now
+        updateLoadingBadge();                     // spinner badge until the first frame is on screen
+        armWatchdog();                            // 20 s without a first frame -> "视频无法播放" + skip
+    }
+
+    /** (Re)starts the player on one quality tier of the current clip. */
+    private void startUrl(String url) {
+        frameShown = false; buffering = false; videoError = false;
+        playingCached = false;
+        frameMask.setVisibility(VISIBLE);
+        moreText.setVisibility(GONE);
+        video.setSource(url, videoHeaders());
+        if (visible && !userPaused && !blocked()) video.play();
+        updateLoadingBadge();
+    }
+
+    // ---------------- download ----------------
+    private void doDownload() {
+        if (liveMode) { toast("直播暂不支持下载"); return; }
+        final Item it = mgr.current();
+        if (it == null) { toast("还没有加载出视频，稍等一下"); return; }
+        if (Downloader.isBusy(it)) { toast("这个视频正在下载，请稍候"); return; }
+        if (Build.VERSION.SDK_INT < 29) {
+            Context c = getContext();
+            if (c.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+                if (c instanceof Activity) {
+                    pendingDl = it;
+                    toast("需要存储权限才能保存到下载文件夹");
+                    ((Activity) c).requestPermissions(new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE}, REQ_STORAGE);
+                } else {
+                    toast("没有存储权限，无法保存到下载文件夹");
+                }
+                return;
+            }
+        }
+        startDownload(it);
+    }
+
+    /** Called by the host activity after the storage permission dialog has been answered (Android 9 and older). */
+    public void onStoragePermissionResult(boolean granted) {
+        Item it = pendingDl; pendingDl = null;
+        if (!granted) { toast("没有存储权限，无法保存到下载文件夹"); return; }
+        if (it != null) startDownload(it);
+    }
+
+    private void startDownload(final Item it) {
+        toast("开始下载…");
+        Downloader.download(getContext(), it, new Downloader.Cb() {
+            @Override public void onDone(final String name, final String where) {
+                main.post(new Runnable() { @Override public void run() { toast("已保存到" + where + "：" + name); } });
+            }
+            @Override public void onError(final String message) {
+                main.post(new Runnable() { @Override public void run() { toast("下载失败：" + message); } });
+            }
+        });
+    }
+
+    // ---------------- neighbour preview ----------------
+    private Item neighbour(boolean up) {
+        int i = up ? mgr.index + 1 : mgr.index - 1;
+        if (i >= 0 && i < mgr.items.size()) return mgr.items.get(i);
+        return null;
+    }
+
+    private void preparePeek(boolean up) {
+        peekUp = up;
+        peekPrepared = true;
+        Item nb = mgr.current() == null ? null : neighbour(up);
+        peekHasItem = nb != null;
+        if (nb != null) {
+            peekCover.setVisibility(VISIBLE);
+            peekCover.setImageDrawable(null);       // never leave the previous preview on screen
+            peekHintWanted = false;
+            peekHint.setVisibility(GONE);
+            peekLoadBadge.setVisibility(GONE);
+            String pan = nb.author == null || nb.author.isEmpty() ? "" : nb.author;
+            if (liveMode) peekAuthor.setText(pan.isEmpty() ? "抖音直播" : pan + " · 直播中");
+            else peekAuthor.setText(pan.isEmpty() ? "未知作者" : pan);
+            loadAvatar(nb, peekAvatar);
+            String pti = nb.title == null ? "" : nb.title.trim();
+            if (liveMode) {
+                String pb = nb.badge == null || nb.badge.isEmpty() ? "直播" : nb.badge;
+                peekTitle.setText("直播 · " + pb + (pti.isEmpty() ? "" : "\n" + pti));
+            } else peekTitle.setText(pti);
+            // the neighbour's own 很赞 / 评论 (counts + liked state) so they slide in with the right clip
+            peekLikeIcon.setActive(store.isLiked(nb.key()));
+            refreshPeekCounts(nb);
+            peekLikeBar.setVisibility(VISIBLE);
+            if (nb.coverUrl != null && !nb.coverUrl.isEmpty()) ImageLoader.load(nb.coverUrl, peekCover, coverHeaders());
+            else peekCover.setImageDrawable(null);
+        } else {
+            peekCover.setImageDrawable(null);
+            peekAuthor.setText("");
+            if (peekAvatar != null) { peekAvatar.setTag(""); peekAvatar.setImageResource(com.sanhe.sv.R.drawable.ic_default_avatar); }
+            peekTitle.setText("");
+            peekLikeIcon.setActive(false);
+            refreshPeekCounts(null);
+            peekLikeBar.setVisibility(INVISIBLE);
+            if (up && mgr.loading) {
+                // next batch on its way: spinner badge only, no words
+                peekHintWanted = false;
+                peekHint.setVisibility(GONE);
+                peekLoadBadge.setVisibility(VISIBLE);
+            } else {
+                peekLoadBadge.setVisibility(GONE);
+                peekHintWanted = true;
+                peekHint.setVisibility(landscapeNow ? GONE : VISIBLE);
+                if (up) {
+                    if (mgr.error != null) peekHint.setText("加载失败\n松手重试");
+                    else if (mgr.ended) peekHint.setText("暂时没有更多了\n松手刷新");
+                    else peekHint.setText("松手加载下一个");
+                } else {
+                    peekHint.setText("已经是第一个了");
+                }
+            }
+        }
+    }
+
+    private void updateDrag(float dy) {
+        int h = getHeight();
+        if (h <= 0) return;
+        boolean up = dy < 0;
+        if (!peekPrepared || up != peekUp) preparePeek(up);
+        float ty = dy;
+        boolean can = up ? mgr.hasNext() : mgr.hasPrev();
+        if (!can) ty *= 0.32f;                       // rubber band at the ends
+        if (ty < -h) ty = -h;
+        if (ty > h) ty = h;
+        content.setTranslationY(ty);
+        peekLayer.setTranslationY(up ? ty + h : ty - h);
+    }
+
+    private void resetPosition() {
+        content.setTranslationY(0);
+        peekLayer.setTranslationY(getHeight());
+        peekPrepared = false;
+        peekCover.setImageDrawable(null);
+        peekAuthor.setText("");
+        peekTitle.setText("");
+        peekLikeBar.setVisibility(INVISIBLE);
+        peekHintWanted = false;
+        peekHint.setVisibility(GONE);
+        peekLoadBadge.setVisibility(GONE);
+    }
+
+    /** Slide the current page out and bring the neighbour (already rendered in peekLayer) in. */
+    private void animateCommit(final int dir) {
+        final int h = getHeight();
+        if (h <= 0) { commitMove(dir); return; }
+        animating = true;
+        DecelerateInterpolator dec = new DecelerateInterpolator(1.8f);
+        content.animate().cancel();
+        peekLayer.animate().cancel();
+        content.animate().translationY(dir < 0 ? -h : h).setDuration(240).setInterpolator(dec)
+                .withEndAction(new Runnable() { @Override public void run() {
+                    animating = false;
+                    commitMove(dir);
+                }}).start();
+        peekLayer.animate().translationY(0).setDuration(240).setInterpolator(dec).start();
+    }
+
+    private void commitMove(int dir) {
+        content.animate().cancel();
+        peekLayer.animate().cancel();
+        if (dir < 0) mgr.next(); else mgr.prev();
+        userPaused = false;
+        showingKey = null;               // force rebind to the new clip
+        resetPosition();
+        render();
+        refreshPrefetch();
+        // v3.2: live rooms never load ahead — the next batch is only requested in settle()/goNext()
+        // when the viewer actually swipes up from the last queued room.
+        if (dir < 0 && !mgr.manual) mgr.ensurePrefetch();
+    }
+
+    /** Ease back to the current clip (with a little overshoot bounce). */
+    private void springBack() {
+        final int h = getHeight();
+        if (h <= 0) { resetPosition(); return; }
+        animating = true;
+        final float toPeek = peekUp ? h : -h;
+        OvershootInterpolator ov = new OvershootInterpolator(1.2f);
+        content.animate().cancel();
+        peekLayer.animate().cancel();
+        content.animate().translationY(0).setDuration(260).setInterpolator(ov)
+                .withEndAction(new Runnable() { @Override public void run() {
+                    animating = false;
+                    resetPosition();
+                }}).start();
+        peekLayer.animate().translationY(toPeek).setDuration(260).setInterpolator(ov).start();
+    }
+
+    private void settle(float vy) {
+        int h = getHeight();
+        if (h <= 0) { resetPosition(); return; }
+        float off = content.getTranslationY();
+        if (Math.abs(off) < 1f) { resetPosition(); return; }
+        boolean up = off < 0;
+        float dist = Math.abs(off);
+        float fling = 900f;                                   // px / s
+        boolean commit = dist > h * 0.16f || (up ? vy < -fling : vy > fling);
+        if (up && vy > fling) commit = false;                 // flicked back
+        if (!up && vy < -fling) commit = false;
+        if (!commit) { springBack(); return; }
+        if (up) {
+            if (mgr.hasNext()) {
+                animateCommit(-1);
+            } else {
+                // nothing loaded in that direction yet: keep the placeholder revealed
+                // while the next batch loads, then glide on to it automatically.
+                pendingAdvance = true;
+                if (!mgr.loading) {
+                    if (mgr.error != null || mgr.ended) mgr.retry();
+                    else if (mgr.manual) mgr.demandMore();
+                    else mgr.ensurePrefetch();
+                }
+                springBack();
+            }
+        } else {
+            if (mgr.hasPrev()) animateCommit(1); else springBack();
+        }
+    }
+
+    // ---------------- long-press copy (v3.3) ----------------
+    private float lpX = 0, lpY = 0;
+    private boolean lpFired = false;
+    private MotionEvent lpDownEv = null;
+    private final Runnable lpRun = new Runnable() { @Override public void run() {
+        if (lpFired || !visible || dragging) return;
+        String text = null;
+        if (titleView != null && titleView.getVisibility() == VISIBLE && pointIn(titleView, lpX, lpY)) {
+            text = plain(titleView.getText());
+        } else if (authorRow != null && authorRow.getVisibility() == VISIBLE && pointIn(authorRow, lpX, lpY)) {
+            text = plain(authorView.getText());
+        }
+        if (text == null || text.isEmpty()) return;
+        lpFired = true;
+        copyText(text);
+        try { performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS); } catch (Throwable ignored) {}
+        // drop the child's press so neither the author-page click nor the pause tap fires on finger-up
+        if (lpDownEv != null) {
+            try {
+                MotionEvent cancel = MotionEvent.obtain(lpDownEv);
+                cancel.setAction(MotionEvent.ACTION_CANCEL);
+                sendCancelToChild(cancel);
+                cancel.recycle();
+            } catch (Throwable ignored) {}
+        }
+    }};
+
+    private void sendCancelToChild(MotionEvent cancel) { super.dispatchTouchEvent(cancel); }
+
+    private static String plain(CharSequence cs) {
+        if (cs == null) return "";
+        String t = cs.toString().trim();
+        return t;
+    }
+
+    private boolean pointIn(View v, float x, float y) {
+        if (v == null) return false;
+        int[] a = new int[2], b = new int[2];
+        v.getLocationInWindow(a);
+        getLocationInWindow(b);
+        float wx = b[0] + x, wy = b[1] + y;
+        return wx >= a[0] && wx <= a[0] + v.getWidth() && wy >= a[1] && wy <= a[1] + v.getHeight();
+    }
+
+    private void copyText(String text) {
+        try {
+            android.content.ClipboardManager cm = (android.content.ClipboardManager) getContext().getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) cm.setPrimaryClip(android.content.ClipData.newPlainText("text", text));
+            toast("文字已复制");
+        } catch (Throwable t) {
+            toast("复制失败");
+        }
+    }
+
+    private void cancelLp() {
+        removeCallbacks(lpRun);
+        if (lpDownEv != null) { try { lpDownEv.recycle(); } catch (Throwable ignored) {} lpDownEv = null; }
+    }
+
+    @Override public boolean dispatchTouchEvent(MotionEvent e) {
+        final int action = e.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            cancelLp();
+            lpFired = false;
+            lpX = e.getX(); lpY = e.getY();
+            lpDownEv = MotionEvent.obtain(e);
+            if (visible) {
+                postDelayed(lpRun, ViewConfiguration.getLongPressTimeout() + 60);
+            }
+        } else if (action == MotionEvent.ACTION_MOVE) {
+            if (!lpFired && (Math.abs(e.getX() - lpX) > touchSlop || Math.abs(e.getY() - lpY) > touchSlop)) cancelLp();
+        } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            cancelLp();
+            if (lpFired) {
+                lpFired = false;
+                if (action == MotionEvent.ACTION_UP) return true;   // swallow: no click / pause after a copy
+            }
+        } else if (action == MotionEvent.ACTION_POINTER_DOWN) {
+            cancelLp();                                            // second finger = pinch, not a copy
+        }
+        return super.dispatchTouchEvent(e);
+    }
+
+    // ---------------- gestures ----------------
+    @Override public boolean onInterceptTouchEvent(MotionEvent e) {
+        if (e.getPointerCount() >= 2) return true;         // a second finger anywhere = pinch zoom, not a button press
+        return super.onInterceptTouchEvent(e);
+    }
+
+    @Override public boolean onTouchEvent(MotionEvent e) {
+        final int action = e.getActionMasked();
+        // two or more fingers = pinch zoom on the video; never a swipe or a tap
+        if (e.getPointerCount() >= 2) {
+            if (!zooming) {
+                zooming = true;
+                lastSpan = 0f;
+                pendingAdvance = false;
+                if (dragging) { dragging = false; resetPosition(); }
+                if (vt != null) { vt.recycle(); vt = null; }
+            }
+            if (animating) return true;
+            if (peekPrepared) resetPosition();
+            pinchTouch(e);
+            return true;
+        }
+        if (zooming) {
+            // one finger already lifted (or left over): swallow the rest of this gesture until everything is up
+            lastSpan = 0f;
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) zooming = false;
+            return true;
+        }
+        if (action == MotionEvent.ACTION_DOWN) {
+            if (animating) return true;                    // let the settle animation finish
+            downX = e.getX(); downY = e.getY(); downT = System.currentTimeMillis();
+            dragging = false;
+            pendingAdvance = false;
+            if (vt == null) vt = VelocityTracker.obtain();
+            vt.clear();
+            vt.addMovement(e);
+            return true;
+        }
+        if (action == MotionEvent.ACTION_MOVE) {
+            if (vt != null) vt.addMovement(e);
+            if (animating) return true;
+            float dx = e.getX() - downX, dy = e.getY() - downY;
+            if (!dragging && Math.abs(dy) > touchSlop && Math.abs(dy) > Math.abs(dx) * 1.2f) {
+                dragging = true;
+                peekPrepared = false;
+                if (userPaused) { resumeFromPause(); }
+            }
+            if (dragging) updateDrag(dy);
+            return true;
+        }
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            float dx = e.getX() - downX, dy = e.getY() - downY;
+            long dt = System.currentTimeMillis() - downT;
+            float vy = 0;
+            if (vt != null) {
+                vt.addMovement(e);
+                vt.computeCurrentVelocity(1000);
+                vy = vt.getYVelocity();
+                vt.recycle();
+                vt = null;
+            }
+            if (dragging) {
+                dragging = false;
+                if (action == MotionEvent.ACTION_CANCEL) springBack(); else settle(vy);
+            } else if (action == MotionEvent.ACTION_UP) {
+                if (Math.abs(dx) < touchSlop && Math.abs(dy) < touchSlop && dt < 350) {
+                    if (mgr.current() != null) togglePause();
+                }
+            }
+            return true;
+        }
+        return super.onTouchEvent(e);
+    }
+
+    private void togglePause() {
+        if (mobileAsking) return;
+        if (userPaused && mobileBlocked) {
+            // paused by the mobile-data guard: tapping play asks again
+            userPaused = false;
+            pausedByGate = false;
+            if (NetState.isMobile(getContext())) { askMobile(); return; }
+            mobileBlocked = false;
+            resumeFromPause();
+            return;
+        }
+        if (userPaused) resumeFromPause(); else pauseByUser();
+    }
+
+    /** Paused: no caption at the bottom, just a translucent play badge in the middle of the clip. */
+    private void pauseByUser() {
+        userPaused = true;
+        video.pause();
+        moreText.setVisibility(GONE);
+        updateLoadingBadge();
+        updatePauseUi();
+        if (playOverlay.getVisibility() == VISIBLE) {
+            playOverlay.setScaleX(0.6f); playOverlay.setScaleY(0.6f); playOverlay.setAlpha(0f);
+            playOverlay.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(180)
+                    .setInterpolator(new DecelerateInterpolator(2f)).start();
+        }
+    }
+
+    private void resumeFromPause() {
+        if (blocked()) return;
+        userPaused = false;
+        playOverlay.animate().cancel();
+        updatePauseUi();
+        video.play();
+        refreshMoreText();
+        updateLoadingBadge();
+    }
+
+    /**
+     * v3.0: pause mark follows the same rule as the loading spinner — in portrait on the host's
+     * bottom platform-icon row (on the selected icon) instead of the middle of the picture;
+     * landscape hides that row, so the badge sits bottom-centre there. Pages without the row
+     * (author / search / dialog) also use the bottom-centre spot.
+     */
+    private void updatePauseUi() {
+        boolean paused = userPaused && mgr != null && mgr.current() != null;
+        boolean hostSlot = host != null && host.showsLoadingInIconBar() && !landscapeNow;
+        if (host != null) host.onPausedState(visible && paused && !landscapeNow);
+        if (playOverlay == null) return;
+        if (paused && !hostSlot) {
+            LayoutParams polp = (LayoutParams) playOverlay.getLayoutParams();
+            polp.gravity = landscapeNow ? Gravity.CENTER : (Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+            polp.topMargin = 0;
+            polp.bottomMargin = landscapeNow ? 0 : (bottomInset + dp(16));
+            playOverlay.setLayoutParams(polp);
+            playOverlay.setVisibility(VISIBLE);
+        } else {
+            playOverlay.setVisibility(GONE);
+        }
+    }
+
+    private void setPausedUi(boolean paused) {
+        updatePauseUi();
+    }
+
+    public void goNext() {
+        if (animating || dragging) return;
+        if (mgr.hasNext()) {
+            preparePeek(true);
+            content.setTranslationY(0);
+            peekLayer.setTranslationY(getHeight());
+            animateCommit(-1);
+            return;
+        }
+        if (mgr.loading) return;
+        // nothing loaded ahead yet: show the spinner badge and glide on automatically once it arrives
+        pendingAdvance = true;
+        if (mgr.manual && mgr.error == null && !mgr.ended) mgr.demandMore(); else mgr.retry();
+        updateLoadingBadge();
+        render();
+    }
+
+    public void goPrev() {
+        if (animating || dragging) return;
+        if (mgr.hasPrev()) {
+            preparePeek(false);
+            content.setTranslationY(0);
+            peekLayer.setTranslationY(getHeight());
+            animateCommit(1);
+        }
+    }
+
+    // ---------------- actions ----------------
+    private void doLike() {
+        final Item it = mgr.current(); if (it == null) { if ("xhs".equals(platform)) toast("小红书暂未开放"); return; }
+        boolean liked = store.toggleLike(it);
+        likeIcon.setActive(liked);
+        refreshCounts(it);
+        if (liked) {
+            popIcon(likeIcon, likeIcon.getParent() instanceof View ? (View) likeIcon.getParent() : likeIcon, 1.45f);
+            burstFrom(likeIcon, true);
+            toast("已赞，后面会多推类似的");
+        } else {
+            View cell = likeIcon.getParent() instanceof View ? (View) likeIcon.getParent() : likeIcon;
+            cell.animate().cancel(); cell.setScaleX(1f); cell.setScaleY(1f);
+            toast("已取消赞");
+        }
+    }
+
+    private void doDislike() {
+        final Item it = mgr.current(); if (it == null) { if ("xhs".equals(platform)) toast("小红书暂未开放"); return; }
+        store.markDislike(it);
+        dislikeIcon.setActive(true);
+        likeIcon.setActive(false);
+        popIcon(dislikeIcon, dislikeIcon.getParent() instanceof View ? (View) dislikeIcon.getParent() : dislikeIcon, 1.5f);
+        burstFrom(dislikeIcon, false);
+        toast("垃圾！不再推这个作者和话题");
+        main.postDelayed(new Runnable() { @Override public void run() {
+            if (mgr.current() == it) goNext();
+        }}, 320);
+    }
+
+    /** Quick pop-out / spring-back on the tapped button, plus a playful wiggle. */
+    private void popIcon(final IconView icon, final View cell, final float peak) {
+        icon.setPivotX(icon.getWidth() / 2f);
+        icon.setPivotY(icon.getHeight() / 2f);
+        cell.setPivotX(cell.getWidth() / 2f);
+        cell.setPivotY(cell.getHeight() / 2f);
+        cell.animate().cancel();
+        cell.setScaleX(0.72f); cell.setScaleY(0.72f);
+        cell.animate().scaleX(peak).scaleY(peak).setDuration(130)
+                .setInterpolator(new DecelerateInterpolator(2f))
+                .withEndAction(new Runnable() { @Override public void run() {
+                    cell.animate().scaleX(1f).scaleY(1f).setDuration(260)
+                            .setInterpolator(new OvershootInterpolator(2.6f)).start();
+                }}).start();
+        icon.animate().cancel();
+        icon.setRotation(0f);
+        float wig = "xhs".equals(platform) ? 0f : 10f;
+        if (wig > 0) {
+            icon.animate().rotationBy(-wig).setDuration(70).withEndAction(new Runnable() { @Override public void run() {
+                icon.animate().rotationBy(wig * 2).setDuration(110).withEndAction(new Runnable() { @Override public void run() {
+                    icon.animate().rotationBy(-wig).setDuration(90).withEndAction(new Runnable() { @Override public void run() {
+                        icon.setRotation(0f);
+                    }}).start();
+                }}).start();
+            }}).start();
+        }
+    }
+
+    /** Spray hearts (like) or brown blobs (dislike) from the centre of the tapped icon. */
+    private void burstFrom(View anchor, boolean like) {
+        if (burstView == null) return;
+        int[] a = new int[2], b = new int[2];
+        anchor.getLocationInWindow(a);
+        burstView.getLocationInWindow(b);
+        float cx = a[0] - b[0] + anchor.getWidth() / 2f;
+        float cy = a[1] - b[1] + anchor.getHeight() / 2f;
+        burstView.burst(cx, cy, like);
+    }
+
+    /** "很赞" / "评论" show the real number when the feed gave us one (> 0), otherwise the plain word. */
+    private void refreshCounts(Item it) { applyCounts(likeLabel, commentLabel, it); }
+    private void refreshPeekCounts(Item it) { applyCounts(peekLikeLabel, peekCommentLabel, it); }
+
+    private void applyCounts(TextView lk, TextView cm, Item it) {
+        if (lk != null) {
+            long n = it == null ? -1 : it.diggCount;
+            if (n > 0) {
+                if (it != null && store.isLiked(it.key())) n += 1;
+                lk.setText(fmtCount(n));
+            } else {
+                lk.setText("很赞");
+            }
+        }
+        if (cm != null) {
+            long n = it == null ? -1 : it.commentCount;
+            cm.setText(n > 0 ? fmtCount(n) : "评论");
+        }
+    }
+
+    /** 345 -> "345", 12345 -> "1.2万", 123456789 -> "1.2亿". */
+    static String fmtCount(long n) {
+        if (n < 10000) return String.valueOf(n);
+        if (n < 100000000L) return trimZero(n / 10000.0) + "万";
+        return trimZero(n / 100000000.0) + "亿";
+    }
+
+    private static String trimZero(double v) {
+        String s = String.format(java.util.Locale.US, "%.1f", v);
+        if (s.endsWith(".0")) s = s.substring(0, s.length() - 2);
+        return s;
+    }
+
+    private void doComment() {
+        if (!"dy".equals(platform) || liveMode) return;         // 快手 / B站评论暂未接入，入口已去掉；直播也没有评论
+        final Item it = mgr.current();
+        if (it == null) {
+            if ("xhs".equals(platform)) toast("小红书暂未开放");
+            return;
+        }
+        if (it.commentCount == 0) { toast("这条还没有评论"); return; }
+        CommentsDialog.show(getContext(), platform, it, dyApi, ksApi);
+    }
+
+    private void toast(String s) { Toast.makeText(getContext(), s, Toast.LENGTH_SHORT).show(); }
+}

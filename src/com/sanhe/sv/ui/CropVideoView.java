@@ -1,0 +1,313 @@
+package com.sanhe.sv.ui;
+
+import android.content.Context;
+import android.graphics.Matrix;
+import android.graphics.SurfaceTexture;
+import android.media.AudioManager;
+import android.media.MediaPlayer;
+import android.net.Uri;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.Surface;
+import android.view.TextureView;
+import android.view.View;
+
+import java.util.Map;
+
+/**
+ * Full-screen fitted player built on TextureView + MediaPlayer.
+ *
+ * IMPORTANT: this view is NEVER made INVISIBLE/GONE while a clip is loading.
+ * An invisible TextureView does not deliver onSurfaceTextureUpdated / rendering callbacks
+ * (this was the v1.4/v1.5 "cover never goes away, nothing plays" bug), so the previous
+ * clip's frame is hidden with a plain black overlay (frameMask, owned by FeedPage) instead.
+ */
+public class CropVideoView extends TextureView implements TextureView.SurfaceTextureListener {
+    public interface Listener {
+        void onReady();                 // prepared, playback about to start
+        void onBuffering(boolean buffering);
+        void onError(String message);
+        void onFirstFrame();            // the new clip has actually painted (or is about to paint) its first frame
+        void onVideoSize(int w, int h); // picture size of the current clip is known / changed (for the rotation policy)
+        default void onCompletion() {}  // v3.3: playback reached the end (never fires while looping)
+    }
+
+    private MediaPlayer player;
+    private Surface surface;            // kept so it can be released with the player
+    private String url;
+    private Map<String, String> headers;
+    private Listener listener;
+    private boolean surfaceReady = false;
+    private boolean prepared = false;
+    private boolean wantPlay = false;
+    private boolean released = false;
+    private boolean frameFired = false;  // onFirstFrame already reported for the current source
+    private boolean looping = true;      // v3.3: live rooms never loop
+    private int videoW = 0, videoH = 0;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private Runnable progressTick;
+    /** If the player says "prepared + started" but no frame callback arrives within this delay, treat it as first frame anyway. */
+    private static final long FIRST_FRAME_FALLBACK_MS = 900;
+
+    // pinch zoom state: zoomM is an extra view-space transform composed on top of the fit matrix
+    public static final float MIN_ZOOM = 1f, MAX_ZOOM = 5f;
+    private final Matrix zoomM = new Matrix();
+    private float zoom = 1f;
+
+    public CropVideoView(Context c) {
+        super(c);
+        setSurfaceTextureListener(this);
+        setOpaque(true);
+        setVisibility(View.VISIBLE);
+    }
+
+    private final Runnable fallbackFrame = new Runnable() { @Override public void run() {
+        if (player != null && prepared && wantPlay) fireFirstFrame();
+    }};
+
+    private final Runnable tick = new Runnable() {
+        @Override public void run() {
+            if (player == null || !prepared) return;
+            if (progressTick != null) progressTick.run();
+            main.postDelayed(this, 200);
+        }
+    };
+
+    public void setListener(Listener l) { this.listener = l; }
+
+    /** v3.3: loop short clips (default) or stop at the end (live rooms). */
+    public void setLooping(boolean b) { looping = b; try { if (player != null) player.setLooping(b); } catch (Throwable ignored) {} }
+
+    public void setSource(String url, Map<String, String> headers) {
+        this.url = url;
+        this.headers = headers;
+        prepared = false; frameFired = false; videoW = 0; videoH = 0;
+        resetZoom();                    // every new clip starts back at 1x
+        releasePlayer();
+        wantPlay = true;                // play as soon as the new source is ready (FeedPage pauses on hide)
+        // NOTE: visibility is intentionally left VISIBLE; the black frameMask in FeedPage
+        // covers the old frame until onFirstFrame arrives.
+        // v3.2 flash fix: the TextureView keeps the PREVIOUS clip's last buffer until the new
+        // player paints. Make the view fully transparent for that window (alpha 0 still receives
+        // frames, unlike INVISIBLE/GONE) so a stale frame of another clip can never show up,
+        // and let fireFirstFrame() bring it back the moment the new picture is really there.
+        setAlpha(0f);
+        if (url == null || url.isEmpty()) return;
+        if (!surfaceReady) return;   // will be started from onSurfaceTextureAvailable
+        startPlayer();
+    }
+
+    /** True once the current clip has reported its first frame (or the fallback fired). */
+    public boolean hasFrame() { return frameFired; }
+
+    /** True when the loaded clip is a landscape video (wider than tall). False until its size is known. */
+    public boolean isLandscape() { return videoW > 0 && videoH > 0 && videoW > videoH; }
+
+    public void play() {
+        wantPlay = true;
+        if (player == null) {
+            // surface was recreated (or not ready yet) while this clip is the current one: (re)start it
+            if (url != null && surfaceReady && !released) startPlayer();
+            return;
+        }
+        try { if (prepared && !player.isPlaying()) player.start(); } catch (Throwable ignored) {}
+    }
+
+    public void pause() {
+        wantPlay = false;
+        try { if (player != null && prepared && player.isPlaying()) player.pause(); } catch (Throwable ignored) {}
+    }
+
+    public boolean isPlaying() {
+        try { return player != null && prepared && player.isPlaying(); } catch (Throwable e) { return false; }
+    }
+
+    /** Called on the main thread roughly every 200 ms while this clip is loaded. */
+    public void setProgressListener(Runnable tick) { this.progressTick = tick; }
+
+    public int getDurationMs() {
+        try { return player != null && prepared ? player.getDuration() : 0; } catch (Throwable e) { return 0; }
+    }
+
+    public int getPositionMs() {
+        try { return player != null && prepared ? player.getCurrentPosition() : 0; } catch (Throwable e) { return 0; }
+    }
+
+    public void stop() {
+        wantPlay = false;
+        releasePlayer();
+        prepared = false; frameFired = false; videoW = 0; videoH = 0;
+    }
+
+    private void releasePlayer() {
+        final MediaPlayer p = player;
+        player = null;
+        main.removeCallbacks(fallbackFrame);
+        main.removeCallbacks(tick);
+        if (p != null) {
+            try { p.setOnPreparedListener(null); p.setOnErrorListener(null); p.setOnInfoListener(null); p.setOnVideoSizeChangedListener(null); p.setOnBufferingUpdateListener(null); } catch (Throwable ignored) {}
+            try { if (prepared) p.stop(); } catch (Throwable ignored) {}
+            try { p.release(); } catch (Throwable ignored) {}
+        }
+        final Surface s = surface;
+        surface = null;
+        if (s != null) { try { s.release(); } catch (Throwable ignored) {} }
+    }
+
+    private void startPlayer() {
+        if (released || url == null || !surfaceReady) return;
+        releasePlayer();
+        prepared = false; frameFired = false;
+        try {
+            MediaPlayer mp = new MediaPlayer();
+            player = mp;
+            mp.setAudioStreamType(AudioManager.STREAM_MUSIC);
+            mp.setLooping(looping);
+            if (headers != null && !headers.isEmpty()) mp.setDataSource(getContext(), Uri.parse(url), headers);
+            else mp.setDataSource(getContext(), Uri.parse(url));
+            SurfaceTexture st = getSurfaceTexture();
+            if (st != null) {
+                Surface s = new Surface(st);
+                surface = s;
+                mp.setSurface(s);
+            }
+            mp.setOnVideoSizeChangedListener(new MediaPlayer.OnVideoSizeChangedListener() {
+                @Override public void onVideoSizeChanged(MediaPlayer m, int w, int h) {
+                    if (w <= 0 || h <= 0) return;
+                    videoW = w; videoH = h; applyCrop();
+                    if (listener != null) listener.onVideoSize(w, h);
+                }
+            });
+            mp.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
+                @Override public void onPrepared(MediaPlayer m) {
+                    prepared = true;
+                    try { if (m.getVideoWidth() > 0) { videoW = m.getVideoWidth(); videoH = m.getVideoHeight(); } } catch (Throwable ignored) {}
+                    applyCrop();
+                    if (wantPlay) { try { m.start(); } catch (Throwable ignored) {} }
+                    // Safety net: if the rendering callback never arrives shortly after start,
+                    // reveal the surface anyway so the UI can never stay stuck on the spinner.
+                    main.removeCallbacks(fallbackFrame);
+                    if (wantPlay) main.postDelayed(fallbackFrame, FIRST_FRAME_FALLBACK_MS);
+                    main.removeCallbacks(tick);
+                    main.post(tick);
+                    if (listener != null) listener.onReady();
+                }
+            });
+            mp.setOnInfoListener(new MediaPlayer.OnInfoListener() {
+                @Override public boolean onInfo(MediaPlayer m, int what, int extra) {
+                    if (what == MediaPlayer.MEDIA_INFO_BUFFERING_START) { if (listener != null) listener.onBuffering(true); }
+                    else if (what == MediaPlayer.MEDIA_INFO_BUFFERING_END) { if (listener != null) listener.onBuffering(false); }
+                    else if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) { fireFirstFrame(); }
+                    return false;
+                }
+            });
+            mp.setOnCompletionListener(new MediaPlayer.OnCompletionListener() {
+                @Override public void onCompletion(MediaPlayer m) {
+                    if (looping) return;
+                    if (listener != null) listener.onCompletion();
+                }
+            });
+            mp.setOnErrorListener(new MediaPlayer.OnErrorListener() {
+                @Override public boolean onError(MediaPlayer m, int what, int extra) {
+                    prepared = false;
+                    main.removeCallbacks(tick);
+                    main.removeCallbacks(fallbackFrame);
+                    if (listener != null) listener.onError("视频播放出错 (" + what + "/" + extra + ")");
+                    return true;
+                }
+            });
+            mp.prepareAsync();
+        } catch (Throwable t) {
+            if (listener != null) listener.onError("视频播放出错：" + (t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage()));
+        }
+    }
+
+    private void fireFirstFrame() {
+        if (frameFired) return;
+        frameFired = true;
+        setAlpha(1f);                 // v3.2: reveal the surface only now that the new clip is on it
+        main.removeCallbacks(fallbackFrame);
+        if (listener != null) listener.onFirstFrame();
+    }
+
+    private void applyCrop() {
+        int w = getWidth(), h = getHeight();
+        if (w <= 0 || h <= 0 || videoW <= 0 || videoH <= 0) return;
+        // Fit inside the screen (letterbox): never crop the picture.
+        // Portrait clips fit by height, landscape clips fit by width; the rest of the
+        // screen stays black so the whole frame is visible.
+        float sx = (float) w / videoW, sy = (float) h / videoH;
+        float s = Math.min(sx, sy);
+        Matrix m = new Matrix();
+        m.setScale(videoW * s / w, videoH * s / h, w / 2f, h / 2f);
+        if (zoom > MIN_ZOOM) m.postConcat(zoomM);     // pinch zoom on top of the fitted frame
+        setTransform(m);
+    }
+
+    /** Current pinch zoom factor (1 = original size, up to 5). */
+    public float getZoom() { return zoom; }
+
+    public boolean isZoomed() { return zoom > MIN_ZOOM + 0.001f; }
+
+    /**
+     * Apply one pinch step: scale the picture about the focal point (view coordinates, px).
+     * factor > 1 zooms in, < 1 zooms out; the result is clamped to [1x, 5x] and kept
+     * after the fingers lift (no auto snap-back).
+     */
+    public void applyZoomGesture(float focusX, float focusY, float factor) {
+        if (!(factor > 0f) || Float.isNaN(factor) || Float.isInfinite(factor)) return;
+        float target = zoom * factor;
+        if (target < MIN_ZOOM) target = MIN_ZOOM;
+        if (target > MAX_ZOOM) target = MAX_ZOOM;
+        float df = target / zoom;
+        if (Math.abs(df - 1f) < 0.0005f) return;
+        if (target <= MIN_ZOOM + 0.0001f) { resetZoom(); return; }
+        Matrix z = new Matrix();
+        z.setScale(df, df, focusX, focusY);
+        zoomM.postConcat(z);
+        zoom = target;
+        applyCrop();
+    }
+
+    /** Back to the original fitted size. */
+    public void resetZoom() {
+        boolean had = zoom != MIN_ZOOM || !zoomM.isIdentity();
+        zoom = MIN_ZOOM;
+        zoomM.reset();
+        if (had) applyCrop();
+    }
+
+    @Override protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+        super.onSizeChanged(w, h, oldw, oldh);
+        applyCrop();
+    }
+
+    @Override public void onSurfaceTextureAvailable(SurfaceTexture surfaceTexture, int width, int height) {
+        surfaceReady = true;
+        if (url != null && player == null && wantPlay) startPlayer();
+        else applyCrop();
+    }
+
+    @Override public void onSurfaceTextureSizeChanged(SurfaceTexture surfaceTexture, int width, int height) { applyCrop(); }
+
+    @Override public boolean onSurfaceTextureDestroyed(SurfaceTexture surfaceTexture) {
+        surfaceReady = false;
+        releasePlayer();
+        prepared = false;
+        return true;
+    }
+
+    @Override public void onSurfaceTextureUpdated(SurfaceTexture surfaceTexture) {
+        // Any buffer update while a prepared player exists proves frames are being drawn.
+        if (!frameFired && player != null && prepared) fireFirstFrame();
+    }
+
+    public void destroy() {
+        released = true;
+        wantPlay = false;
+        progressTick = null;
+        main.removeCallbacks(tick);
+        main.removeCallbacks(fallbackFrame);
+        releasePlayer();
+    }
+}

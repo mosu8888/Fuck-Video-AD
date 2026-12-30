@@ -1,0 +1,314 @@
+package com.sanhe.sv.data;
+
+import android.content.Context;
+
+import com.sanhe.sv.model.Item;
+import com.sanhe.sv.net.DouyinApi;
+import com.sanhe.sv.net.KsApi;
+import com.sanhe.sv.net.MediaUrls;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * Prefetch cache for one feed (v2.2).
+ *
+ * While a clip is on screen the next one (and, once that is done, the one after it) is
+ * downloaded in the background into cacheDir/vpf_<platform>/<platform>_<id>.mp4, so swiping
+ * up opens it from disk instead of the network.
+ *
+ * Housekeeping: only the current clip and the next two in line may stay on disk. As soon as
+ * the viewer swipes on, every file that is no longer current / next / next-next is deleted.
+ * Leaving the tab stops the downloads and drops the prefetched files (the one being played is
+ * kept until the page goes away). The total size is capped too.
+ */
+public final class Prefetcher {
+    public static final int AHEAD = 2;                                   // prefetch the next 2 clips
+    private static final long MAX_CACHE_BYTES = 160L * 1024 * 1024;      // hard cap for one page's cache dir
+
+    private final Context app;
+    private final String platform;
+    private final File dir;
+    private final Object lock = new Object();
+
+    private final HashSet<String> allowed = new HashSet<>();   // file names that may stay on disk
+    private final HashSet<String> failed = new HashSet<>();    // names that failed this session (no retry loops)
+    private final ArrayList<Item> queue = new ArrayList<>();   // clips waiting to be downloaded (nearest first)
+    private Thread worker;
+    private int gen = 0;
+    private boolean stopped = false;
+    private final boolean disabled;
+
+    public Prefetcher(Context ctx, String platform) { this(ctx, platform, ""); }
+
+    /** v2.5: optional namespace keeps an extra page (author profile) from sharing files with the main tab. */
+    public Prefetcher(Context ctx, String platform, String namespace) {
+        this.app = ctx.getApplicationContext();
+        this.platform = platform;
+        this.disabled = "bv".equals(platform);   // v2.6: B站 clips are 60–250 MB mp4s -> play straight from the CDN, do not cache them
+        String ns = namespace == null ? "" : namespace.trim();
+        this.dir = new File(app.getCacheDir(), "vpf_" + platform + (ns.isEmpty() ? "" : "_" + ns));
+        LocalStream.init(app);                    // v2.5: loopback streaming out of the prefetch dir
+        // leftover files from an earlier run are never useful
+        File[] old = dir.listFiles();
+        if (old != null) for (File f : old) f.delete();
+    }
+
+    private static String fileName(Item it) {
+        String id = it.id == null ? "" : it.id;
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < id.length() && sb.length() < 40; i++) {
+            char c = id.charAt(i);
+            boolean ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
+            sb.append(ok ? c : '_');
+        }
+        if (sb.length() == 0) sb.append(Integer.toHexString(it.key().hashCode()));
+        return it.platform + "_" + sb + ".mp4";
+    }
+
+    /** The finished cache file for this clip, or null when it is not (fully) cached. */
+    public File completed(Item it) {
+        if (it == null) return null;
+        File f = new File(dir, fileName(it));
+        return f.exists() && f.length() > 0 ? f : null;
+    }
+
+    /** v2.5: minimum bytes on disk before the partial file is worth starting playback from. */
+    public static final long MIN_PARTIAL = 160L * 1024;
+
+    /**
+     * v2.5: loopback url streaming this clip out of the file the prefetcher is still downloading,
+     * or null when too little is on disk / the loopback server is not available.
+     */
+    public String streamUrl(Item it) {
+        if (it == null || !LocalStream.ready()) return null;
+        String n = fileName(it);
+        synchronized (lock) {
+            if (failed.contains(n)) return null;
+            File part = new File(dir, n + ".part");
+            if (!part.exists() || part.length() < MIN_PARTIAL) return null;
+            return LocalStream.urlFor(dir, n);
+        }
+    }
+
+    /** Drops a cache file the player could not read, and remembers not to prefetch it again. */
+    public void invalidate(Item it) {
+        if (it == null) return;
+        String n = fileName(it);
+        synchronized (lock) {
+            failed.add(n);
+            LocalStream.markFailed(dir, n);
+            File f = new File(dir, n);
+            if (f.exists()) f.delete();
+        }
+    }
+
+    /**
+     * Called whenever the current clip changes or the queue behind it grows.
+     * Keeps only current + next two files on disk and queues the missing ones for download.
+     */
+    public void setWindow(Item current, List<Item> ahead) {
+        if (disabled) return;
+        synchronized (lock) {
+            stopped = false;
+            HashSet<String> keep = new HashSet<>();
+            if (current != null) keep.add(fileName(current));
+            queue.clear();
+            if (ahead != null) {
+                for (Item it : ahead) {
+                    if (it == null || it.playUrl == null || it.playUrl.isEmpty()) continue;
+                    String n = fileName(it);
+                    if (!keep.add(n)) continue;
+                    if (!new File(dir, n).exists() && !failed.contains(n) && queue.size() < AHEAD) queue.add(it);
+                }
+            }
+            allowed.clear();
+            allowed.addAll(keep);
+            // delete everything the viewer has already swiped past (or that is no longer queued)
+            File[] fs = dir.listFiles();
+            if (fs != null) {
+                for (File f : fs) {
+                    String n = f.getName();
+                    String base = n.endsWith(".part") ? n.substring(0, n.length() - 5) : n;
+                    if (!keep.contains(base)) { f.delete(); LocalStream.forget(dir, base); }
+                }
+            }
+            ensureWorkerLocked();
+            lock.notifyAll();
+        }
+    }
+
+    /** Tab hidden / left: stop downloading and drop the prefetched files, keeping only the one being played. */
+    public void stop(Item keep) {
+        synchronized (lock) {
+            stopped = true;
+            gen++;
+            worker = null;
+            queue.clear();
+            allowed.clear();
+            if (keep != null) allowed.add(fileName(keep));
+            File[] fs = dir.listFiles();
+            if (fs != null) {
+                for (File f : fs) {
+                    String n = f.getName();
+                    String base = n.endsWith(".part") ? n.substring(0, n.length() - 5) : n;
+                    if (!allowed.contains(base)) { f.delete(); LocalStream.forget(dir, base); }
+                }
+            }
+            lock.notifyAll();
+        }
+    }
+
+    /** Page destroyed: drop everything. */
+    public void clearAll() {
+        synchronized (lock) {
+            stopped = true;
+            gen++;
+            worker = null;
+            queue.clear();
+            allowed.clear();
+            failed.clear();
+            File[] fs = dir.listFiles();
+            if (fs != null) for (File f : fs) f.delete();
+            lock.notifyAll();
+        }
+    }
+
+    // ---------------- worker ----------------
+
+    private void ensureWorkerLocked() {
+        if (worker != null || queue.isEmpty() || stopped) return;
+        final int myGen = gen;
+        worker = new Thread(new Runnable() { @Override public void run() { loop(myGen); } }, "pf-" + platform);
+        worker.setDaemon(true);
+        worker.start();
+    }
+
+    private boolean stillWanted(String name, int myGen) {
+        synchronized (lock) { return myGen == gen && !stopped && allowed.contains(name); }
+    }
+
+    private void loop(int myGen) {
+        while (true) {
+            Item task;
+            synchronized (lock) {
+                if (myGen != gen || stopped) return;
+                while (queue.isEmpty()) {
+                    if (myGen != gen || stopped) return;
+                    try { lock.wait(30000); } catch (InterruptedException e) { return; }
+                    if (myGen != gen || stopped) return;
+                    if (queue.isEmpty()) {             // idle for a while: retire, setWindow() starts a fresh worker
+                        if (worker == Thread.currentThread()) worker = null;
+                        return;
+                    }
+                }
+                task = queue.remove(0);
+                String n = fileName(task);
+                if (!allowed.contains(n) || failed.contains(n) || new File(dir, n).exists()) continue;
+            }
+            boolean ok = fetch(task, myGen);
+            synchronized (lock) {
+                if (!ok) failed.add(fileName(task));
+            }
+        }
+    }
+
+    private boolean fetch(Item it, int myGen) {
+        final String name = fileName(it);
+        final File part = new File(dir, name + ".part");
+        final File out = new File(dir, name);
+        List<String> urls = MediaUrls.candidates(it);
+        if (urls.isEmpty()) return false;
+        boolean dy = "dy".equals(it.platform);
+        for (String u : urls) {
+            if (!stillWanted(name, myGen)) { part.delete(); return false; }
+            HttpURLConnection c = null;
+            InputStream in = null;
+            FileOutputStream fo = null;
+            try {
+                c = (HttpURLConnection) new URL(u).openConnection();
+                c.setInstanceFollowRedirects(true);
+                c.setConnectTimeout(10000);
+                c.setReadTimeout(15000);
+                c.setRequestProperty("User-Agent", dy ? DouyinApi.UA : KsApi.UA);
+                c.setRequestProperty("Referer", dy ? "https://www.douyin.com/" : "https://www.kuaishou.com/");
+                c.setRequestProperty("Accept", "*/*");
+                int code = c.getResponseCode();
+                if (code != 200) { c.disconnect(); continue; }
+                String ct = c.getContentType();
+                if (ct != null && ct.toLowerCase(Locale.US).startsWith("text/")) { c.disconnect(); continue; }
+                long len = c.getContentLength();
+                if (len > MAX_CACHE_BYTES) { c.disconnect(); continue; }
+                if (!dir.exists()) dir.mkdirs();
+                LocalStream.total(dir, name, len);                 // v2.5: lets the loopback stream answer Range requests
+                try {
+                    // v2.5: remember the final CDN url behind the play gateway (skips the 302 next time)
+                    URL fin = c.getURL();
+                    if (fin != null && !fin.toString().equals(u)) MediaUrls.rememberDirect(it, fin.toString());
+                } catch (Throwable ignored) {}
+                in = c.getInputStream();
+                fo = new FileOutputStream(part);
+                byte[] buf = new byte[64 * 1024];
+                long total = 0;
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    fo.write(buf, 0, n);
+                    total += n;
+                    if (total > MAX_CACHE_BYTES) throw new IOException("too large");
+                    if (!stillWanted(name, myGen)) throw new IOException("cancelled");
+                }
+                fo.flush();
+                try { fo.close(); } catch (Exception ignored) {}
+                fo = null;
+                try { in.close(); } catch (Exception ignored) {}
+                in = null;
+                if (len > 0 && total != len) throw new IOException("short read");
+                if (total <= 0) throw new IOException("empty");
+                synchronized (lock) {
+                    if (!stillWanted(name, myGen)) { part.delete(); return false; }
+                    if (out.exists()) out.delete();
+                    if (!part.renameTo(out)) throw new IOException("rename failed");
+                    LocalStream.markDone(dir, name);
+                }
+                trim();
+                return true;
+            } catch (Throwable t) {
+                try { if (fo != null) fo.close(); } catch (Exception ignored) {}
+                try { if (in != null) in.close(); } catch (Exception ignored) {}
+                try { if (c != null) c.disconnect(); } catch (Exception ignored) {}
+                try { fo = null; } catch (Exception ignored) {}
+                part.delete();
+                if (!stillWanted(name, myGen)) return false;
+            }
+        }
+        part.delete();
+        LocalStream.markFailed(dir, name);
+        return false;
+    }
+
+    /** Safety net: if the cache dir ever grows past the cap, drop the oldest files (never the active download). */
+    private void trim() {
+        File[] fs = dir.listFiles();
+        if (fs == null) return;
+        long total = 0;
+        for (File f : fs) total += f.length();
+        if (total <= MAX_CACHE_BYTES) return;
+        java.util.Arrays.sort(fs, new java.util.Comparator<File>() {
+            @Override public int compare(File a, File b) { return Long.compare(a.lastModified(), b.lastModified()); }
+        });
+        for (File f : fs) {
+            if (total <= MAX_CACHE_BYTES) break;
+            if (f.getName().endsWith(".part")) continue;
+            long l = f.length();
+            if (f.delete()) total -= l;
+        }
+    }
+}

@@ -1,0 +1,401 @@
+package com.sanhe.sv.ui;
+
+import android.app.Activity;
+import android.content.pm.ActivityInfo;
+import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Bundle;
+import android.text.InputType;
+import android.text.TextUtils;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.View;
+import android.view.Window;
+import android.view.WindowInsets;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+
+import com.sanhe.sv.R;
+import com.sanhe.sv.feed.FeedManager;
+import com.sanhe.sv.model.Item;
+import com.sanhe.sv.net.DouyinApi;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * v2.7: Douyin keyword search page (the magnifier at the top-right of 小抖).
+ *
+ * Results come from the very same web endpoint as the home feed
+ * (/aweme/v1/web/general/search/single/) and are shown in a normal FeedPage, so swiping,
+ * 很赞 / 垃圾 / 我的 / 下载 all behave like the recommendation stream.
+ * As a guest Douyin currently answers status 2483 (login required); that answer is shown
+ * as it is — no made-up results.
+ */
+public class SearchActivity extends Activity implements FeedPage.Host {
+    /** v3.2: which tab's platform to search — "dy" (抖音) / "ks" (快手) / "bv" (B站). */
+    public static final String EXTRA_PLATFORM = "platform";
+    private String platform = "dy";
+    private FrameLayout root;
+    private FeedPage page;
+    private EditText input;
+    private boolean wantLandscape = false;
+    private LinearLayout topBar;
+    // v3.3: B站 search shows a result list first (cover + title + UP主 + 播放/弹幕/时长); tapping a row opens the player
+    private BvSearchList bvList;
+    private String bvKeyword = "";
+    private boolean bvAttached = false;      // list currently in the root (vs. a FeedPage playing on top of it)
+    // v3.3: bottom-centre icon of the current platform (B站 blue TV / 抖音 / 快手); tap = back to list (bv) or close the player
+    private ImageView bottomIcon;
+    private int insetTop = 0, insetBottom = 0, insetLeft = 0, insetRight = 0;
+
+    private int dp(float v) { return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics()); }
+
+    @Override protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+        Window w = getWindow();
+        w.setStatusBarColor(Color.TRANSPARENT);
+        w.setNavigationBarColor(0x33000000);
+        w.getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+
+        root = new FrameLayout(this);
+        root.setBackgroundColor(Color.BLACK);
+        String pf = getIntent() == null ? null : getIntent().getStringExtra(EXTRA_PLATFORM);
+        if ("ks".equals(pf) || "bv".equals(pf) || "dy".equals(pf)) platform = pf;
+
+        // floating header: big back arrow + keyword box + 搜索
+        topBar = new LinearLayout(this);
+        topBar.setOrientation(LinearLayout.HORIZONTAL);
+        topBar.setGravity(Gravity.CENTER_VERTICAL);
+        topBar.setPadding(dp(4), dp(4), dp(6), dp(4));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setShape(GradientDrawable.RECTANGLE);
+        bg.setColor(0x66000000);
+        bg.setCornerRadius(dp(22));
+        topBar.setBackground(bg);
+
+        TextView back = new TextView(this);
+        back.setText("‹");
+        back.setTextColor(Color.WHITE);
+        back.setTextSize(TypedValue.COMPLEX_UNIT_SP, 30);
+        back.setPadding(dp(10), 0, dp(8), dp(2));
+        back.setContentDescription("返回");
+        back.setClickable(true);
+        back.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { finish(); } });
+        topBar.addView(back);
+
+        input = new EditText(this);
+        input.setHint("ks".equals(platform) ? "搜索快手视频" : ("bv".equals(platform) ? "搜索B站视频" : "搜索抖音视频"));
+        input.setHintTextColor(0x99FFFFFF);
+        input.setTextColor(Color.WHITE);
+        input.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        input.setSingleLine(true);
+        input.setInputType(InputType.TYPE_CLASS_TEXT);
+        input.setBackground(null);
+        input.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
+        input.setOnEditorActionListener(new TextView.OnEditorActionListener() {
+            @Override public boolean onEditorAction(TextView v, int actionId, android.view.KeyEvent ev) {
+                doSearch();
+                return true;
+            }
+        });
+        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        topBar.addView(input, ilp);
+
+        TextView go = new TextView(this);
+        go.setText("搜索");
+        go.setTextColor(Color.WHITE);
+        go.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        go.setPadding(dp(14), dp(8), dp(14), dp(8));
+        go.setClickable(true);
+        GradientDrawable gbg = new GradientDrawable();
+        gbg.setShape(GradientDrawable.RECTANGLE);
+        gbg.setColor(0x33FFFFFF);
+        gbg.setCornerRadius(dp(16));
+        go.setBackground(gbg);
+        go.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { doSearch(); } });
+        topBar.addView(go);
+
+        FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT);
+        blp.gravity = Gravity.TOP | Gravity.START;
+        blp.leftMargin = dp(10);
+        blp.rightMargin = dp(10);
+        blp.topMargin = dp(8);
+        root.addView(topBar, blp);
+
+        root.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
+            @Override public WindowInsets onApplyWindowInsets(View v, WindowInsets in) {
+                int t, b, l, r;
+                if (android.os.Build.VERSION.SDK_INT >= 30) {
+                    android.graphics.Insets ins = in.getInsets(WindowInsets.Type.systemBars());
+                    t = ins.top; b = ins.bottom; l = ins.left; r = ins.right;
+                } else {
+                    t = in.getSystemWindowInsetTop(); b = in.getSystemWindowInsetBottom();
+                    l = in.getSystemWindowInsetLeft(); r = in.getSystemWindowInsetRight();
+                }
+                insetTop = t; insetBottom = b; insetLeft = l; insetRight = r;
+                if (page != null) page.setInsets(t, b, l, r);
+                if (bvList != null) {
+                    bvList.setHeaderTopPad(t + dp(62));
+                    bvList.setListBottomPad(b + dp(76));
+                }
+                FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) topBar.getLayoutParams();
+                lp.topMargin = t + dp(8);
+                lp.leftMargin = l + dp(10);
+                lp.rightMargin = r + dp(10);
+                topBar.setLayoutParams(lp);
+                return in;
+            }
+        });
+
+        // v3.3 bottom-centre platform icon
+        bottomIcon = new ImageView(this);
+        bottomIcon.setImageResource("bv".equals(platform) ? R.drawable.ic_tab_bilibili
+                : ("ks".equals(platform) ? R.drawable.ic_tab_kuaishou : R.drawable.ic_tab_douyin));
+        bottomIcon.setContentDescription("bv".equals(platform) ? "B站" : ("ks".equals(platform) ? "快手" : "抖音"));
+        bottomIcon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        bottomIcon.setClickable(true);
+        bottomIcon.setVisibility(View.GONE);
+        FrameLayout.LayoutParams bilp = new FrameLayout.LayoutParams(dp(48), dp(48));
+        bilp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+        bilp.bottomMargin = dp(22);
+        bottomIcon.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { onBottomIconClick(); } });
+        root.addView(bottomIcon, bilp);
+
+        if ("bv".equals(platform)) {
+            bvList = new BvSearchList(this, new BvSearchList.Listener() {
+                @Override public void onOpen(Item card) { openBvCard(card); }
+                @Override public void onNeedMore() { bvLoadNext(); }
+                @Override public void onRetry() { bvLoadNext(); }
+                @Override public void onListChanged() { refreshChrome(); }
+            });
+            bvList.setVisibility(View.GONE);
+            root.addView(bvList, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+            bvAttached = true;
+        }
+
+        setContentView(root);
+    }
+
+    private void doSearch() {
+        if (input == null) return;
+        String kw = input.getText() == null ? "" : input.getText().toString().trim();
+        if (kw.isEmpty()) {
+            android.widget.Toast.makeText(this, "先输入要搜的词", android.widget.Toast.LENGTH_SHORT).show();
+            return;
+        }
+        try { android.view.inputmethod.InputMethodManager im = (android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE); im.hideSoftInputFromWindow(input.getWindowToken(), 0); } catch (Throwable ignored) {}
+        if (page != null) {
+            root.removeView(page);
+            page.destroy();
+            page = null;
+        }
+        final String keyword = kw;
+        final String pf = platform;
+        if ("bv".equals(pf)) {
+            // v3.3: B站 -> result list first (cards show at once), playback starts only when a row is tapped
+            bvKeyword = keyword;
+            bvList.reset();
+            bvList.setHeaderText(keyword);
+            bvList.setVisibility(View.VISIBLE);
+            bvAttached = true;
+            refreshChrome();
+            bvLoadNext();
+            return;
+        }
+        FeedManager.Source src;
+        if ("ks".equals(pf)) {
+            final com.sanhe.sv.net.KsApi kapi = new com.sanhe.sv.net.KsApi();
+            src = new FeedManager.Source() {
+                private String pcursor = "";
+                private boolean done = false;
+                @Override public List<Item> rawBatch() throws Exception {
+                    if (done) return new ArrayList<>();
+                    com.sanhe.sv.net.KsApi.SearchPage r = kapi.search(keyword, pcursor);
+                    pcursor = r.pcursor == null ? "" : r.pcursor;
+                    if (!r.hasMore) done = true;
+                    return r.items == null ? new ArrayList<Item>() : r.items;
+                }
+            };
+        } else {
+            final DouyinApi api = new DouyinApi();
+            src = new FeedManager.Source() {
+                private int offset = 0;
+                private String searchId = "";
+                private boolean done = false;
+                @Override public List<Item> rawBatch() throws Exception {
+                    if (done) return new ArrayList<>();
+                    DouyinApi.SearchResult r = api.search(keyword, offset, searchId);
+                    if (r.loginRequired) {
+                        done = true;
+                        throw new Exception("抖音搜索必须登录（返回 " + r.statusCode + "），游客暂时用不了");
+                    }
+                    if (!r.message.isEmpty()) {
+                        done = true;
+                        throw new Exception(r.message);
+                    }
+                    offset = (int) r.cursor;
+                    if (r.searchId != null && !r.searchId.isEmpty()) searchId = r.searchId;
+                    if (!r.hasMore) done = true;
+                    return r.items == null ? new ArrayList<Item>() : r.items;
+                }
+            };
+        }
+        // profile-style page: no author pill, and every result stays browsable (not filtered by the watched ledger)
+        page = new FeedPage(this, pf, this, null, src, true, "sr_" + pf + "_" + Integer.toHexString(kw.hashCode()));
+        root.addView(page, 0, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        page.onShow();
+        refreshChrome();
+    }
+
+    /** v3.3: the floating search bar shows whenever no player is open; the platform icon shows while playing or on the B站 list. */
+    private void refreshChrome() {
+        boolean listScreen = page == null && bvList != null && bvList.size() > 0;
+        if (topBar != null) topBar.setVisibility(!wantLandscape && page == null ? View.VISIBLE : View.GONE);
+        if (bottomIcon != null) bottomIcon.setVisibility(!wantLandscape && (page != null || listScreen) ? View.VISIBLE : View.GONE);
+    }
+
+    // ---------------- v3.3: B站 result list ----------------
+    private void bvLoadNext() {
+        if (bvList == null || bvList.isLoading() || bvList.isDone()) return;
+        final int pageNo = bvList.page() + 1;
+        final String kw = bvKeyword;
+        bvList.setLoading(pageNo);
+        new Thread(new Runnable() { @Override public void run() {
+            try {
+                final List<Item> got = new com.sanhe.sv.net.BiliApi().searchCards(kw, pageNo);
+                runOnUiThread(new Runnable() { @Override public void run() {
+                    if (bvList == null || !kw.equals(bvKeyword)) return;
+                    bvList.addCards(got);
+                }});
+            } catch (final Throwable t) {
+                runOnUiThread(new Runnable() { @Override public void run() {
+                    if (bvList == null || !kw.equals(bvKeyword)) return;
+                    bvList.setError(FeedManager.friendly(t));
+                }});
+            }
+        }}, "bv-search").start();
+    }
+
+    private void openBvCard(Item card) {
+        if (bvList == null || card == null) return;
+        List<Item> snapshot = new ArrayList<>(bvList.cards());
+        int start = snapshot.indexOf(card);
+        if (start < 0) start = 0;
+        if (page != null) { root.removeView(page); page.destroy(); page = null; }
+        FeedManager.Source src = new BvCardSource(bvKeyword, snapshot, start);
+        page = new FeedPage(this, "bv", this, null, src, true, "sr_bv_" + Integer.toHexString(bvKeyword.hashCode()));
+        root.addView(page, 0, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        bvList.setVisibility(View.GONE);
+        bvAttached = false;
+        page.onShow();
+        refreshChrome();                          // the player owns the full screen; the bottom icon goes back to the list
+    }
+
+    private void closePage() {
+        if (page != null) {
+            root.removeView(page);
+            page.destroy();
+            page = null;
+        }
+        if (bvList != null) {
+            bvList.setVisibility(View.VISIBLE);
+            bvAttached = true;
+        }
+        refreshChrome();
+    }
+
+    private void onBottomIconClick() {
+        if (page != null) {
+            // playing a search result -> back to the list (bv) / back to the search box (dy, ks)
+            closePage();
+        } else if (bvList != null) {
+            bvList.scrollToTop();                 // on the list: jump back to the top
+        }
+    }
+
+    /**
+     * v3.3: feed source over B站 search-result cards. Each batch of 6 cards has its play url
+     * resolved in parallel right when it is handed to the player (the list itself never waits for it).
+     */
+    private final class BvCardSource implements FeedManager.Source {
+        private final String kw;
+        private final List<Item> known;
+        private final com.sanhe.sv.net.BiliApi api = new com.sanhe.sv.net.BiliApi();
+        private int cursor;
+        private int nextPage = 1;
+        private boolean exhausted = false;
+
+        BvCardSource(String kw, List<Item> known, int start) {
+            this.kw = kw;
+            this.known = known;
+            this.cursor = start;
+            this.nextPage = Math.max(1, known.size() / 20 + 1);
+        }
+
+        @Override public List<Item> rawBatch() throws Exception {
+            List<Item> out = new ArrayList<>();
+            int guard = 0;
+            while (out.size() < 6 && guard++ < 8) {
+                if (cursor >= known.size()) {
+                    if (exhausted) break;
+                    List<Item> more;
+                    try { more = api.searchCards(kw, nextPage); }
+                    catch (Exception e) { if (out.isEmpty() && known.isEmpty()) throw e; break; }
+                    nextPage++;
+                    if (more == null || more.isEmpty()) { exhausted = true; break; }
+                    if (more.size() < 15) exhausted = true;
+                    known.addAll(more);
+                    continue;
+                }
+                final List<Item> chunk = new ArrayList<>();
+                for (int i = cursor; i < known.size() && chunk.size() < 6 - out.size(); i++) chunk.add(known.get(i));
+                cursor += chunk.size();
+                java.util.concurrent.ExecutorService ex = java.util.concurrent.Executors.newFixedThreadPool(chunk.size());
+                List<java.util.concurrent.Future<Boolean>> fs = new ArrayList<>();
+                for (final Item c : chunk) fs.add(ex.submit(new java.util.concurrent.Callable<Boolean>() {
+                    @Override public Boolean call() { return com.sanhe.sv.net.BiliApi.resolvePlay(c); }
+                }));
+                ex.shutdown();
+                for (int i = 0; i < chunk.size(); i++) {
+                    try { if (Boolean.TRUE.equals(fs.get(i).get(12, java.util.concurrent.TimeUnit.SECONDS))) out.add(chunk.get(i)); }
+                    catch (Throwable ignored) {}
+                }
+            }
+            return out;
+        }
+    }
+
+    @Override public void openMy() { closePage(); }
+
+    @Override public void onOrientationHint(boolean landscape) {
+        wantLandscape = landscape;
+        refreshChrome();
+        Orientation.apply(this, landscape);
+    }
+
+    @Override public void onUserInteraction() { super.onUserInteraction(); Awake.onUserInteraction(this); }
+
+    @Override protected void onResume() {
+        super.onResume();
+        Awake.onResume(this);
+        if (page != null) page.onShow();
+        Orientation.apply(this, wantLandscape);
+        refreshChrome();
+    }
+
+    @Override protected void onPause() {
+        super.onPause();
+        Awake.onPause(this);
+        if (page != null) page.onHide();
+    }
+
+    @Override protected void onDestroy() {
+        super.onDestroy();
+        if (page != null) { page.destroy(); page = null; }
+    }
+}

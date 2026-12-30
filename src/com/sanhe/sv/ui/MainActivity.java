@@ -1,0 +1,428 @@
+package com.sanhe.sv.ui;
+
+import android.app.Activity;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.ActivityInfo;
+import android.database.ContentObserver;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.Settings;
+import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Bundle;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.View;
+import android.view.Window;
+import android.view.WindowManager;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.ProgressBar;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+
+import com.sanhe.sv.R;
+import com.sanhe.sv.data.Store;
+
+/** Two vertical swipe feeds (抖音 / 快手); the only platform switcher is the icon pair at the lower left (v2.3: top tab strip removed). */
+public class MainActivity extends Activity implements FeedPage.Host {
+    private static final String[] PLATFORMS = {"dy", "ks", "bv"};
+    private static final String[] LABELS = {"小抖", "小快", "小B"};
+    private static final int TAB_COUNT = PLATFORMS.length;
+
+    private final FeedPage[] pages = new FeedPage[TAB_COUNT];
+    private FrameLayout bottomIcons;       // official Douyin / Kuaishou icons; v2.5: selected one centred, the other beside it
+    private final ImageView[] iconViews = new ImageView[TAB_COUNT];
+    // v2.5 smooth switcher state: the two icons keep fixed slots (抖音 left, 快手 right) and the
+    // selected one is translated to the centre slot; everything (position, alpha, scale, ring) is
+    // driven by one animator so both icons glide together instead of jumping.
+    private final float[] iconTx = new float[TAB_COUNT];
+    private final float[] iconAlpha = new float[TAB_COUNT];
+    private final float[] iconScale = new float[TAB_COUNT];
+    private final float[] iconRingA = new float[TAB_COUNT];
+    private final GradientDrawable[] iconRings = new GradientDrawable[TAB_COUNT];
+    private android.animation.ValueAnimator iconAnim;
+    private static final long ICON_ANIM_MS = 280;
+    private static final float ICON_IDLE_ALPHA = 0.5f;
+    private static final float ICON_IDLE_SCALE = 0.86f;
+    private static final int ICON_DP = 46;
+    private static final int CELL_DP = ICON_DP + 20;       // icon slot: icon (46dp) + 10dp side margins
+    private static final int ICON_BOTTOM_GAP_DP = 22;   // icons sit above the progress bar (10dp gap + 4dp bar + 8dp to the nav bar)
+    private static final int ICON_RESERVE_DP = ICON_DP + ICON_BOTTOM_GAP_DP + 6;   // space reserved for the icons + progress bar
+    private FrameLayout host;
+    private ImageView searchBtn;
+    private SpinnerView tabSpinner;
+    private PauseBadge tabPaused;
+    private Store store;
+    private int cur = 0;
+    private int topInset = 0, bottomInset = 0, leftInset = 0, rightInset = 0;
+    private boolean firstShow = true;
+    private boolean wantLandscape = false;   // current clip is a landscape video
+    private boolean sideways = false;        // v2.5: window is currently wider than tall -> hide the bottom platform icons
+    private ContentObserver rotateObserver;
+
+    private int dp(float v) { return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics()); }
+
+    @Override protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        store = Store.get(this);
+        // starts upright like before; a landscape clip may unlock sensor rotation later (see Orientation)
+        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+        Window w = getWindow();
+        w.setStatusBarColor(Color.TRANSPARENT);
+        w.setNavigationBarColor(0x33000000);
+        w.getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Color.BLACK);
+
+        host = new FrameLayout(this);
+        root.addView(host, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
+        // v2.5 platform switcher: only the official app icons (抖音 / 快手). The selected icon sits
+        // in the centre slot; the other one moves to its side (抖音 selected -> 快手 on the right,
+        // 快手 selected -> 抖音 on the left), sliding smoothly when switching.
+        bottomIcons = new FrameLayout(this);
+        // v3.2: quiet hairline frame around the whole bottom tab row (three platform icons)
+        bottomIcons.setBackground(FeedPage.frameBox(20, getResources().getDisplayMetrics().density));
+        final int[] iconRes = {R.drawable.ic_tab_douyin, R.drawable.ic_tab_kuaishou, R.drawable.ic_tab_bilibili};
+        for (int i = 0; i < TAB_COUNT; i++) {
+            final int idx = i;
+            ImageView iv = new ImageView(this);
+            iv.setImageResource(iconRes[i]);
+            iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            iv.setPadding(dp(3), dp(3), dp(3), dp(3));
+            iv.setContentDescription(LABELS[i]);
+            iv.setClickable(true);
+            iv.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { select(idx); } });
+            // v2.6: every icon lives in slot 0 as its base position and is translated to its slot
+            FrameLayout.LayoutParams ilp = new FrameLayout.LayoutParams(dp(ICON_DP), dp(ICON_DP));
+            ilp.leftMargin = dp(10);
+            bottomIcons.addView(iv, ilp);
+            iconViews[i] = iv;
+            GradientDrawable ring = iconRing();
+            ring.setAlpha(0);
+            iconRings[i] = ring;
+            iv.setBackground(ring);
+            iconViews[i] = iv;
+        }
+        // opening state (no animation): selected icon centred and bright, the others dimmed on either side
+        cur = 0;
+        for (int i = 0; i < TAB_COUNT; i++) {
+            boolean sel = i == 0;
+            iconTx[i] = targetTx(i);
+            iconAlpha[i] = sel ? 1f : ICON_IDLE_ALPHA;
+            iconScale[i] = sel ? 1f : ICON_IDLE_SCALE;
+            iconRingA[i] = sel ? 1f : 0f;
+        }
+        for (int i = 0; i < TAB_COUNT; i++) {
+            if (iconViews[i] == null) continue;
+            iconViews[i].setTranslationX(iconTx[i]);
+            iconViews[i].setAlpha(iconAlpha[i]);
+            iconViews[i].setScaleX(iconScale[i]); iconViews[i].setScaleY(iconScale[i]);
+            if (iconRings[i] != null) iconRings[i].setAlpha(Math.round(iconRingA[i] * 255));
+        }
+        // v2.9: the loading spinner is drawn on the selected (centre) icon slot of the bottom row, on top of the icons
+        tabSpinner = new SpinnerView(this);
+        tabSpinner.setClickable(false);
+        tabSpinner.setVisibility(View.GONE);
+        FrameLayout.LayoutParams splp = new FrameLayout.LayoutParams(dp(ICON_DP), dp(ICON_DP));
+        splp.gravity = Gravity.CENTER_HORIZONTAL;
+        bottomIcons.addView(tabSpinner, splp);
+
+        // v3.0: pause mark on the same selected-icon slot (dark translucent disc + two white bars)
+        tabPaused = new PauseBadge(this);
+        tabPaused.setClickable(false);
+        tabPaused.setVisibility(View.GONE);
+        FrameLayout.LayoutParams pplp = new FrameLayout.LayoutParams(dp(ICON_DP), dp(ICON_DP));
+        pplp.gravity = Gravity.CENTER_HORIZONTAL;
+        bottomIcons.addView(tabPaused, pplp);
+
+        // three slots wide, centred along the bottom edge; the playback progress bar sits right underneath (inside FeedPage)
+        FrameLayout.LayoutParams bilp = new FrameLayout.LayoutParams(dp(CELL_DP * 3), FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        bilp.bottomMargin = dp(ICON_BOTTOM_GAP_DP);
+        root.addView(bottomIcons, bilp);
+
+        // v2.7: magnifier at the top-right of 小抖 -> Douyin keyword search page (not on the other tabs)
+        searchBtn = new ImageView(this);
+        searchBtn.setImageResource(R.drawable.ic_search);
+        searchBtn.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        searchBtn.setPadding(dp(10), dp(10), dp(10), dp(10));
+        searchBtn.setContentDescription("搜索");
+        searchBtn.setClickable(true);
+        GradientDrawable sbg = new GradientDrawable();
+        sbg.setShape(GradientDrawable.OVAL);
+        sbg.setColor(0x66000000);
+        searchBtn.setBackground(sbg);
+        searchBtn.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) {
+            // v3.2: the magnifier searches whichever platform tab is on screen (抖音 / 快手 / B站)
+            Intent in = new Intent(MainActivity.this, SearchActivity.class);
+            in.putExtra(SearchActivity.EXTRA_PLATFORM, PLATFORMS[Math.max(0, Math.min(cur, TAB_COUNT - 1))]);
+            startActivity(in);
+        }});
+        FrameLayout.LayoutParams sblp = new FrameLayout.LayoutParams(dp(44), dp(44));
+        sblp.gravity = Gravity.TOP | Gravity.END;
+        sblp.rightMargin = dp(10);
+        sblp.topMargin = dp(10);
+        root.addView(searchBtn, sblp);
+        searchBtn.setVisibility(View.GONE);
+
+        for (int i = 0; i < TAB_COUNT; i++) {
+            pages[i] = new FeedPage(this, PLATFORMS[i], this);
+            pages[i].setVisibility(i == 0 ? View.VISIBLE : View.GONE);
+            host.addView(pages[i], new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        }
+
+        // no white strip any more: the status bar sits transparently over the video, so keep its icons light
+
+        root.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
+            @Override public android.view.WindowInsets onApplyWindowInsets(View v, android.view.WindowInsets in) {
+                int t, b, l, r;
+                if (android.os.Build.VERSION.SDK_INT >= 30) {
+                    android.graphics.Insets ins = in.getInsets(android.view.WindowInsets.Type.systemBars());
+                    t = ins.top; b = ins.bottom; l = ins.left; r = ins.right;
+                } else {
+                    t = in.getSystemWindowInsetTop(); b = in.getSystemWindowInsetBottom();
+                    l = in.getSystemWindowInsetLeft(); r = in.getSystemWindowInsetRight();
+                }
+                if (t != topInset || b != bottomInset || l != leftInset || r != rightInset) {
+                    topInset = t; bottomInset = b; leftInset = l; rightInset = r;
+                    if (searchBtn != null) {
+                        FrameLayout.LayoutParams slp = (FrameLayout.LayoutParams) searchBtn.getLayoutParams();
+                        slp.topMargin = t + dp(10);
+                        slp.rightMargin = r + dp(10);
+                        searchBtn.setLayoutParams(slp);
+                    }
+                    if (bottomIcons != null) {
+                        FrameLayout.LayoutParams bilp = (FrameLayout.LayoutParams) bottomIcons.getLayoutParams();
+                        bilp.bottomMargin = b + dp(ICON_BOTTOM_GAP_DP);
+                        bottomIcons.setLayoutParams(bilp);
+                    }
+                    for (FeedPage p : pages) if (p != null) {
+                        p.setInsets(topInset, bottomInset, leftInset, rightInset);
+                        p.setBottomReserve(dp(ICON_RESERVE_DP));
+                    }
+                }
+                return in;
+            }
+        });
+
+        setContentView(root);
+        host.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            @Override public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) { updateBottomIcons(); }
+        });
+        updateBottomIcons();
+        select(0);
+    }
+
+    /** v2.5: landscape hides the bottom strip (platform icons); portrait shows it again. */
+    private void updateBottomIcons() {
+        int w = host != null ? host.getWidth() : 0, h = host != null ? host.getHeight() : 0;
+        if (w <= 0 || h <= 0) {
+            android.graphics.Point p = new android.graphics.Point();
+            if (android.os.Build.VERSION.SDK_INT >= 30) getDisplay().getRealSize(p);
+            else getWindowManager().getDefaultDisplay().getRealSize(p);
+            w = p.x; h = p.y;
+        }
+        boolean land = w > h;
+        if (land == sideways) return;
+        sideways = land;
+        if (bottomIcons != null) bottomIcons.setVisibility(sideways ? View.GONE : View.VISIBLE);
+        if (searchBtn != null) searchBtn.setVisibility(sideways ? View.GONE : View.VISIBLE);
+    }
+
+    @Override public void onConfigurationChanged(android.content.res.Configuration cfg) {
+        super.onConfigurationChanged(cfg);
+        updateBottomIcons();
+    }
+
+    /** Rounded highlight ring drawn around the selected platform icon. */
+    private GradientDrawable iconRing() {
+        GradientDrawable g = new GradientDrawable();
+        g.setShape(GradientDrawable.RECTANGLE);
+        g.setColor(0x33000000);
+        g.setCornerRadius(dp(14));
+        g.setStroke(Math.max(2, dp(2.5f)), 0xFFFFFFFF);
+        return g;
+    }
+
+    @Override public boolean showsLoadingInIconBar() { return true; }
+
+    @Override public void onLoadingState(boolean loading) {
+        if (tabSpinner != null) tabSpinner.setVisibility(loading ? View.VISIBLE : View.GONE);
+    }
+
+    @Override public void onPausedState(boolean paused) {
+        if (tabPaused != null) tabPaused.setVisibility(paused ? View.VISIBLE : View.GONE);
+    }
+
+    /** v3.0: small round badge drawn on the bottom selected icon while the clip is paused. */
+    static class PauseBadge extends View {
+        private final android.graphics.Paint fill = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        private final android.graphics.Paint bars = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        private final android.graphics.RectF r = new android.graphics.RectF();
+
+        PauseBadge(Context c) {
+            super(c);
+            fill.setColor(0xB3000000);
+            fill.setStyle(android.graphics.Paint.Style.FILL);
+            bars.setColor(0xFFFFFFFF);
+            bars.setStyle(android.graphics.Paint.Style.FILL);
+        }
+
+        @Override protected void onDraw(android.graphics.Canvas cv) {
+            float w = getWidth(), h = getHeight();
+            if (w <= 0 || h <= 0) return;
+            float cx = w / 2f, cy = h / 2f;
+            float rad = Math.min(w, h) * 0.46f;
+            cv.drawCircle(cx, cy, rad, fill);
+            float bw = rad * 0.26f, bh = rad * 0.86f, gap = rad * 0.20f;
+            float top = cy - bh / 2f, rr = bw * 0.32f;
+            r.set(cx - gap / 2f - bw, top, cx - gap / 2f, top + bh);
+            cv.drawRoundRect(r, rr, rr, bars);
+            r.set(cx + gap / 2f, top, cx + gap / 2f + bw, top + bh);
+            cv.drawRoundRect(r, rr, rr, bars);
+        }
+    }
+
+    private void select(int idx) {
+        cur = idx;
+        if (tabSpinner != null) tabSpinner.setVisibility(View.GONE);
+        if (tabPaused != null) tabPaused.setVisibility(View.GONE);
+        for (int i = 0; i < TAB_COUNT; i++) {
+            boolean on = i == idx;
+            if (pages[i] != null) {
+                if (on) { pages[i].setVisibility(View.VISIBLE); pages[i].onShow(); }
+                else { pages[i].onHide(); pages[i].setVisibility(View.GONE); }
+            }
+        }
+        if (searchBtn != null) searchBtn.setVisibility(sideways ? View.GONE : View.VISIBLE);
+        // v3.2: old page's onHide() used to clear the shared spinner/pause badges after the new page
+        // had set them -> black first screen with no spinner. Re-push the visible page's state now.
+        if (pages[idx] != null) pages[idx].syncHostIndicators();
+        animateIcons();
+    }
+
+    // v3.2: light safety tick — while resumed, re-sync the visible page's spinner / pause badges
+    private final Handler uiTick = new Handler(Looper.getMainLooper());
+    private final Runnable tickRun = new Runnable() { @Override public void run() {
+        if (pages[cur] != null) pages[cur].syncHostIndicators();
+        uiTick.postDelayed(this, 600);
+    }};
+
+    /** v2.6: selected icon -> centre slot (1); the two others fill the left (0) then right (2) slot in platform order. */
+    private int slotOf(int i) {
+        if (i == cur) return 1;
+        int n = 0;
+        for (int k = 0; k < i; k++) if (k != cur) n++;
+        return n == 0 ? 0 : 2;
+    }
+
+    private float targetTx(int i) { return slotOf(i) * dp(CELL_DP); }
+
+    /** v2.5: glides both icons (position + brightness + scale + highlight ring) to the new tab. */
+    private void animateIcons() {
+        if (iconViews[0] == null || bottomIcons == null) return;
+        final float[] fromTx = new float[TAB_COUNT], fromA = new float[TAB_COUNT], fromS = new float[TAB_COUNT], fromR = new float[TAB_COUNT];
+        final float[] toTx = new float[TAB_COUNT], toA = new float[TAB_COUNT], toS = new float[TAB_COUNT], toR = new float[TAB_COUNT];
+        boolean moved = false;
+        for (int i = 0; i < TAB_COUNT; i++) {
+            boolean sel = i == cur;
+            fromTx[i] = iconTx[i]; fromA[i] = iconAlpha[i]; fromS[i] = iconScale[i]; fromR[i] = iconRingA[i];
+            toTx[i] = targetTx(i);
+            toA[i] = sel ? 1f : ICON_IDLE_ALPHA;
+            toS[i] = sel ? 1f : ICON_IDLE_SCALE;
+            toR[i] = sel ? 1f : 0f;
+            if (Math.abs(toTx[i] - fromTx[i]) > 0.5f || Math.abs(toA[i] - fromA[i]) > 0.005f || Math.abs(toR[i] - fromR[i]) > 0.005f) moved = true;
+        }
+        if (iconAnim != null) { iconAnim.cancel(); iconAnim = null; }
+        if (!moved) { applyIconFrame(0f, fromTx, fromA, fromS, fromR, toTx, toA, toS, toR); return; }
+        iconAnim = android.animation.ValueAnimator.ofFloat(0f, 1f);
+        iconAnim.setDuration(ICON_ANIM_MS);
+        iconAnim.setInterpolator(new android.view.animation.PathInterpolator(0.33f, 0f, 0.2f, 1f));   // ease-in-out
+        iconAnim.addUpdateListener(new android.animation.ValueAnimator.AnimatorUpdateListener() {
+            @Override public void onAnimationUpdate(android.animation.ValueAnimator a) {
+                applyIconFrame(a.getAnimatedFraction(), fromTx, fromA, fromS, fromR, toTx, toA, toS, toR);
+            }
+        });
+        iconAnim.start();
+    }
+
+    private void applyIconFrame(float t, float[] fromTx, float[] fromA, float[] fromS, float[] fromR,
+                                float[] toTx, float[] toA, float[] toS, float[] toR) {
+        for (int i = 0; i < TAB_COUNT; i++) {
+            ImageView iv = iconViews[i];
+            if (iv == null) continue;
+            iconTx[i] = fromTx[i] + (toTx[i] - fromTx[i]) * t;
+            iconAlpha[i] = fromA[i] + (toA[i] - fromA[i]) * t;
+            iconScale[i] = fromS[i] + (toS[i] - fromS[i]) * t;
+            iconRingA[i] = fromR[i] + (toR[i] - fromR[i]) * t;
+            iv.setTranslationX(iconTx[i]);
+            iv.setAlpha(iconAlpha[i]);
+            iv.setScaleX(iconScale[i]);
+            iv.setScaleY(iconScale[i]);
+            iv.setPivotX(iv.getWidth() / 2f);
+            iv.setPivotY(iv.getHeight() / 2f);
+            if (iconRings[i] != null) iconRings[i].setAlpha(Math.max(0, Math.min(255, Math.round(iconRingA[i] * 255))));
+        }
+    }
+
+    @Override public void onUserInteraction() {
+        super.onUserInteraction();
+        Awake.onUserInteraction(this);
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        Awake.onResume(this);
+        if (pages[cur] != null && !firstShow) pages[cur].onShow();
+        firstShow = false;
+        uiTick.removeCallbacks(tickRun);
+        uiTick.postDelayed(tickRun, 600);
+        if (pages[cur] != null) pages[cur].syncHostIndicators();
+        // re-check the auto-rotate switch (it may have been toggled while we were in the background)
+        Orientation.apply(this, wantLandscape);
+        updateBottomIcons();
+        if (rotateObserver == null) {
+            rotateObserver = new ContentObserver(new Handler(Looper.getMainLooper())) {
+                @Override public void onChange(boolean selfChange) { Orientation.apply(MainActivity.this, wantLandscape); }
+            };
+        }
+        try {
+            getContentResolver().registerContentObserver(
+                    Settings.System.getUriFor(Settings.System.ACCELEROMETER_ROTATION), false, rotateObserver);
+        } catch (Throwable ignored) {}
+    }
+
+    @Override protected void onPause() {
+        super.onPause();
+        Awake.onPause(this);
+        uiTick.removeCallbacks(tickRun);
+        for (FeedPage p : pages) if (p != null) p.onHide();
+        if (rotateObserver != null) {
+            try { getContentResolver().unregisterContentObserver(rotateObserver); } catch (Throwable ignored) {}
+        }
+    }
+
+    @Override protected void onDestroy() {
+        super.onDestroy();
+        for (FeedPage p : pages) if (p != null) p.destroy();
+    }
+
+    @Override public void openMy() {
+        startActivity(new Intent(this, LikedActivity.class));
+    }
+
+    @Override public void onOrientationHint(boolean landscape) {
+        wantLandscape = landscape;
+        Orientation.apply(this, landscape);
+    }
+
+    @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode != 41) return;
+        boolean granted = grantResults != null && grantResults.length > 0 && grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED;
+        if (cur >= 0 && cur < pages.length && pages[cur] != null) pages[cur].onStoragePermissionResult(granted);
+    }
+}

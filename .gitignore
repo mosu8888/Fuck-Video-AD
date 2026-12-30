@@ -1,0 +1,24 @@
+# 构建产物
+build/
+out/
+*.apk
+*.aab
+*.dex
+*.class
+gen/
+
+# 签名密钥（绝不提交）
+*.keystore
+*.jks
+*.p12
+*.pfx
+key.properties
+signing.properties
+
+# 本地配置 / IDE
+local.properties
+.idea/
+*.iml
+.gradle/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,199 @@
+package com.sanhe.sv.ui;
+
+import android.content.Context;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.RectF;
+import android.view.View;
+
+/** Hand-drawn icons so the APK needs no image resources: heart / poop / comment / person. */
+public class IconView extends View {
+    public static final int HEART = 0, POOP = 1, COMMENT = 2, PERSON = 3, PLAY = 4, DOWNLOAD = 5, LIVE = 6, VIDEO = 7;
+    private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private int type = HEART;
+    private boolean active = false;
+    private int inactiveColor = 0xB3FFFFFF;
+    private int activeColor = 0xFFFF2D55;
+
+    public IconView(Context c, int type) {
+        super(c);
+        this.type = type;
+        p.setStyle(Paint.Style.FILL);
+        if (type == POOP) { inactiveColor = 0xF2FFFFFF; activeColor = 0xFFFF2D55; }   // v3.3: thumb-down, turns red when active
+        if (type == COMMENT || type == PERSON || type == DOWNLOAD || type == LIVE || type == VIDEO) inactiveColor = 0xFFFFFFFF;
+    }
+
+    public void setActive(boolean a) { if (active != a) { active = a; invalidate(); } }
+    /** v3.2: switch the glyph in place (left-column live button: LIVE waves <-> video camera). */
+    public void setType(int t) { if (type != t) { type = t; inactiveColor = 0xFFFFFFFF; activeColor = 0xFFFF2D55; invalidate(); } }
+    public boolean isActive() { return active; }
+
+    @Override protected void onDraw(Canvas cv) {
+        float w = getWidth(), h = getHeight();
+        if (type == PLAY) { drawPlay(cv, w, h); return; }
+        // plain icon, no outline (v2.1): the scaled-up black copy looked heavy on bright frames
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(active ? activeColor : inactiveColor);
+        drawShape(cv, w, h);
+    }
+
+    private void drawShape(Canvas cv, float w, float h) {
+        switch (type) {
+            case HEART: drawThumb(cv, w, h, true); break;
+            case POOP: drawThumb(cv, w, h, false); break;
+            case COMMENT: drawComment(cv, w, h); break;
+            case DOWNLOAD: drawDownload(cv, w, h); break;
+            case LIVE: drawLive(cv, w, h); break;
+            case VIDEO: drawVideo(cv, w, h); break;
+            default: drawPerson(cv, w, h); break;
+        }
+    }
+
+    /** Translucent round backdrop with a soft white play triangle (shown only while paused). */
+    private void drawPlay(Canvas cv, float w, float h) {
+        p.setColor(0x66000000);
+        cv.drawCircle(w / 2f, h / 2f, Math.min(w, h) * 0.46f, p);
+        Path tri = new Path();
+        tri.moveTo(w * 0.40f, h * 0.29f);
+        tri.lineTo(w * 0.40f, h * 0.71f);
+        tri.lineTo(w * 0.73f, h * 0.50f);
+        tri.close();
+        p.setColor(0xCCFFFFFF);
+        cv.drawPath(tri, p);
+    }
+
+    /** Down arrow into an open tray: "save to Downloads". */
+    private void drawDownload(Canvas cv, float w, float h) {
+        float cx = w / 2f;
+        // shaft
+        cv.drawRoundRect(new RectF(cx - w * 0.075f, h * 0.07f, cx + w * 0.075f, h * 0.55f), w * 0.075f, w * 0.075f, p);
+        // arrow head
+        Path head = new Path();
+        head.moveTo(cx - w * 0.25f, h * 0.48f);
+        head.lineTo(cx + w * 0.25f, h * 0.48f);
+        head.lineTo(cx, h * 0.80f);
+        head.close();
+        cv.drawPath(head, p);
+        // tray (open bracket)
+        float l = w * 0.11f, r = w * 0.89f, top = h * 0.72f, bot = h * 0.93f, t = w * 0.095f;
+        cv.drawRoundRect(new RectF(l, bot - t, r, bot), t * 0.6f, t * 0.6f, p);
+        cv.drawRoundRect(new RectF(l, top, l + t, bot), t * 0.5f, t * 0.5f, p);
+        cv.drawRoundRect(new RectF(r - t, top, r, bot), t * 0.5f, t * 0.5f, p);
+    }
+
+    /** "LIVE" broadcast: a centre dot with two signal arcs on each side. */
+    private void drawLive(Canvas cv, float w, float h) {
+        float cx = w / 2f, cy = h / 2f;
+        cv.drawCircle(cx, cy, w * 0.105f, p);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeCap(Paint.Cap.ROUND);
+        float sw = w * 0.085f;
+        p.setStrokeWidth(sw);
+        RectF r1 = new RectF(cx - w * 0.26f, cy - w * 0.26f, cx + w * 0.26f, cy + w * 0.26f);
+        cv.drawArc(r1, -42, 84, false, p);
+        cv.drawArc(r1, 138, 84, false, p);
+        RectF r2 = new RectF(cx - w * 0.42f, cy - w * 0.42f, cx + w * 0.42f, cy + w * 0.42f);
+        cv.drawArc(r2, -42, 84, false, p);
+        cv.drawArc(r2, 138, 84, false, p);
+        p.setStrokeCap(Paint.Cap.BUTT);
+        p.setStyle(Paint.Style.FILL);
+    }
+
+    /** Video camera: rounded body with the lens triangle on the right. */
+    private void drawVideo(Canvas cv, float w, float h) {
+        RectF body = new RectF(w * 0.07f, h * 0.27f, w * 0.66f, h * 0.73f);
+        float rad = w * 0.11f;
+        cv.drawRoundRect(body, rad, rad, p);
+        Path lens = new Path();
+        lens.moveTo(w * 0.68f, h * 0.42f);
+        lens.lineTo(w * 0.93f, h * 0.27f);
+        lens.lineTo(w * 0.93f, h * 0.73f);
+        lens.lineTo(w * 0.68f, h * 0.58f);
+        lens.close();
+        cv.drawPath(lens, p);
+    }
+
+    /** v3.3: rounded line-art thumb up (很赞) / thumb down (垃圾), plain white, no outline. */
+    private void drawThumb(Canvas cv, float w, float h, boolean up) {
+        cv.save();
+        if (!up) { cv.rotate(180f, w / 2f, h / 2f); }       // thumb-down = the same glyph turned upside down
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeCap(Paint.Cap.ROUND);
+        p.setStrokeJoin(Paint.Join.ROUND);
+        float sw = w * 0.085f;
+        p.setStrokeWidth(sw);
+        // cuff (small rounded bar at the lower left)
+        RectF cuff = new RectF(w * 0.10f, h * 0.50f, w * 0.26f, h * 0.90f);
+        cv.drawRoundRect(cuff, sw * 0.8f, sw * 0.8f, p);
+        // palm + thumb contour
+        Path path = new Path();
+        path.moveTo(w * 0.32f, h * 0.50f);
+        path.lineTo(w * 0.58f, h * 0.14f);
+        path.cubicTo(w * 0.62f, h * 0.08f, w * 0.70f, h * 0.10f, w * 0.72f, h * 0.17f);
+        path.lineTo(w * 0.79f, h * 0.40f);
+        path.cubicTo(w * 0.82f, h * 0.50f, w * 0.91f, h * 0.52f, w * 0.89f, h * 0.62f);
+        path.lineTo(w * 0.83f, h * 0.84f);
+        path.cubicTo(w * 0.81f, h * 0.90f, w * 0.74f, h * 0.90f, w * 0.66f, h * 0.90f);
+        path.lineTo(w * 0.32f, h * 0.90f);
+        path.lineTo(w * 0.32f, h * 0.50f);
+        path.close();
+        cv.drawPath(path, p);
+        cv.restore();
+        p.setStyle(Paint.Style.FILL);
+    }
+
+    private void drawHeart(Canvas cv, float w, float h) {
+        Path path = new Path();
+        float cx = w / 2f;
+        path.moveTo(cx, h * 0.27f);
+        path.cubicTo(cx - w * 0.08f, h * 0.04f, w * 0.04f, h * 0.06f, w * 0.04f, h * 0.36f);
+        path.cubicTo(w * 0.04f, h * 0.60f, cx - w * 0.10f, h * 0.74f, cx, h * 0.95f);
+        path.cubicTo(cx + w * 0.10f, h * 0.74f, w * 0.96f, h * 0.60f, w * 0.96f, h * 0.36f);
+        path.cubicTo(w * 0.96f, h * 0.06f, cx + w * 0.08f, h * 0.04f, cx, h * 0.27f);
+        path.close();
+        cv.drawPath(path, p);
+    }
+
+    private void drawPoop(Canvas cv, float w, float h) {
+        // three stacked blobs, a swirl tip and a small curl: a stylised 💩 silhouette
+        cv.drawOval(new RectF(w * 0.08f, h * 0.68f, w * 0.92f, h * 0.94f), p);
+        cv.drawOval(new RectF(w * 0.18f, h * 0.49f, w * 0.82f, h * 0.76f), p);
+        cv.drawOval(new RectF(w * 0.27f, h * 0.31f, w * 0.73f, h * 0.56f), p);
+        // curl tip
+        Path tip = new Path();
+        tip.moveTo(w * 0.42f, h * 0.36f);
+        tip.cubicTo(w * 0.36f, h * 0.16f, w * 0.58f, h * 0.06f, w * 0.72f, h * 0.18f);
+        tip.cubicTo(w * 0.78f, h * 0.24f, w * 0.70f, h * 0.30f, w * 0.64f, h * 0.26f);
+        tip.cubicTo(w * 0.68f, h * 0.24f, w * 0.64f, h * 0.22f, w * 0.60f, h * 0.26f);
+        tip.cubicTo(w * 0.56f, h * 0.32f, w * 0.54f, h * 0.36f, w * 0.54f, h * 0.40f);
+        tip.close();
+        cv.drawPath(tip, p);
+    }
+
+    private void drawComment(Canvas cv, float w, float h) {
+        RectF r = new RectF(w * 0.06f, h * 0.10f, w * 0.94f, h * 0.74f);
+        float rad = w * 0.22f;
+        cv.drawRoundRect(r, rad, rad, p);
+        Path tail = new Path();
+        tail.moveTo(w * 0.24f, h * 0.66f);
+        tail.lineTo(w * 0.20f, h * 0.95f);
+        tail.lineTo(w * 0.46f, h * 0.70f);
+        tail.close();
+        cv.drawPath(tail, p);
+        int saved = p.getColor();
+        p.setColor(0x77000000);
+        float cy = h * 0.42f, rr = w * 0.065f;
+        cv.drawCircle(w * 0.30f, cy, rr, p);
+        cv.drawCircle(w * 0.50f, cy, rr, p);
+        cv.drawCircle(w * 0.70f, cy, rr, p);
+        p.setColor(saved);
+    }
+
+    private void drawPerson(Canvas cv, float w, float h) {
+        cv.drawCircle(w * 0.5f, h * 0.28f, w * 0.19f, p);
+        RectF body = new RectF(w * 0.12f, h * 0.52f, w * 0.88f, h * 1.10f);
+        cv.drawRoundRect(body, w * 0.36f, w * 0.36f, p);
+    }
+}
