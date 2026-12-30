@@ -120,7 +120,16 @@ public class SettingsActivity extends Activity {
         list.addView(intro);
 
         // v6.2: 小红书入口隐藏（Cookies.SHOW_XHS=false 时不在设置页出现）；微博 / X 显示
-        for (String p : Cookies.visiblePlatforms()) list.addView(card(p));
+        // v7.4: 未登录的平台排在最上面（优先去登录），已登录的往下排；保持原有相对顺序
+        String[] vis = Cookies.visiblePlatforms();
+        java.util.ArrayList<String> todo = new java.util.ArrayList<String>();
+        java.util.ArrayList<String> done = new java.util.ArrayList<String>();
+        for (String p : vis) {
+            String hh = Cookies.header(p);
+            if (Cookies.loginKeyFoundPublic(p, hh) != null) done.add(p); else todo.add(p);
+        }
+        for (String p : todo) list.addView(card(p));
+        for (String p : done) list.addView(card(p));
 
         // v6.0: 调试日志开关（默认关闭）
         list.addView(dbgCard());
