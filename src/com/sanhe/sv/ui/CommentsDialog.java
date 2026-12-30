@@ -128,6 +128,8 @@ public class CommentsDialog {
             if (c == null) return;
             String aid = c.authorId == null ? "" : c.authorId.trim();
             if (aid.isEmpty() || aid.startsWith("uid:")) {
+                // v6.8: no usable profile id on this commenter — say why in the debug log, keep the short toast
+                com.sanhe.sv.diag.Diag.dlog("dy", "cmtclick", "skip platform=" + platform + " id=" + aid + " name=" + (c.author == null ? "" : c.author) + " reason=" + (aid.isEmpty() ? "no_author_id" : "uid_only_no_sec_uid"));
                 android.widget.Toast.makeText(ui, "这位评论者没有公开主页", android.widget.Toast.LENGTH_SHORT).show();
                 return;
             }
@@ -137,8 +139,14 @@ public class CommentsDialog {
                 in.putExtra(AuthorActivity.EXTRA_AUTHOR_ID, aid);
                 in.putExtra(AuthorActivity.EXTRA_AUTHOR, c.author == null ? "" : c.author);
                 in.putExtra(AuthorActivity.EXTRA_AVATAR, c.avatarUrl == null ? "" : c.avatarUrl);
+                // v6.8: the dialog's context used to be unwrapped down to a non-Activity ContextImpl, so startActivity()
+                // always threw "requires FLAG_ACTIVITY_NEW_TASK" and the click showed 打不开这位评论者的主页.
+                if (!(ui instanceof android.app.Activity)) in.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
                 ui.startActivity(in);
+                com.sanhe.sv.diag.Diag.dlog("dy", "cmtclick", "open platform=" + platform + " id=" + aid.substring(0, Math.min(18, aid.length())) + " ctx=" + ui.getClass().getSimpleName());
             } catch (Throwable t) {
+                com.sanhe.sv.diag.Diag.dlog("dy", "cmtclick", "fail platform=" + platform + " id=" + aid.substring(0, Math.min(18, aid.length())) + " ctx=" + ui.getClass().getSimpleName() + " err=" + t);
+                com.sanhe.sv.diag.Diag.error("cmtclick", "open author failed id=" + aid, t);
                 android.widget.Toast.makeText(ui, "打不开这位评论者的主页", android.widget.Toast.LENGTH_SHORT).show();
             }
         } };
@@ -231,6 +239,7 @@ public class CommentsDialog {
     public interface OnUserClick { void onClick(Comment c); }
 
     private static Context unwrap(Context c) {
+        if (c instanceof android.app.Activity) return c;   // v6.8: an Activity IS the context we need for startActivity()
         Context cur = c;
         while (cur instanceof android.content.ContextWrapper) {
             Context base = ((android.content.ContextWrapper) cur).getBaseContext();

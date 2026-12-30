@@ -78,8 +78,12 @@ public final class DouyinWebFeed {
                 return null;
             }
             if (!HOME.equals(currentUrl)) openTarget(HOME);
-            long deadline = android.os.SystemClock.uptimeMillis() + timeoutMs;
-            long lastNudge = 0;
+            long start = android.os.SystemClock.uptimeMillis();
+            long deadline = start + timeoutMs;
+            // v6.8: 首屏 web-capture MISS —— 以前第一次 nudge（滚动触发推荐 XHR）在 t=0 页面还没加载完就发出去了，
+            // 之后要等 3.5s 才会再滚，而首屏只等 2.5s，所以冷启动几乎必 MISS。现在前 4 秒每 ~0.9s 滚一次，
+            // 页面加载完的第一次滚动就能触发推荐接口，截获赶在窗口内到。
+            long lastNudge = start - 1100L;
             synchronized (LOCK) {
                 while (true) {
                     if (served < captured.size()) {
@@ -89,8 +93,9 @@ public final class DouyinWebFeed {
                     }
                     long now = android.os.SystemClock.uptimeMillis();
                     if (now >= deadline) break;
-                    if (lastNudge == 0 || now - lastNudge > 3500L) { lastNudge = now; nudge(); }
-                    try { LOCK.wait(300); } catch (InterruptedException e) { break; }
+                    long gap = (now - start < 4000L) ? 900L : 3500L;
+                    if (now - lastNudge >= gap) { lastNudge = now; nudge(); }
+                    try { LOCK.wait(250); } catch (InterruptedException e) { break; }
                 }
             }
             Diag.log("DyWeb", "timeout waiting for feed, captured=" + captured.size() + " served=" + served);

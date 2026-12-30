@@ -60,6 +60,11 @@ public class WorksList extends FrameLayout {
     public String doneHint = "这位作者还没有作品";
     /** v6.7: author home grid — 3 columns, cover only, white background, time / 置顶 / like overlays. */
     public boolean grid3 = false;
+    /** v6.8: author-home 分类 filter (a hashtag from Item.topics; null = 全部). */
+    private String filterTag = null;
+    private int visibleCount = 0;
+    /** v6.8: fired when the filter changes from inside the list (e.g. tapping the empty hint to go back to 全部). */
+    public Runnable onFilterChange = null;
     private boolean lightMode = false;
     private int gap3 = 1;
 
@@ -111,6 +116,11 @@ public class WorksList extends FrameLayout {
         empty.setPadding(dp(24), dp(60), dp(24), dp(24));
         empty.setClickable(true);
         empty.setOnClickListener(new OnClickListener() { @Override public void onClick(View v) {
+            if (filterTag != null && blockedMsg == null && error == null) {   // v6.8: 「这个分类下没有作品」→ 点一下回到全部
+                setFilter(null);
+                if (onFilterChange != null) onFilterChange.run();
+                return;
+            }
             if (error != null && listener != null) listener.onRetry();
         }});
         col.addView(empty, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
@@ -182,6 +192,7 @@ public class WorksList extends FrameLayout {
         row = null;
         inRow = 0;
         loading = false; done = false; error = null;
+        visibleCount = 0;
         if (scroll != null) scroll.scrollTo(0, 0);
         refreshText();
     }
@@ -198,10 +209,55 @@ public class WorksList extends FrameLayout {
             if (it == null) continue;
             if (it.playUrl == null) it.playUrl = "";
             items.add(it);
-            addCell(it);
+            if (matchesFilter(it)) { addCell(it); visibleCount++; }   // v6.8: filtered-out works are kept in `items`, just not drawn
         }
         refreshText();
     }
+
+    // ---------------- v6.8: 分类 (hashtag) filter for the author-home grid ----------------
+    /** Distinct hashtags across the works loaded so far, in order of first appearance. */
+    public List<String> tags() {
+        List<String> out = new ArrayList<>();
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (Item it : items) {
+            if (it == null || it.topics == null) continue;
+            for (String t : it.topics.split(",")) {
+                String s = t.trim();
+                if (s.isEmpty()) continue;
+                if (seen.add(s.toLowerCase(java.util.Locale.ROOT))) out.add(s);
+            }
+        }
+        return out;
+    }
+
+    public String filterTag() { return filterTag; }
+
+    public boolean matchesFilter(Item it) {
+        if (filterTag == null) return true;
+        return it != null && it.topicList().contains(filterTag.toLowerCase(java.util.Locale.ROOT));
+    }
+
+    /** null / empty = 全部; otherwise only works carrying that hashtag are drawn. */
+    public void setFilter(String tag) {
+        filterTag = (tag == null || tag.trim().isEmpty()) ? null : tag.trim();
+        redraw();
+    }
+
+    /** Rebuilds the grid from `items` under the current filter. */
+    private void redraw() {
+        grid.removeAllViews();
+        row = null;
+        inRow = 0;
+        visibleCount = 0;
+        for (Item it : items) {
+            if (!matchesFilter(it)) continue;
+            addCell(it);
+            visibleCount++;
+        }
+        refreshText();
+    }
+
+    public int visibleCount() { return visibleCount; }
 
     public void setState(boolean loadingNow, boolean ended, String err) {
         loading = loadingNow; done = ended; error = err;
@@ -367,6 +423,14 @@ public class WorksList extends FrameLayout {
             footer.setText("");
             return;
         }
+        if (!items.isEmpty() && filterTag != null && visibleCount == 0) {
+            // v6.8: the chosen category has no works among the ones loaded so far
+            empty.setText("「" + filterTag + "」分类下暂时没有作品\n点这里看全部");
+            empty.setVisibility(VISIBLE);
+            footer.setText("");
+            footer.setClickable(false);
+            return;
+        }
         if (items.isEmpty()) {
             if (error != null) { empty.setText(error + "\n点这里重试"); empty.setVisibility(VISIBLE); }
             else if (done) { empty.setText(doneHint); empty.setVisibility(VISIBLE); }
@@ -377,7 +441,7 @@ public class WorksList extends FrameLayout {
         if (items.isEmpty()) footer.setText("");
         else if (error != null) footer.setText("加载失败：" + error + "（点这里重试）");
         else if (loading) footer.setText("正在加载更多…");
-        else if (done) footer.setText(showMeta ? "— 没有更多了 —" : "— 没有更多作品了 —");
+        else if (done) footer.setText(filterTag != null ? ("— 「" + filterTag + "」下没有更多了 —") : (showMeta ? "— 没有更多了 —" : "— 没有更多作品了 —"));
         else footer.setText("");
         footer.setClickable(error != null);
         footer.setOnClickListener(new OnClickListener() { @Override public void onClick(View v) {

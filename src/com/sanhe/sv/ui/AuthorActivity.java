@@ -70,6 +70,10 @@ public class AuthorActivity extends Activity implements FeedPage.Host, WorksList
     private LinearLayout hTags;
     private TextView hTabWorks, hTabLikes;
     private View hIndWorks, hIndLikes;
+    // v6.8: 「分类」按钮（作者作品带标签时才显示）+ 类别菜单
+    private TextView hCatBtn;
+    private android.app.AlertDialog catDialog;
+    private boolean catActive = false;
     private View headerView;
     private String avatarUrl = "";
     private com.sanhe.sv.model.AuthorProfile profile;
@@ -128,6 +132,7 @@ public class AuthorActivity extends Activity implements FeedPage.Host, WorksList
 
         list = new WorksList(this, platform, this);
         list.setGrid3(true);                         // v6.7: 3-column author grid, white background
+        list.onFilterChange = new Runnable() { @Override public void run() { updateCategoryButton(); } };   // v6.8: 空结果提示点了「看全部」
         headerView = buildHeader();
         list.setHeader(headerView);
         root.addView(list, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
@@ -394,8 +399,29 @@ public class AuthorActivity extends Activity implements FeedPage.Host, WorksList
         hIndWorks = wcol.getChildAt(1);
         hTabLikes = (TextView) lcol.getChildAt(0);
         hIndLikes = lcol.getChildAt(1);
+        // v6.8: 左侧「分类」按钮（作品没有 hashtag 标签时隐藏）；右侧同宽占位，让 作品 / 喜欢 仍然居中
+        hCatBtn = new TextView(this);
+        hCatBtn.setText("分类 ▾");
+        hCatBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        hCatBtn.setGravity(Gravity.CENTER);
+        hCatBtn.setSingleLine(true);
+        hCatBtn.setIncludeFontPadding(false);
+        hCatBtn.setPadding(dp(10), dp(6), dp(10), dp(6));
+        hCatBtn.setBackground(roundBg(0xFFF1F1F4, dp(14)));
+        hCatBtn.setTextColor(0xFF333333);
+        hCatBtn.setClickable(true);
+        hCatBtn.setVisibility(View.GONE);
+        hCatBtn.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { showCategoryMenu(); } });
+        LinearLayout catBox = new LinearLayout(this);
+        catBox.setOrientation(LinearLayout.HORIZONTAL);
+        catBox.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams cbl = new LinearLayout.LayoutParams(dp(64), LinearLayout.LayoutParams.WRAP_CONTENT);
+        catBox.addView(hCatBtn, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        tabs.addView(catBox, cbl);
         tabs.addView(wcol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         tabs.addView(lcol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        View catSpacer = new View(this);
+        tabs.addView(catSpacer, new LinearLayout.LayoutParams(dp(64), 1));
         hIndLikes.setVisibility(View.INVISIBLE);
         return h;
     }
@@ -604,6 +630,110 @@ public class AuthorActivity extends Activity implements FeedPage.Host, WorksList
         }
     }
 
+    // ---------------- v6.8 作者作品「分类」 ----------------
+    /** 作品（已加载的）带 hashtag 标签时才显示左侧「分类」按钮；当前筛选被清空（如点了空结果提示）也在这里同步样式。 */
+    private void updateCategoryButton() {
+        if (hCatBtn == null || list == null) return;
+        List<String> tags = list.tags();
+        boolean show = !tags.isEmpty();
+        String cur = list.filterTag();
+        boolean active = cur != null && show;
+        hCatBtn.setVisibility(show ? View.VISIBLE : View.GONE);
+        hCatBtn.setText(active ? "分类·" + (cur.length() > 3 ? cur.substring(0, 3) + "…" : cur) : "分类 ▾");
+        hCatBtn.setTextColor(active ? Color.WHITE : 0xFF333333);
+        hCatBtn.setBackground(roundBg(active ? 0xFF111111 : 0xFFF1F1F4, dp(14)));
+        catActive = active;
+    }
+
+    /** 类别菜单：样式同播放页的清晰度菜单（深色圆角面板、当前项红色高亮、点外部/返回键关闭＝不切换）。 */
+    private void showCategoryMenu() {
+        if (list == null) return;
+        if (catDialog != null && catDialog.isShowing()) return;
+        final List<String> tags = list.tags();
+        if (tags.isEmpty()) return;
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(dp(16), dp(14), dp(16), dp(14));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(0xF21C1C1E);
+        bg.setCornerRadius(dp(16));
+        panel.setBackground(bg);
+        TextView title = new TextView(this);
+        title.setText("分类");
+        title.setTextColor(0xFFAAAAAA);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        title.setPadding(dp(6), 0, 0, dp(6));
+        panel.addView(title);
+        final android.app.AlertDialog[] holder = new android.app.AlertDialog[1];
+        final String cur = list.filterTag();
+        android.widget.ScrollView sv = new android.widget.ScrollView(this);
+        sv.setVerticalScrollBarEnabled(false);
+        LinearLayout rows = new LinearLayout(this);
+        rows.setOrientation(LinearLayout.VERTICAL);
+        sv.addView(rows, new android.widget.ScrollView.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        panel.addView(sv, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        // 「全部」+ 每个标签
+        final List<String> names = new ArrayList<>();
+        names.add(null);
+        names.addAll(tags);
+        for (int i = 0; i < names.size(); i++) {
+            final String tag = names.get(i);
+            final String label = tag == null ? "全部" : tag;
+            final boolean isCur = (tag == null) ? (cur == null) : tag.equals(cur);
+            TextView row = new TextView(this);
+            row.setText(label);
+            row.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+            row.setTextColor(isCur ? 0xFFFE2C55 : 0xFFFFFFFF);
+            row.setTypeface(null, isCur ? android.graphics.Typeface.BOLD : android.graphics.Typeface.NORMAL);
+            row.setPadding(dp(10), dp(12), dp(10), dp(12));
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setSingleLine(true);
+            row.setEllipsize(TextUtils.TruncateAt.END);
+            if (isCur) {
+                GradientDrawable rb = new GradientDrawable();
+                rb.setColor(0x33FE2C55);
+                rb.setCornerRadius(dp(10));
+                row.setBackground(rb);
+            }
+            row.setClickable(true);
+            row.setContentDescription(isCur ? (label + "，当前") : label);
+            row.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) {
+                if (holder[0] != null) { try { holder[0].dismiss(); } catch (Throwable ignored) {} }
+                catDialog = null;
+                applyCategory(tag);
+            } });
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            rlp.topMargin = dp(4);
+            rows.addView(row, rlp);
+        }
+        final int maxH = Math.round(getResources().getDisplayMetrics().heightPixels * 0.5f);
+        sv.post(new Runnable() { @Override public void run() {
+            if (sv.getHeight() > maxH) { android.view.ViewGroup.LayoutParams lp = sv.getLayoutParams(); lp.height = maxH; sv.setLayoutParams(lp); }
+        } });
+        android.app.AlertDialog dlg = new android.app.AlertDialog.Builder(this).setView(panel).setCancelable(true).create();
+        holder[0] = dlg;
+        catDialog = dlg;
+        dlg.show();
+        try {
+            Window dw = dlg.getWindow();
+            if (dw != null) {
+                dw.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(0x00000000));
+                int sw = getResources().getDisplayMetrics().widthPixels;
+                dw.setLayout(Math.min(dp(250), (int) (sw * 0.76f)), android.view.WindowManager.LayoutParams.WRAP_CONTENT);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    /** 选中某个类别（null = 全部）：过滤宫格、回到「作品」页并把头部滚出视野，再从顶部看结果。 */
+    private void applyCategory(String tag) {
+        if (list == null) return;
+        if (likedTab) selectTab(false);
+        list.setFilter(tag);
+        updateCategoryButton();
+        list.scrollToHeaderBottom();
+        try { com.sanhe.sv.diag.Diag.dlog("Works", "category", "filter=" + (tag == null ? "(all)" : tag) + " total=" + list.size() + " visible=" + list.visibleCount()); } catch (Throwable ignored) {}
+    }
+
     // ---------------- paging loader ----------------
     private void loadMore() {
         if (loading || done || list == null) return;
@@ -664,6 +794,7 @@ public class AuthorActivity extends Activity implements FeedPage.Host, WorksList
                 }
                 done = fEnd || fOut.isEmpty();
                 if (!fOut.isEmpty()) list.addItems(fOut);
+                updateCategoryButton();
                 list.setState(false, done, null);
                 if (!done && list.size() < want) loadMore();
             }});

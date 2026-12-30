@@ -336,13 +336,13 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
                     // 通用接口也失败再回头等网页截获剩下的时间。
                     long w0 = android.os.SystemClock.elapsedRealtime();
                     try {
-                        String body = com.sanhe.sv.net.DouyinWebFeed.nextFeedJson(2500L);
+                        String body = com.sanhe.sv.net.DouyinWebFeed.nextFeedJson(3000L);   // v6.8: 2.5s -> 3.0s（配合更早/更密的滚动触发）
                         long wms = android.os.SystemClock.elapsedRealtime() - w0;
                         if (body != null) {
                             List<Item> got = com.sanhe.sv.net.DouyinApi.parseWebBody(body);
                             if (got != null && !got.isEmpty()) {
                                 com.sanhe.sv.diag.Diag.log("DyWeb", "feed ok items=" + got.size());
-                                com.sanhe.sv.diag.Diag.dlog(platform, "firstscreen", "race web-capture HIT items=" + got.size() + " in " + wms + "ms (<=2500ms window)");
+                                com.sanhe.sv.diag.Diag.dlog(platform, "firstscreen", "race web-capture HIT items=" + got.size() + " in " + wms + "ms (<=3000ms window)");
                                 return got;
                             }
                             com.sanhe.sv.diag.Diag.dlog(platform, "firstscreen", "race web-capture body but parsed 0 items, bodyLen=" + (body == null ? 0 : body.length()) + " in " + wms + "ms");
@@ -1360,7 +1360,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         // frame (same bottom edge). Landscape or pages without a host bar keep the old edge gap.
         int barBottom;
         if (barTop <= 0) barBottom = bottom + dp(land ? 10 : 26);
-        else if (bottomBarGap >= 0) barBottom = Math.max(0, bottom + bottomBarGap - dp(1));   // 1dp: the side frames have a 1dp outer stroke, so the visible edges match
+        else if (bottomBarGap >= 0) barBottom = barTop + dp(6);   // v6.8: left / right button columns now sit 6dp ABOVE the icon row (the 6-slot bar spans the full width, so the columns no longer overlap it)
         else barBottom = barTop + dp(14);
         // v4.0 experiment: how far the frame boxes are stretched below their buttons (to the screen bottom)
         int frameExtra = 0;
@@ -1991,9 +1991,14 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         // v5.2: remember whether the clip was running so onShow() can continue it (Wi-Fi / already-agreed mobile data)
         // v6.3: a clip that was still loading (no frame yet, no error) also counts -> returning must continue it
         boolean clipBound = showingKey != null && mgr != null && mgr.current() != null && showingKey.equals(mgr.current().key()) && !videoError;
-        bgUserPaused = userPaused;
-        bgWasPlaying = visible && !userPaused && !blocked() && mgr != null && mgr.current() != null && (video.isPlaying() || frameShown || clipBound);
-        try { com.sanhe.sv.diag.Diag.dlog("play", "onHide", platform + " bgWasPlaying=" + bgWasPlaying + " key=" + showingKey + " at=" + lastPosMs
+        // v6.8: only a page that was actually ON SCREEN may re-save / clear the resume flags.  MainActivity.onPause()
+        // calls onHide() on EVERY page, so the hidden 小抖 page used to overwrite the bgWasPlaying=true remembered
+        // when the user switched to 小红书 (with visible=false), and switching back then did not resume playback.
+        if (was) {
+            bgUserPaused = userPaused;
+            bgWasPlaying = !userPaused && !blocked() && mgr != null && mgr.current() != null && (video.isPlaying() || frameShown || clipBound);
+        }
+        try { com.sanhe.sv.diag.Diag.dlog("play", "onHide", platform + " was=" + was + " bgWasPlaying=" + bgWasPlaying + " key=" + showingKey + " at=" + lastPosMs
                 + "ms playing=" + video.isPlaying() + " frame=" + frameShown + " bound=" + clipBound + " paused=" + userPaused + " live=" + liveMode); } catch (Throwable ignored) {}
         visible = false;
         mobileBlocked = false; pausedByGate = false;   // v5.0: mobileOk survives a tab switch / trip to the background

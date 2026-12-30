@@ -128,6 +128,8 @@ public class MainActivity extends Activity implements FeedPage.Host {
         bottomIcons = new FrameLayout(this);
         // v3.2: quiet hairline frame around the whole bottom tab row (three platform icons)
         bottomIcons.setBackground(FeedPage.frameBox(20, getResources().getDisplayMetrics().density));
+        bottomIcons.setClipChildren(false);   // v6.8: the selected 1.28x icon / ring in the outermost cells must not be clipped
+        bottomIcons.setClipToPadding(false);
         final int[] iconRes = com.sanhe.sv.auth.Cookies.SHOW_XHS
                 ? new int[]{R.drawable.ic_tab_douyin, R.drawable.ic_tab_kuaishou, R.drawable.ic_tab_bilibili, R.drawable.ic_tab_xiaohongshu, R.drawable.ic_tab_weibo, R.drawable.ic_tab_x}
                 : new int[]{R.drawable.ic_tab_douyin, R.drawable.ic_tab_kuaishou, R.drawable.ic_tab_bilibili, R.drawable.ic_tab_weibo, R.drawable.ic_tab_x};
@@ -140,8 +142,9 @@ public class MainActivity extends Activity implements FeedPage.Host {
             ImageView rv = new ImageView(this);
             rv.setBackground(ring);
             rv.setClickable(false);
+            // v6.8: centre every cell slot: offset = (CELL_DP - view width) / 2 (5 tabs keeps the old 10dp / 6dp)
             FrameLayout.LayoutParams rlp = new FrameLayout.LayoutParams(dp(RING_DP), dp(RING_DP), Gravity.CENTER_VERTICAL);
-            rlp.leftMargin = dp(10 - RING_EXPAND_DP);
+            rlp.leftMargin = Math.round((CELL_DP - RING_DP) / 2f * getResources().getDisplayMetrics().density);
             bottomIcons.addView(rv, rlp);
             ringViews[i] = rv;
         }
@@ -163,7 +166,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
             }));
             // v2.6: every icon lives in slot 0 as its base position and is translated to its slot
             FrameLayout.LayoutParams ilp = new FrameLayout.LayoutParams(dp(ICON_DP), dp(ICON_DP), Gravity.CENTER_VERTICAL);
-            ilp.leftMargin = dp(10);
+            ilp.leftMargin = Math.round((CELL_DP - ICON_DP) / 2f * getResources().getDisplayMetrics().density);   // v6.8: 46 in 52 -> 3dp
             bottomIcons.addView(iv, ilp);
             iconViews[i] = iv;
         }
