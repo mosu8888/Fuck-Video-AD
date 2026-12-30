@@ -410,7 +410,7 @@ public class AuthorActivity extends Activity implements FeedPage.Host, WorksList
         tglp.topMargin = dp(10);
         white.addView(hTags, tglp);
 
-        // tabs: 作品 / 喜欢 (with underline indicators)
+        // v7.8: 用户要求去掉「喜欢」tab —— 只保留居中的「作品」标题（带下划线）
         LinearLayout tabs = new LinearLayout(this);
         tabs.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -418,11 +418,10 @@ public class AuthorActivity extends Activity implements FeedPage.Host, WorksList
         white.addView(tabs, tlp);
 
         LinearLayout wcol = tabColumn(false);
-        LinearLayout lcol = tabColumn(true);
         hTabWorks = (TextView) wcol.getChildAt(0);
         hIndWorks = wcol.getChildAt(1);
-        hTabLikes = (TextView) lcol.getChildAt(0);
-        hIndLikes = lcol.getChildAt(1);
+        hTabLikes = null;                       // v7.8: 「喜欢」tab 已去掉
+        hIndLikes = null;
         // v6.8: 左侧「分类」按钮（作品没有 hashtag 标签时隐藏）；右侧同宽占位，让 作品 / 喜欢 仍然居中
         hCatBtn = new TextView(this);
         hCatBtn.setText("分类 ▾");
@@ -443,10 +442,8 @@ public class AuthorActivity extends Activity implements FeedPage.Host, WorksList
         catBox.addView(hCatBtn, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
         tabs.addView(catBox, cbl);
         tabs.addView(wcol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        tabs.addView(lcol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         View catSpacer = new View(this);
         tabs.addView(catSpacer, new LinearLayout.LayoutParams(dp(64), 1));
-        hIndLikes.setVisibility(View.INVISIBLE);
         return h;
     }
 
@@ -454,13 +451,12 @@ public class AuthorActivity extends Activity implements FeedPage.Host, WorksList
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
         col.setGravity(Gravity.CENTER_HORIZONTAL);
-        col.setClickable(true);
-        col.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { selectTab(likes); } });
+        col.setClickable(likes);                // v7.8: 只剩「作品」，不再可切换
         TextView tv = new TextView(this);
-        tv.setText(likes ? "喜欢" : "作品");
-        tv.setTextColor(likes ? 0xFF8A8A8E : 0xFF111111);
+        tv.setText("作品");
+        tv.setTextColor(0xFF111111);
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-        tv.getPaint().setFakeBoldText(!likes);
+        tv.getPaint().setFakeBoldText(true);
         tv.setSingleLine(true);
         col.addView(tv, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
         View ind = new View(this);
@@ -587,7 +583,7 @@ public class AuthorActivity extends Activity implements FeedPage.Host, WorksList
         hTags.setVisibility(hTags.getChildCount() > 0 ? View.VISIBLE : View.GONE);
         // tab counts
         hTabWorks.setText(p.works >= 0 ? ("作品 " + com.sanhe.sv.model.AuthorProfile.fmtCount(p.works)) : "作品");
-        hTabLikes.setText(p.likedCount >= 0 ? ("喜欢 " + com.sanhe.sv.model.AuthorProfile.fmtCount(p.likedCount)) : "喜欢");
+        // v7.8: 不再显示「喜欢」计数（喜欢 tab 已去掉）
     }
 
     private void addTag(String t) {
@@ -630,8 +626,9 @@ public class AuthorActivity extends Activity implements FeedPage.Host, WorksList
         } catch (Throwable ignored) {}
     }
 
-    /** 作品 / 喜欢 两个 tab 切换；喜欢列表各平台都不给第三方看，切过去显示说明（不编数据）。 */
+    /** v7.8: 「喜欢」tab 已去掉 —— 这里只保留空实现，任何调用都不会再切到喜欢列表。 */
     private void selectTab(boolean likes) {
+        if (likes) return;
         if (likedTab == likes) return;
         likedTab = likes;
         boolean white = true;

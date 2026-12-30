@@ -159,8 +159,10 @@ public class VideoReflectionView extends View {
             float picTop = (h - dh) / 2f;
             float picBottom = picTop + dh;
             float spaceTop = picTop, spaceBottom = h - picBottom;
-            float refHBottom = spaceBottom > dp(6) ? Math.min(dh * 0.30f, spaceBottom * 0.74f) : 0f;
-            float refHTop = spaceTop > dp(6) ? Math.min(dh * 0.30f, spaceTop * 0.74f) : 0f;
+            // v7.8: the two mirror strips are taller (0.30 -> 0.55 of the picture height, and up to 92% of the
+            // letterbox space) so they fill much more of the black bands above / below a landscape clip.
+            float refHBottom = spaceBottom > dp(6) ? Math.min(dh * 0.55f, spaceBottom * 0.92f) : 0f;
+            float refHTop = spaceTop > dp(6) ? Math.min(dh * 0.55f, spaceTop * 0.92f) : 0f;
             if (refHBottom < dp(8)) refHBottom = 0f;
             if (refHTop < dp(8)) refHTop = 0f;
             if (refHBottom <= 0 && refHTop <= 0) { finish(t0, 0, false); return; }
@@ -177,20 +179,22 @@ public class VideoReflectionView extends View {
 
             int wb = 1 - cur;
             float fx = cw / (float) w, fy = ch / (float) h;
+            // v7.8: blur strength stays as before — kernel sized from the old (0.30 / 0.74) strip height
+            int blurPx = Math.max(2, Math.round(Math.min(dh * 0.30f, Math.min(spaceTop, spaceBottom) * 0.74f) * fy * 0.26f));
             int picWcap = Math.max(1, Math.min(cw, Math.round(dw * fx)));
             int xStart = Math.max(0, (cw - picWcap) / 2);
             float[] rb = null, rt = null;
             if (refHBottom > 0) {
                 int ow = Math.max(4, Math.round(dw * fx));
                 int oh = Math.max(4, Math.round(refHBottom * fy));
-                Bitmap b = build(src, cw, ch, wb, false, ow, oh, Math.round(picBottom * fy) - 1, xStart, picWcap);
+                Bitmap b = build(src, cw, ch, wb, false, ow, oh, Math.round(picBottom * fy) - 1, xStart, picWcap, blurPx);
                 bot[wb] = b;
                 rb = new float[] { left, picBottom, left + dw, picBottom + refHBottom };
             }
             if (refHTop > 0) {
                 int ow = Math.max(4, Math.round(dw * fx));
                 int oh = Math.max(4, Math.round(refHTop * fy));
-                Bitmap b = build(src, cw, ch, wb, true, ow, oh, Math.round(picTop * fy) + (oh - 1), xStart, picWcap);
+                Bitmap b = build(src, cw, ch, wb, true, ow, oh, Math.round(picTop * fy) + (oh - 1), xStart, picWcap, blurPx);
                 top[wb] = b;
                 rt = new float[] { left, picTop - refHTop, left + dw, picTop };
             }
@@ -221,7 +225,7 @@ public class VideoReflectionView extends View {
     private int[] src;         // reused capture pixels (worker only)
     private int[] px, tmp;     // reused blur buffers (worker only)
 
-    private Bitmap build(int[] s, int cw, int ch, int slot, boolean isTop, int ow, int oh, int syStart, int xStart, int picWcap) {
+    private Bitmap build(int[] s, int cw, int ch, int slot, boolean isTop, int ow, int oh, int syStart, int xStart, int picWcap, int blurPx) {
         if (px == null || px.length != ow * oh) { px = new int[ow * oh]; tmp = new int[ow * oh]; }
         for (int y = 0; y < oh; y++) {
             int sy = syStart - y;
@@ -235,7 +239,7 @@ public class VideoReflectionView extends View {
                 px[outOff + x] = s[rowOff + sx];
             }
         }
-        int r = Math.max(2, Math.round(oh * 0.26f));
+        int r = Math.max(2, Math.min(blurPx, Math.max(2, oh / 2)));   // v7.8: same blur radius on screen as before
         for (int pass = 0; pass < 3; pass++) {
             boxBlur(px, tmp, ow, oh, r);
             System.arraycopy(tmp, 0, px, 0, px.length);
