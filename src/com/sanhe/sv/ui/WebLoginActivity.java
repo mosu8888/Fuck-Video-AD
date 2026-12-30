@@ -71,7 +71,7 @@ public class WebLoginActivity extends Activity {
         waitHinted = true;
         if (Cookies.loginKeyFoundPublic(platform, Cookies.join(Cookies.collectFromWeb(WebLoginActivity.this, platform))) != null) return;
         if ("x".equals(platform)) {
-            hint.setText("还没检测到 auth_token。如果刚输完安全码，可能登录已完成但页面卡住了：点上面的「检测登录」；不行就换 VPN 节点重试，或在浏览器登录后点「粘贴 Cookie」。");
+            hint.setText("还没检测到 auth_token。如果下面页面一直加载不出来或按钮点不动：点底部「浏览器登录」用 Chrome 登录 x.com，回来点「粘贴 Cookie」粘贴；或换 VPN 节点重试，或点上面的「检测登录」。");
             hint.setBackgroundColor(0xFFFFF3CD);
             return;
         }
@@ -143,7 +143,7 @@ public class WebLoginActivity extends Activity {
         } else if ("bv".equals(platform)) {
             hint.setText("在下面这个网页里登录「B站」。登录成功（出现 SESSDATA）会自动返回。若密码登录一直转圈或弹验证码过不去，请点页面上的「扫码登录」用 B站 手机客户端扫码。只拿到 buvid3 这类游客字段不算登录。");
         } else if ("x".equals(platform)) {
-            hint.setText("在下面这个网页里登录 X：只用 X 账号（用户名/手机号/邮箱）+ 密码 + 两步验证安全码。页面上的「使用 Google 登录 / Apple 登录」已屏蔽，点了会白屏，别去点。成功会自动返回；一直没反应可点底部「粘贴 Cookie」。");
+            hint.setText("推荐：点底部「浏览器登录」用 Chrome 登录 x.com，回来点「粘贴 Cookie」粘贴 auth_token 和 ct0。也可以直接在下面网页用 X 账号 + 密码 + 两步验证登录（Google / Apple 登录已屏蔽，别点）。");
         } else hint.setText("在下面这个网页里登录「" + label + "」。登录成功后会自动返回，并提示「已获取登录信息」。（检测字段：" + Cookies.primaryKey(platform) + "）");
         if (fresh) hint.setText("已清掉旧的「" + label + "」Cookie。请用另一个账号登录（手机号 / 扫码），登录成功后会自动返回。");
         hint.setTextColor(0xFF444444);
@@ -239,8 +239,8 @@ public class WebLoginActivity extends Activity {
         try {
             CookieManager cm = CookieManager.getInstance();
             cm.setAcceptCookie(true);
-            // v6.5: X 登录页禁用第三方 Cookie（Google / Apple 第三方登录依赖它们，禁掉后按钮点了也没反应）
-            cm.setAcceptThirdPartyCookies(web, !"x".equals(platform));
+            // v7.1: 放开第三方 Cookie（X 登录页的 JS / 风控需要；Google/Apple 按钮另外用请求拦截 + JS 隐藏挡掉）
+            cm.setAcceptThirdPartyCookies(web, true);
         } catch (Throwable ignored) {}
         // v6.5: X 登录页注入 JS 回调（页面里点到 Google / Apple 登录按钮时给提示，不跳转）
         if ("x".equals(platform)) {
@@ -421,8 +421,25 @@ public class WebLoginActivity extends Activity {
             paste.getPaint().setFakeBoldText(true);
             paste.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { showPasteDialog(); } });
             LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            plp.rightMargin = dp(8);
+            plp.rightMargin = dp(6);
             btnRow.addView(paste, plp);
+            // v7.1: 用系统浏览器登录 X（浏览器里 X 页面正常），登录完回到这里点「粘贴 Cookie」或直接点本按钮旁的 Paste
+            TextView browser = new TextView(this);
+            browser.setText("浏览器登录");
+            browser.setTextColor(0xFFFFFFFF);
+            browser.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            browser.setGravity(Gravity.CENTER);
+            browser.setPadding(dp(10), dp(10), dp(10), dp(10));
+            browser.setSingleLine(true);
+            GradientDrawable bbg = new GradientDrawable();
+            bbg.setCornerRadius(dp(18));
+            bbg.setColor(0xFF2F6FED);
+            browser.setBackground(bbg);
+            browser.setContentDescription("在浏览器中打开 X 登录");
+            browser.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { openXInBrowser(); } });
+            LinearLayout.LayoutParams blp2 = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            blp2.rightMargin = dp(6);
+            btnRow.addView(browser, blp2);
         }
         TextView save = new TextView(this);
         save.setText("已登录，保存并返回");
@@ -805,13 +822,29 @@ public class WebLoginActivity extends Activity {
         try {
             new android.app.AlertDialog.Builder(this)
                     .setTitle("登录 X")
-                    .setMessage("网页里点「使用 Google 登录」会白屏，已屏蔽。\n\n推荐：先在 Chrome 登录 x.com，再把 Cookie（auth_token、ct0）粘贴进来，立即生效最稳。\n\n也可以留在本页，只用 X 账号 + 密码 + 两步验证安全码登录。")
+                    .setMessage("推荐：点「用浏览器登录 X」，在 Chrome 里登录 x.com，回来后点「粘贴 Cookie」粘贴 auth_token 和 ct0，最稳。\n\n也可以留在本页用 X 账号 + 密码 + 两步验证登录（Google / Apple 登录已屏蔽）。")
                     .setPositiveButton("粘贴 Cookie（推荐）", new android.content.DialogInterface.OnClickListener() {
                         @Override public void onClick(android.content.DialogInterface d, int w) { showPasteDialog(); }
                     })
-                    .setNegativeButton("用账号密码在网页登录", null)
+                    .setNeutralButton("用浏览器登录 X", new android.content.DialogInterface.OnClickListener() {
+                        @Override public void onClick(android.content.DialogInterface d, int w) { openXInBrowser(); }
+                    })
+                    .setNegativeButton("留在网页里登录", null)
                     .show();
         } catch (Throwable ignored) {}
+    }
+
+    /** v7.1: 用系统浏览器（Chrome 等）打开 X 登录 —— 浏览器里 X 的登录页是正常的；登录完回到这里点「粘贴 Cookie」。 */
+    private void openXInBrowser() {
+        try {
+            Intent it = new Intent(Intent.ACTION_VIEW, Uri.parse("https://x.com/i/flow/login"));
+            it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(it);
+            try { Diag.dlog("x", "login", "open in system browser"); } catch (Throwable ignored) {}
+            Toast.makeText(this, "已用浏览器打开 x.com，登录后回到这里点「粘贴 Cookie」", Toast.LENGTH_LONG).show();
+        } catch (Throwable t) {
+            Toast.makeText(this, "没有可用的浏览器，请直接在下面网页里登录或粘贴 Cookie", Toast.LENGTH_LONG).show();
+        }
     }
 
     /** 「粘贴 Cookie」：手动把浏览器里登录 x.com 后的 Cookie 粘进来（auth_token + ct0）。 */

@@ -132,10 +132,14 @@ public class MainActivity extends Activity implements FeedPage.Host {
         // in the centre slot; the other one moves to its side (抖音 selected -> 快手 on the right,
         // 快手 selected -> 抖音 on the left), sliding smoothly when switching.
         bottomIcons = new FrameLayout(this);
-        // v3.2: quiet hairline frame around the whole bottom tab row (three platform icons)
-        bottomIcons.setBackground(FeedPage.frameBox(20, getResources().getDisplayMetrics().density));
         bottomIcons.setClipChildren(false);   // v6.8: the selected 1.28x icon / ring in the outermost cells must not be clipped
         bottomIcons.setClipToPadding(false);
+        // v7.1: 边框缩小到只包住正中的当前源图标（原先整条 224dp 的大框去掉了）
+        View iconFrame = new View(this);
+        iconFrame.setBackground(FeedPage.frameBox(20, getResources().getDisplayMetrics().density));
+        iconFrame.setClickable(false);
+        FrameLayout.LayoutParams iflp = new FrameLayout.LayoutParams(dp(72), dp(72), Gravity.CENTER);
+        bottomIcons.addView(iconFrame, iflp);
         final int[] iconRes = com.sanhe.sv.auth.Cookies.SHOW_XHS
                 ? new int[]{R.drawable.ic_tab_douyin, R.drawable.ic_tab_kuaishou, R.drawable.ic_tab_bilibili, R.drawable.ic_tab_xiaohongshu, R.drawable.ic_tab_weibo, R.drawable.ic_tab_x}
                 : new int[]{R.drawable.ic_tab_douyin, R.drawable.ic_tab_kuaishou, R.drawable.ic_tab_bilibili, R.drawable.ic_tab_weibo, R.drawable.ic_tab_x};
@@ -213,25 +217,33 @@ public class MainActivity extends Activity implements FeedPage.Host {
         bottomIcons.addView(tabPaused, pplp);
         tabPaused.setTranslationX(slotDx(slotOf(cur)));
 
-        // v6.9: 当前源图标左边 = 「视频源」按钮 -> 弹菜单选源
-        srcBtn = new TextView(this);
-        srcBtn.setText("视频源 ▾");
-        srcBtn.setTextColor(0xFFFFFFFF);
-        srcBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        srcBtn.setSingleLine(true);
-        srcBtn.setGravity(Gravity.CENTER);
-        srcBtn.setPadding(dp(10), dp(7), dp(10), dp(7));
+        // v7.1: 当前源图标左边 = 「视频源」按钮：上方小切换图标 + 下方「视频源」文字（去掉 ▾ 箭头），点任一处弹视频源面板
+        LinearLayout srcWrap = new LinearLayout(this);
+        srcWrap.setOrientation(LinearLayout.VERTICAL);
+        srcWrap.setGravity(Gravity.CENTER_HORIZONTAL);
+        srcWrap.setPadding(dp(10), dp(4), dp(10), dp(5));
         GradientDrawable sb = new GradientDrawable();
         sb.setColor(0x33FFFFFF);
         sb.setCornerRadius(dp(14));
         sb.setStroke(Math.max(1, dp(1)), 0x66FFFFFF);
-        srcBtn.setBackground(sb);
-        srcBtn.setClickable(true);
-        srcBtn.setContentDescription("视频源");
-        srcBtn.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { showSourceMenu(); } });
+        srcWrap.setBackground(sb);
+        srcWrap.setClickable(true);
+        srcWrap.setContentDescription("视频源");
+        srcWrap.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { showSourceMenu(); } });
+        IconView srcSwitch = new IconView(this, IconView.SWITCH);
+        srcWrap.addView(srcSwitch, new LinearLayout.LayoutParams(dp(15), dp(15)));
+        srcBtn = new TextView(this);
+        srcBtn.setText("视频源");
+        srcBtn.setTextColor(0xFFFFFFFF);
+        srcBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        srcBtn.setSingleLine(true);
+        srcBtn.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams stlp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        stlp.topMargin = dp(2);
+        srcWrap.addView(srcBtn, stlp);
         FrameLayout.LayoutParams srclp = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.START | Gravity.CENTER_VERTICAL);
         srclp.leftMargin = dp(14);
-        bottomIcons.addView(srcBtn, srclp);
+        bottomIcons.addView(srcWrap, srclp);
         // three slots wide, centred along the bottom edge; the playback progress bar sits right underneath (inside FeedPage)
         // v6.9: 条宽固定 224dp：中间 = 当前源图标，左侧 = 「视频源」按钮（点开菜单选 B站/快手/小红书/微博/X）
         FrameLayout.LayoutParams bilp = new FrameLayout.LayoutParams(dp(BAR_W_DP), dp(BAR_H_DP), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
@@ -573,10 +585,25 @@ public class MainActivity extends Activity implements FeedPage.Host {
      *  底栏和面板保持清晰；点面板以外的模糊区域 / 返回键关闭。 */
     private void showSourceMenu() {
         if (srcMenuOpen || rootView == null) return;
-        final String[] menuPf = {"bv", "ks", "xhs", "wb", "x"};
-        final String[] menuLabel = {"B站", "快手", "小红书", "微博", "X"};
-        final int[] menuIcon = {R.drawable.ic_tab_bilibili, R.drawable.ic_tab_kuaishou,
-                R.drawable.ic_tab_xiaohongshu, R.drawable.ic_tab_weibo, R.drawable.ic_tab_x};
+        // v7.1: 面板列「除当前源之外」的其余平台（5 个），底栏居中的当前源不会再在面板里重复出现
+        final java.util.ArrayList<String> mPf = new java.util.ArrayList<String>();
+        final java.util.ArrayList<String> mLabel = new java.util.ArrayList<String>();
+        final java.util.ArrayList<Integer> mIcon = new java.util.ArrayList<Integer>();
+        for (int i = 0; i < TAB_COUNT; i++) {
+            if (i == cur) continue;
+            String pf = PLATFORMS[i];
+            mPf.add(pf);
+            mLabel.add("dy".equals(pf) ? "抖音" : "ks".equals(pf) ? "快手" : "bv".equals(pf) ? "B站"
+                    : "xhs".equals(pf) ? "小红书" : "wb".equals(pf) ? "微博" : "X");
+            int ic = "dy".equals(pf) ? R.drawable.ic_tab_douyin : "ks".equals(pf) ? R.drawable.ic_tab_kuaishou
+                    : "bv".equals(pf) ? R.drawable.ic_tab_bilibili : "xhs".equals(pf) ? R.drawable.ic_tab_xiaohongshu
+                    : "wb".equals(pf) ? R.drawable.ic_tab_weibo : R.drawable.ic_tab_x;
+            mIcon.add(ic);
+        }
+        final String[] menuPf = mPf.toArray(new String[0]);
+        final String[] menuLabel = mLabel.toArray(new String[0]);
+        final int[] menuIcon = new int[mIcon.size()];
+        for (int i = 0; i < menuIcon.length; i++) menuIcon[i] = mIcon.get(i);
         final boolean blurOk = android.os.Build.VERSION.SDK_INT >= 31;
 
         FrameLayout overlay = new FrameLayout(this);
@@ -628,7 +655,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
             panel.addView(box, blp);
         }
         FrameLayout.LayoutParams plp = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-        plp.bottomMargin = bottomInset + dp(ICON_BOTTOM_GAP_DP + BAR_H_DP + 10);   // 正好在底栏当前源图标上方
+        plp.bottomMargin = bottomInset + dp(ICON_BOTTOM_GAP_DP + BAR_H_DP + 4);   // 正好在底栏当前源图标边框上方
         overlay.addView(panel, plp);
 
         srcOverlay = overlay;
@@ -644,7 +671,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
         panel.setTranslationY(dp(34));
         panel.setAlpha(0f);
         panel.setScaleX(0.86f); panel.setScaleY(0.86f);
-        panel.setPivotX(dp(cell * 5 / 2 + gap * 2 + 8)); panel.setPivotY(dp(cell + 16));
+        panel.setPivotX(dp(cell * menuPf.length / 2 + gap * 2 + 8)); panel.setPivotY(dp(cell + 16));
         panel.animate().translationY(0f).alpha(1f).scaleX(1f).scaleY(1f).setDuration(220L)
                 .setInterpolator(new android.view.animation.DecelerateInterpolator(1.8f)).start();
     }

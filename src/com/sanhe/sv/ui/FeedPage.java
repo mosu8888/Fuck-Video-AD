@@ -1360,7 +1360,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         // frame (same bottom edge). Landscape or pages without a host bar keep the old edge gap.
         int barBottom;
         if (barTop <= 0) barBottom = bottom + dp(land ? 10 : 26);
-        else if (bottomBarGap >= 0) barBottom = barTop + dp(6);   // v6.8: left / right button columns now sit 6dp ABOVE the icon row (the 6-slot bar spans the full width, so the columns no longer overlap it)
+        else if (bottomBarGap >= 0) barBottom = barTop - dp(7);   // v7.1: 左右按钮列下移，底边与正中的当前源图标(46dp*1.28)底边对齐
         else barBottom = barTop + dp(14);
         // v4.0 experiment: how far the frame boxes are stretched below their buttons (to the screen bottom)
         int frameExtra = 0;
