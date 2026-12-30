@@ -23,6 +23,8 @@ import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -141,6 +143,17 @@ public final class Diag {
                             long last = beat.get();
                             long stall = now - last;
                             if (stall > STALL_MS) {
+                                // v3.9: a big "no heartbeat" gap does NOT prove a hang. When the app is in the
+                                // background the system's cached-app freezer pauses the WHOLE process — the main
+                                // thread and this watchdog thread alike — so after unfreezing the uptime gap is
+                                // large although nothing was blocked. Confirm with a ping to the main looper and
+                                // only report if the main thread really does not answer right now.
+                                boolean answered = pingMain(main, 1500);
+                                if (answered) {
+                                    beat.set(SystemClock.uptimeMillis());
+                                    reported = false;
+                                    continue;
+                                }
                                 if (!reported) {
                                     reported = true;
                                     String body = buildAnrReport(stall);
@@ -159,6 +172,24 @@ public final class Diag {
             w.setDaemon(true);
             w.start();
         } catch (Throwable ignored) {}
+    }
+
+    /**
+     * v3.9: posts an empty message to the main looper and waits up to timeoutMs for it to run.
+     * true  -> the main thread is alive and processing messages right now (not a real ANR).
+     * false -> nothing ran in time: the main thread really is stuck (or the looper is frozen/blocked).
+     */
+    private static boolean pingMain(Handler main, long timeoutMs) {
+        try {
+            final CountDownLatch latch = new CountDownLatch(1);
+            boolean posted = main.post(new Runnable() {
+                @Override public void run() { latch.countDown(); }
+            });
+            if (!posted) return false;
+            return latch.await(timeoutMs, TimeUnit.MILLISECONDS);
+        } catch (Throwable t) {
+            return false;
+        }
     }
 
     private static String stamp() {
@@ -215,6 +246,7 @@ public final class Diag {
     private static String buildAnrReport(long stallMs) {
         StringBuilder sb = new StringBuilder(header("卡顿(ANR)"));
         sb.append("主线程已有 ").append(stallMs / 1000).append(" 秒多没有响应（判定阈值 5 秒）\n");
+        sb.append("复核：心跳超时后又向主线程发了一次探测消息，等了 1.5 秒仍未处理，确认卡住（v3.9 起会先复核，进程在后台被系统冻结不再误报）\n");
         sb.append("提示：这是 App 自己检测到的卡死；系统是否弹出“无响应”对话框取决于手机。\n");
         sb.append("\n---- 主线程堆栈 ----\n");
         try {
