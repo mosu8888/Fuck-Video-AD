@@ -134,12 +134,20 @@ public class MainActivity extends Activity implements FeedPage.Host {
         bottomIcons = new FrameLayout(this);
         bottomIcons.setClipChildren(false);   // v6.8: the selected 1.28x icon / ring in the outermost cells must not be clipped
         bottomIcons.setClipToPadding(false);
+        // v7.2: 「视频源」按钮 + 当前源图标 看作一个整体：横向 LinearLayout 在底栏（=屏幕）水平居中，
+        //       中间固定 6dp 间距；图标相关视图全部放进 72dp 的 iconSlot 里（位置仍相对整体居中）
+        LinearLayout centerGroup = new LinearLayout(this);
+        centerGroup.setOrientation(LinearLayout.HORIZONTAL);
+        centerGroup.setGravity(Gravity.CENTER_VERTICAL);
+        FrameLayout iconSlot = new FrameLayout(this);
+        iconSlot.setClipChildren(false);
+        iconSlot.setClipToPadding(false);
         // v7.1: 边框缩小到只包住正中的当前源图标（原先整条 224dp 的大框去掉了）
         View iconFrame = new View(this);
         iconFrame.setBackground(FeedPage.frameBox(20, getResources().getDisplayMetrics().density));
         iconFrame.setClickable(false);
         FrameLayout.LayoutParams iflp = new FrameLayout.LayoutParams(dp(72), dp(72), Gravity.CENTER);
-        bottomIcons.addView(iconFrame, iflp);
+        iconSlot.addView(iconFrame, iflp);
         final int[] iconRes = com.sanhe.sv.auth.Cookies.SHOW_XHS
                 ? new int[]{R.drawable.ic_tab_douyin, R.drawable.ic_tab_kuaishou, R.drawable.ic_tab_bilibili, R.drawable.ic_tab_xiaohongshu, R.drawable.ic_tab_weibo, R.drawable.ic_tab_x}
                 : new int[]{R.drawable.ic_tab_douyin, R.drawable.ic_tab_kuaishou, R.drawable.ic_tab_bilibili, R.drawable.ic_tab_weibo, R.drawable.ic_tab_x};
@@ -154,7 +162,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
             rv.setClickable(false);
             // v6.9: 底栏只显示当前源的一个图标 —— 圆环直接固定在底栏正中
             FrameLayout.LayoutParams rlp = new FrameLayout.LayoutParams(dp(RING_DP), dp(RING_DP), Gravity.CENTER);
-            bottomIcons.addView(rv, rlp);
+            iconSlot.addView(rv, rlp);
             ringViews[i] = rv;
         }
         for (int i = 0; i < TAB_COUNT; i++) {
@@ -175,7 +183,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
             }));
             // v2.6: every icon lives in slot 0 as its base position and is translated to its slot
             FrameLayout.LayoutParams ilp = new FrameLayout.LayoutParams(dp(ICON_DP), dp(ICON_DP), Gravity.CENTER);   // v6.9: 居中
-            bottomIcons.addView(iv, ilp);
+            iconSlot.addView(iv, ilp);
             iconViews[i] = iv;
         }
         // opening state (no animation): selected icon centred and bright, the others dimmed on either side
@@ -205,7 +213,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
         tabSpinner.setClickable(false);
         tabSpinner.setVisibility(View.GONE);
         FrameLayout.LayoutParams splp = new FrameLayout.LayoutParams(dp(ICON_DP), dp(ICON_DP), Gravity.CENTER);
-        bottomIcons.addView(tabSpinner, splp);
+        iconSlot.addView(tabSpinner, splp);
         // v4.8: with four tabs the selected icon sits in slot 1 (half a cell left of the bar centre)
         tabSpinner.setTranslationX(slotDx(slotOf(cur)));   // v6.5: 加载圈跟着「当前选中」那一格（固定槽位）
 
@@ -214,7 +222,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
         tabPaused.setClickable(false);
         tabPaused.setVisibility(View.GONE);
         FrameLayout.LayoutParams pplp = new FrameLayout.LayoutParams(dp(ICON_DP), dp(ICON_DP), Gravity.CENTER);
-        bottomIcons.addView(tabPaused, pplp);
+        iconSlot.addView(tabPaused, pplp);
         tabPaused.setTranslationX(slotDx(slotOf(cur)));
 
         // v7.1: 当前源图标左边 = 「视频源」按钮：上方小切换图标 + 下方「视频源」文字（去掉 ▾ 箭头），点任一处弹视频源面板
@@ -241,9 +249,13 @@ public class MainActivity extends Activity implements FeedPage.Host {
         LinearLayout.LayoutParams stlp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         stlp.topMargin = dp(2);
         srcWrap.addView(srcBtn, stlp);
-        FrameLayout.LayoutParams srclp = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.START | Gravity.CENTER_VERTICAL);
-        srclp.leftMargin = dp(14);
-        bottomIcons.addView(srcWrap, srclp);
+        // v7.2: 视频源 + 图标 合成一个整体在屏幕水平居中（整体中点 = 屏幕中线），两者间距 6dp
+        LinearLayout.LayoutParams srclp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        srclp.rightMargin = dp(6);
+        centerGroup.addView(srcWrap, srclp);
+        centerGroup.addView(iconSlot, new LinearLayout.LayoutParams(dp(72), dp(72)));
+        FrameLayout.LayoutParams cglp = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
+        bottomIcons.addView(centerGroup, cglp);
         // three slots wide, centred along the bottom edge; the playback progress bar sits right underneath (inside FeedPage)
         // v6.9: 条宽固定 224dp：中间 = 当前源图标，左侧 = 「视频源」按钮（点开菜单选 B站/快手/小红书/微博/X）
         FrameLayout.LayoutParams bilp = new FrameLayout.LayoutParams(dp(BAR_W_DP), dp(BAR_H_DP), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
