@@ -132,6 +132,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     private LinearLayout authorRow;
     private CircleImageView authorAvatar;
     private TextView titleView;
+    private static final int TITLE_FOLD_LINES = 3;   // v7.4: 标题折叠最多显示 3 行，超出省略号（点一下可展开全文）
     private boolean titleExpanded = false;          // v3.5: tapped open (whole caption) vs. folded to a few lines
     private boolean titleScrollDrag = false;        // v3.5: dragging inside an unfolded caption that is taller than its cap
     private float titleScrollStartY = 0, titleScrollLastY = 0;
@@ -674,7 +675,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         peekTitle = new TextView(c);
         peekTitle.setTextColor(AUTHOR_TEXT);
         peekTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-        peekTitle.setMaxLines(4);
+        peekTitle.setMaxLines(TITLE_FOLD_LINES);
         peekTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
         peekTitle.setLineSpacing(dp(2), 1f);
         peekTitle.setPadding(dp(6), dp(5), dp(6), dp(5));   // v4.0: mirrors titleView
@@ -901,7 +902,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         titleView = new TextView(c);
         titleView.setTextColor(AUTHOR_TEXT);
         titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-        titleView.setMaxLines(4);
+        titleView.setMaxLines(TITLE_FOLD_LINES);
         titleView.setEllipsize(android.text.TextUtils.TruncateAt.END);
         titleView.setLineSpacing(dp(2), 1f);
         titleView.setPadding(dp(6), dp(5), dp(6), dp(5));   // v4.0: tighter left/right padding (was 8dp); box width unchanged
@@ -1461,7 +1462,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             ptl.rightMargin = Math.max(0, w - bw - lx);
         }
         peekTitle.setLayoutParams(ptl);
-        peekTitle.setMaxLines(land ? 3 : 4);
+        peekTitle.setMaxLines(TITLE_FOLD_LINES);
 
         // v2.9: loading badge lives at the bottom (portrait) / centred (landscape); the host may draw it on its icon row
         LayoutParams lblp = (LayoutParams) loadBadge.getLayoutParams();
@@ -2612,7 +2613,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     }
 
     /**
-     * v3.5: folded = at most 4 lines with an ellipsis; unfolded = every line, box grows upwards
+     * v7.4: folded = at most 3 lines with an ellipsis; unfolded = every line, box grows upwards
      * (same width, still clear of both side columns) up to ~60% of the screen and never touching
      * the author capsule. Anything taller than that cap can be dragged.
      */
@@ -2626,7 +2627,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             titleView.setMaxHeight(Integer.MAX_VALUE);
             if (titleMax > 0) titleView.setMaxWidth(titleMax);
             titleView.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            titleView.setMaxLines(land ? 3 : 4);
+            titleView.setMaxLines(TITLE_FOLD_LINES);   // v7.4: 折叠时最多 3 行（原来 4 行）
             titleView.scrollTo(0, 0);
             titleScrollDrag = false;
             return;
