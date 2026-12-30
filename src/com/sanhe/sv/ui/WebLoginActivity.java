@@ -35,6 +35,8 @@ import java.util.Map;
  */
 public class WebLoginActivity extends Activity {
     public static final String EXTRA_PLATFORM = "platform";
+    /** v6.1: true = 换账号登录：打开登录页前先清掉这个平台在 App 里存的和 WebView 里的全部 Cookie */
+    public static final String EXTRA_CLEAR = "clear_cookies";
 
     private String platform = "";
     private WebView web;
@@ -73,6 +75,20 @@ public class WebLoginActivity extends Activity {
         platform = getIntent() == null ? "" : getIntent().getStringExtra(EXTRA_PLATFORM);
         if (platform == null) platform = "";
         String label = Cookies.label(platform);
+        // v6.1: 换账号登录 —— 先清掉已保存的小红书 Cookie 和 WebView 里 xiaohongshu.com 的 Cookie，
+        // 否则登录页会直接复用旧 Cookie，又把用户登回那个被风控(300011)的账号
+        boolean fresh = getIntent() != null && getIntent().getBooleanExtra(EXTRA_CLEAR, false);
+        if (fresh) {
+            try {
+                Cookies.clear(this, platform);
+                android.webkit.CookieManager cm0 = android.webkit.CookieManager.getInstance();
+                cm0.removeAllCookies(null);
+                cm0.flush();
+                if ("xhs".equals(platform)) com.sanhe.sv.net.XhsWebFeed.reset();
+                Diag.log("WebLogin", "fresh login " + platform + ": stored cookie + webview cookie jar cleared");
+                Diag.dlog(platform, "login", "fresh login -> cleared stored cookie and CookieManager.removeAllCookies");
+            } catch (Throwable t) { Diag.log("WebLogin", "fresh clear failed " + t); }
+        }
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -106,6 +122,7 @@ public class WebLoginActivity extends Activity {
         } else if ("bv".equals(platform)) {
             hint.setText("在下面这个网页里登录「B站」。登录成功（出现 SESSDATA）会自动返回。若密码登录一直转圈或弹验证码过不去，请点页面上的「扫码登录」用 B站 手机客户端扫码。只拿到 buvid3 这类游客字段不算登录。");
         } else hint.setText("在下面这个网页里登录「" + label + "」。登录成功后会自动返回，并提示「已获取登录信息」。（检测字段：" + Cookies.primaryKey(platform) + "）");
+        if (fresh) hint.setText("已清掉旧的「" + label + "」Cookie。请用另一个账号登录（手机号 / 扫码），登录成功后会自动返回。");
         hint.setTextColor(0xFF444444);
         hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         hint.setBackgroundColor(0xFFF2F2F4);

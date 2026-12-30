@@ -1063,8 +1063,14 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         reloginBtn.setVisibility(GONE);
         reloginBtn.setOnClickListener(new OnClickListener() { @Override public void onClick(View v) {
             try {
+                boolean risk = xhsRiskMode();
                 android.content.Intent in = new android.content.Intent(getContext(), com.sanhe.sv.ui.WebLoginActivity.class);
                 in.putExtra(com.sanhe.sv.ui.WebLoginActivity.EXTRA_PLATFORM, platform);
+                if (risk) {
+                    // v6.1: 300011 风控 = 这个账号本身被限制，重登同一账号没用 -> 换号登录，先清旧 Cookie 再开登录页
+                    in.putExtra(com.sanhe.sv.ui.WebLoginActivity.EXTRA_CLEAR, true);
+                    try { com.sanhe.sv.net.XhsApi.noteRelogin(); } catch (Throwable ignored) {}
+                }
                 getContext().startActivity(in);
             } catch (Throwable t) {
                 try { toast("打不开登录页：" + t); } catch (Throwable ignored) {}
@@ -2144,9 +2150,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             updateZoomUi();
             if (mgr.error != null) {
                 stateBox.setVisibility(VISIBLE);
-                boolean needLogin = mgr.errorNeedLogin;
-                stateText.setText(mgr.error + (needLogin ? "\n点下方「重新登录」，或点这里重试" : "\n点这里重试"));   // v4.8: 小红书 errors (需登录/签名) retry too — after signing in, tapping re-requests
-                reloginBtn.setVisibility(needLogin ? VISIBLE : GONE);
+                showLoginErrorUi();   // v6.1: 风控 300011 -> 「换账号登录」；其它需登录 -> 「重新登录」
             } else if ((mobileBlocked || mobileAsking) && NetState.isMobile(getContext())) {
                 stateBox.setVisibility(VISIBLE);
                 stateText.setText("移动网络下未播放\n点这里继续");   // v4.9: tap → ask again
@@ -2195,9 +2199,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             updateZoomUi();
             stateBox.setVisibility(VISIBLE);
             if (mgr.error != null) {
-                boolean needLogin2 = mgr.errorNeedLogin;
-                stateText.setText(mgr.error + (needLogin2 ? "\n点下方「重新登录」，或点这里重试" : "\n点这里重试"));
-                reloginBtn.setVisibility(needLogin2 ? VISIBLE : GONE);
+                showLoginErrorUi();
             } else {
                 stateText.setText(liveMode ? "暂时没有更多直播了，点这里刷新" : "暂时没有更多视频了，点这里刷新");
                 reloginBtn.setVisibility(GONE);
@@ -2519,8 +2521,25 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         peekTitle.setVisibility(landscapeNow || !peekTitleHasText ? GONE : VISIBLE);
     }
 
+    /** v6.1: 当前错误是不是小红书 300011 账号风控（决定按钮文案/是否先清 Cookie 换号）。 */
+    private boolean xhsRiskMode() {
+        return mgr != null && mgr.error != null && mgr.error.indexOf("300011") >= 0;
+    }
+
+    /** v6.1: 统一的「需登录 / 风控」错误展示：风控时按钮叫「换账号登录」，普通失效才叫「重新登录」。 */
+    private void showLoginErrorUi() {
+        boolean needLogin = mgr != null && mgr.errorNeedLogin;
+        boolean risk = xhsRiskMode();
+        reloginBtn.setText(risk ? "换账号登录" : "重新登录");
+        stateText.setText(mgr.error + (needLogin
+                ? (risk ? "\n点下方「换账号登录」（先清掉旧小红书 Cookie），或点这里重试" : "\n点下方「重新登录」，或点这里重试")
+                : "\n点这里重试"));
+        reloginBtn.setVisibility(needLogin ? VISIBLE : GONE);
+    }
+
     /**
      * v5.0: 直播清晰度候选 —— 第一档默认挪到末尾，第二档成为 index 0（默认清晰度），其余档位依次兜底。
+     * v6.1: 改成秒播 —— 最低码率档（列表最后一档）放 index 0 立即起播，高清档留在后面，进房间后可在清晰度菜单切换。
      * urlLabels 与 urlCandidates 一一对应；对不上（如 B站多条 CDN 同画质）时不提供切换。
      */
     private void liveCandidates(Item it) {
@@ -2530,8 +2549,11 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         if (!ql.isEmpty()) for (String l : ql.split("\n")) urlLabels.add(l.trim());
         if (urlLabels.size() != urlCandidates.size()) urlLabels.clear();
         if (urlCandidates.size() > 1 && urlLabels.size() == urlCandidates.size()) {
-            urlCandidates.add(urlCandidates.remove(0));
-            urlLabels.add(urlLabels.remove(0));
+            int last = urlCandidates.size() - 1;
+            String low = urlLabels.get(last);
+            urlCandidates.add(0, urlCandidates.remove(last));
+            urlLabels.add(0, urlLabels.remove(last));
+            try { com.sanhe.sv.diag.Diag.dlog(platform, "live", "quick-start tier order=" + urlLabels + " start=" + low + " (lowest bitrate first)"); } catch (Throwable ignored) {}
         }
     }
 
@@ -2691,7 +2713,11 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         if (!it.avatarUrl.isEmpty()) loadAvatar(it, authorAvatar); else authorAvatar.setImageDrawable(null);
         String ti = it.title == null ? "" : it.title.trim();
         liveUserSwitch = false; liveSwitchTries = 0;
-        if (liveMode) liveCandidates(it);          // v5.0: 默认从第二档清晰度起播（原画排最后兜底）
+        if (liveMode) {                            // v6.1: 最低码率档先起播（秒播），高清档留在菜单里
+            liveCandidates(it);
+            try { com.sanhe.sv.diag.Diag.dlog(platform, "live", "room enter key=" + it.key() + " id=" + it.id + " tiers=" + urlCandidates.size()
+                    + " quality=" + (it.quality == null ? "" : it.quality) + " viewers=" + (it.viewers == null ? "" : it.viewers)); } catch (Throwable ignored) {}
+        }
         urlIdx = 0;
         if (liveMode) {
             // v3.4: no "直播 · 原画 · N人在看" prefix in the title; the two captions carry that info

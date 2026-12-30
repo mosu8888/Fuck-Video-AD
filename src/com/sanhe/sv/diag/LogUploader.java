@@ -159,6 +159,10 @@ public final class LogUploader {
                             } else {
                                 failCount++;
                                 lastError = err;
+                                // v6.1: 上传失败不再完全静默 —— 写进普通 sherror 日志（不含 cookie/token），方便排查「日志空间没数据」
+                                if (failCount == 1 || failCount == 3 || failCount == 6) {
+                                    try { com.sanhe.sv.diag.Diag.log("LogUploader", "upload failed ch=" + ch + " attempts=" + failCount + " err=" + err); } catch (Throwable ignored) {}
+                                }
                                 long back = RETRY_BASE_MS << Math.min(failCount - 1, 4);
                                 if (back > RETRY_MAX_MS) back = RETRY_MAX_MS;
                                 c.nextTryAt = System.currentTimeMillis() + back;

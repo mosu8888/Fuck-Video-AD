@@ -166,7 +166,9 @@ public class BiliLiveApi {
     /** Resolve one room's playable urls (newline separated, best first); "" when the room is offline / failed. */
     static String resolveUrls(Item it) {
         try {
+            long tReq = android.os.SystemClock.uptimeMillis();
             Http.Resp r = Http.get(PLAY + it.id + (NetState.mobile() ? "&qn=250" : ""), Http.map("User-Agent", BiliApi.UA, "Referer", "https://live.bilibili.com/" + it.id, "Accept", "application/json, text/plain, */*"));
+            com.sanhe.sv.diag.Diag.dlog("bvlive", "live", "playurl room=" + it.id + " HTTP " + r.code + " len=" + (r.body == null ? 0 : r.body.length()) + " in " + (android.os.SystemClock.uptimeMillis() - tReq) + "ms");
             if (r.code != 200) return "";
             JSONObject d = new JSONObject(r.body).optJSONObject("data");
             JSONObject info = d == null ? null : d.optJSONObject("playurl_info");
@@ -216,7 +218,9 @@ public class BiliLiveApi {
             if (all.isEmpty()) return "";
             // v4.4: race every candidate with a tiny Range probe (parallel, <= 800 ms each) and put the quickest-
             // answering host first; anything that did not answer in time keeps its static order behind the winners.
+            long tProbe = android.os.SystemClock.uptimeMillis();
             List<String> fast = probeOrder(all);
+            try { com.sanhe.sv.diag.Diag.dlog("bvlive", "live", "candidates flv=" + flv.size() + " hls=" + hls.size() + " fmp4=" + fmp4.size() + " probe=" + (android.os.SystemClock.uptimeMillis() - tProbe) + "ms first=" + (fast.isEmpty() ? "-" : com.sanhe.sv.diag.Diag.urlForLog(fast.get(0))) + " qn=" + qn); } catch (Throwable ignored) {}
             it.quality = qnName(qn > 0 ? qn : 0);
             it.badge = (it.quality.isEmpty() ? "" : it.quality) + (it.viewers.isEmpty() ? "" : (it.quality.isEmpty() ? "" : " · ") + it.viewers);
             if (fast.isEmpty()) fast = all;
@@ -246,8 +250,8 @@ public class BiliLiveApi {
                 try {
                     long t0 = System.nanoTime();
                     c = (java.net.HttpURLConnection) new java.net.URL(u).openConnection();
-                    c.setConnectTimeout(800);
-                    c.setReadTimeout(800);
+                    c.setConnectTimeout(600);
+                    c.setReadTimeout(600);
                     c.setInstanceFollowRedirects(false);
                     c.setRequestProperty("User-Agent", BiliApi.UA);
                     c.setRequestProperty("Referer", "https://live.bilibili.com/");
@@ -263,7 +267,7 @@ public class BiliLiveApi {
             ts[i] = t;
             t.start();
         }
-        try { latch.await(1100, java.util.concurrent.TimeUnit.MILLISECONDS); } catch (Throwable ignored) {}
+        try { latch.await(850, java.util.concurrent.TimeUnit.MILLISECONDS); } catch (Throwable ignored) {}
         List<Integer> ok = new ArrayList<>();
         for (int i = 0; i < n; i++) if (cost[i] != Long.MAX_VALUE) ok.add(i);
         final long[] cc = cost;

@@ -26,6 +26,51 @@ public class XhsApi {
     public static final String UA = "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36";
     public static final String REFERER = "https://www.xiaohongshu.com/";
     private static final String ORIGIN = "https://www.xiaohongshu.com";
+    /** v6.1: 300011 = 这个小红书账号本身被风控，重登同一账号也不会恢复 */
+    public static final String MSG_RISK_300011 = "该小红书账号被风控（300011），换一个账号登录可恢复";
+
+    // v6.1: 风控 & 换号登录次数（只记次数，不记任何 cookie 值）
+    private static final String RISK_PREF = "sv_xhs_risk";
+
+    public static synchronized int note300011() {
+        int n = 0, r = 0;
+        try {
+            android.content.Context ctx = com.sanhe.sv.data.Store.appContext();
+            if (ctx != null) {
+                android.content.SharedPreferences sp = ctx.getSharedPreferences(RISK_PREF, android.content.Context.MODE_PRIVATE);
+                n = sp.getInt("hit_300011", 0) + 1;
+                r = sp.getInt("relogin_attempts", 0);
+                sp.edit().putInt("hit_300011", n).apply();
+            }
+        } catch (Throwable ignored) {}
+        try { Diag.dlog("xhs", "risk", "300011 hit count=" + n + " reloginAttempts=" + r); } catch (Throwable ignored) {}
+        return n;
+    }
+
+    public static synchronized int noteRelogin() {
+        int n = 0, r = 0;
+        try {
+            android.content.Context ctx = com.sanhe.sv.data.Store.appContext();
+            if (ctx != null) {
+                android.content.SharedPreferences sp = ctx.getSharedPreferences(RISK_PREF, android.content.Context.MODE_PRIVATE);
+                r = sp.getInt("relogin_attempts", 0) + 1;
+                n = sp.getInt("hit_300011", 0);
+                sp.edit().putInt("relogin_attempts", r).apply();
+            }
+        } catch (Throwable ignored) {}
+        try { Diag.dlog("xhs", "risk", "relogin attempt #" + r + " (old xhs cookie cleared first) 300011hits=" + n); } catch (Throwable ignored) {}
+        return r;
+    }
+
+    public static synchronized int reloginAttempts() {
+        try {
+            android.content.Context ctx = com.sanhe.sv.data.Store.appContext();
+            if (ctx != null) return ctx.getSharedPreferences(RISK_PREF, android.content.Context.MODE_PRIVATE).getInt("relogin_attempts", 0);
+        } catch (Throwable ignored) {}
+        return 0;
+    }
+
+    private static boolean isRisk(String msg) { return msg != null && (msg.indexOf("300011") >= 0 || msg.indexOf("风控") >= 0); }
 
     public static class XhsError extends Exception {
         public final boolean needLogin;
@@ -61,8 +106,11 @@ public class XhsApi {
             return new XhsError("小红书登录已过期，请到 我的→Cookie 重新登录", true);
         if (code == 300013 || code == 300015 || m.toLowerCase().contains("expired"))
             return new XhsError("小红书登录已过期，请到 我的→Cookie 重新登录", true);
-        if (code == 300011 || m.contains("账号存在异常") || m.contains("账号异常"))
-            return new XhsError("小红书提示：当前账号存在异常（" + code + "），推荐流被限制了。请换个账号重新登录：我的 → Cookie → 小红书 → 去登录", true);
+        if (code == 300011 || m.contains("账号存在异常") || m.contains("账号异常")) {
+            // v6.1: 300011 是这个账号被风控，重新登录同一账号没用 —— 明确说清楚，并引导「换账号登录」
+            int n = note300011();
+            return new XhsError(MSG_RISK_300011 + "（已遇到 " + n + " 次，重登当前账号无效）", true);
+        }
         return new XhsError("小红书接口需要签名校验（x-s/x-t），网页版也没抓到视频列表（code " + code + "）", false);
     }
 
@@ -71,7 +119,15 @@ public class XhsApi {
      * homefeed 请求，我们只截它的响应 JSON）；网页版拿不到时才退回直连接口（未签名，通常 code -1）。
      */
     public List<Item> feed() throws Exception {
-        requireLogin();
+        try {
+            requireLogin();
+        } catch (XhsError le) {
+            // v6.1: 没有登录态 -> 先试游客兜底（匿名 web_session + explore SSR），拿不到再如实提示
+            dx("guest", "no login state -> try guest first: " + le.getMessage());
+            List<Item> g = tryGuest();
+            if (g != null && !g.isEmpty()) return g;
+            throw le;
+        }
         // v5.5: ① 同域 SSR 数据 —— GET /explore（带 cookie），解析 HTML 里的 window.__INITIAL_STATE__（home.notes）。
         //   不依赖 edith.xiaohongshu.com（v5.4 日志里那台机子 DNS 解析失败），也不需要自己算 x-s 签名。
         try {
@@ -84,6 +140,10 @@ public class XhsApi {
             }
             Diag.dlog("xhs", "feed", "source=state -> 0 items, next hidden webview");
         } catch (XhsError e) {
+            // v6.1: SSR 被拒（300011 风控 / 登录墙）-> 先试游客匿名会话兜底
+            dx("guest", "state feed refused (" + e.getMessage() + ") -> try guest");
+            List<Item> g = tryGuest();
+            if (g != null && !g.isEmpty()) return g;
             throw e;
         } catch (Throwable t) {
             Diag.dlog("xhs", "feed", "state failed " + t);
@@ -117,7 +177,12 @@ public class XhsApi {
                 try { code = Integer.parseInt(fc); } catch (Throwable ignored) {}
                 String fm = com.sanhe.sv.net.XhsWebFeed.lastFailMsg();
                 dx("feed", "webview homefeed refused http=" + com.sanhe.sv.net.XhsWebFeed.lastFailHttp() + " code=" + code + " msg=" + fm);
-                throw errorFor(code, fm);
+                XhsError xe = errorFor(code, fm);
+                if (isRisk(xe.getMessage())) {
+                    List<Item> g = tryGuest();
+                    if (g != null && !g.isEmpty()) return g;
+                }
+                throw xe;
             }
             String pe = com.sanhe.sv.net.XhsWebFeed.lastNameError();
             if (pe != null && !pe.isEmpty()) throw new XhsError("小红书打开失败：" + pe + "，请检查网络后点这里重试", false);
@@ -149,10 +214,82 @@ public class XhsApi {
             if (fc != null && !fc.isEmpty() && !"0".equals(fc) && !"-99".equals(fc) && !"-98".equals(fc)) {
                 int code = -1;
                 try { code = Integer.parseInt(fc); } catch (Throwable ignored) {}
-                throw errorFor(code, com.sanhe.sv.net.XhsWebFeed.lastFailMsg());
+                XhsError xe = errorFor(code, com.sanhe.sv.net.XhsWebFeed.lastFailMsg());
+                if (isRisk(xe.getMessage())) {
+                    List<Item> g = tryGuest();
+                    if (g != null && !g.isEmpty()) return g;
+                }
+                throw xe;
             }
             if (web == null) throw new XhsError("小红书网页版没返回视频列表（可能网页改版了，或接口被风控拒绝 code " + (e.getMessage() == null ? "?" : e.getMessage()) + "）。可到 我的→Cookie→小红书 重新登录后再试，或点这里重试", false);
             throw e;
+        }
+    }
+
+    // ---------------- v6.1: 游客兜底（匿名 web_session 030037… + explore/搜索入口 SSR） ----------------
+
+    /** 游客兜底入口：explore 首页 → 搜索页 → 频道 explore（都只读页面 SSR 里的 __INITIAL_STATE__，不调需要签名的接口）。 */
+    private static final String[] GUEST_ENTRIES = {
+            "https://www.xiaohongshu.com/explore",
+            "https://www.xiaohongshu.com/search_result?keyword=%E7%BE%8E%E9%A3%9F&source=web_explore_feed",
+            "https://www.xiaohongshu.com/explore?channel_id=homefeed.food_v2"
+    };
+
+    private static volatile boolean guestBusy = false;
+
+    static String randHex(int n) {
+        try {
+            java.security.SecureRandom r = new java.security.SecureRandom();
+            StringBuilder sb = new StringBuilder(n);
+            for (int i = 0; i < n; i++) sb.append("0123456789abcdef".charAt(r.nextInt(16)));
+            return sb.toString();
+        } catch (Throwable t) { return "00000000000000000000000000000000".substring(0, Math.min(n, 32)); }
+    }
+
+    /** 匿名 web_session：030037 开头 + 48 位十六进制（小红书游客会话的格式）。 */
+    static String anonSession() { return "030037" + randHex(48); }
+
+    /**
+     * v6.1: 游客兜底。用一次性匿名 web_session（030037…）分别 GET explore / 搜索页 / 频道页，
+     * 解析 HTML 里的 __INITIAL_STATE__，能拿到可播的视频笔记就返回，拿不到返回 null（不编造任何数据）。
+     */
+    public static List<Item> tryGuest() {
+        if (guestBusy) return null;
+        guestBusy = true;
+        String old = com.sanhe.sv.net.XhsWebFeed.cookieOverride;
+        try {
+            String anon = anonSession();
+            String ck = "web_session=" + anon + "; a1=19" + randHex(18) + "; webId=" + randHex(24);
+            dx("guest", "try anon web_session prefix=" + anon.substring(0, 6) + " len=" + anon.length() + " (stored login cookie is NOT sent)");
+            com.sanhe.sv.net.XhsWebFeed.cookieOverride = ck;
+            for (int i = 0; i < GUEST_ENTRIES.length; i++) {
+                long t0 = android.os.SystemClock.uptimeMillis();
+                com.sanhe.sv.net.XhsWebFeed.HtmlResult hr = com.sanhe.sv.net.XhsWebFeed.fetchExplore(GUEST_ENTRIES[i], 6000);
+                String fu = hr.finalUrl == null ? "" : hr.finalUrl;
+                int hlen = hr.html == null ? 0 : hr.html.length();
+                boolean hasState = hlen > 0 && hr.html.indexOf("__INITIAL_STATE__") >= 0;
+                dx("guest", "entry#" + i + " HTTP " + hr.code + " final=" + Diag.urlForLog(fu) + " hops=" + hr.hops + " len=" + hlen
+                        + " hasState=" + hasState + " loginWall=" + fu.contains("/login")
+                        + (hr.error.isEmpty() ? "" : " err=" + hr.error) + " in " + (android.os.SystemClock.uptimeMillis() - t0) + "ms");
+                if (!hasState) continue;
+                String raw = extractInitialState(hr.html);
+                if (raw == null) { dx("guest", "entry#" + i + " no __INITIAL_STATE__ object"); continue; }
+                List<Item> got = parseState(raw);
+                if (got != null && !got.isEmpty()) {
+                    Diag.log("XhsWeb", "guest feed ok items=" + got.size() + " via entry#" + i);
+                    dx("guest", "OK items=" + got.size() + " via entry#" + i + " (guest mode: anonymous web_session, not logged in)");
+                    probeCdn(got.get(0).playUrl);
+                    return got;
+                }
+            }
+            dx("guest", "all " + GUEST_ENTRIES.length + " guest entries gave no playable video");
+            return null;
+        } catch (Throwable t) {
+            dx("guest", "failed " + t);
+            return null;
+        } finally {
+            com.sanhe.sv.net.XhsWebFeed.cookieOverride = old;
+            guestBusy = false;
         }
     }
 
@@ -192,7 +329,12 @@ public class XhsApi {
             root = new JSONObject(js);
         } catch (Throwable t) { dx("state", "state json parse failed " + t); return null; }
         JSONArray notes = findNotes(root);
-        if (notes == null) { dx("state", "no notes array (home.notes / noteData.data.notes / note.noteData.data.notes)"); return null; }
+        if (notes == null || notes.length() == 0) {
+            // v6.1: 搜索页 / 频道页等其它入口的 state 结构不同 —— 递归找任何能解析出视频笔记的数组
+            List<Item> any = collectAny(root);
+            dx("state", "no home.notes array; deep-scan collected videos=" + (any == null ? 0 : any.size()));
+            return any;
+        }
         dx("state", "notes=" + notes.length() + " firstKeys=" + keysOf(notes.optJSONObject(0)));
         List<Item> out = new ArrayList<Item>();
         int skipped = 0;
@@ -271,6 +413,61 @@ public class XhsApi {
             if (a != null) { if (a.length() > 0) return a; if (first == null) first = a; }
         } catch (Throwable ignored) {}
         return first;
+    }
+
+    /** v6.1: 深度遍历 __INITIAL_STATE__，收集任何能解析成可播视频笔记的数组（搜索页/频道页/推荐流通用）。 */
+    static List<Item> collectAny(Object node) {
+        List<Item> out = new ArrayList<Item>();
+        java.util.HashSet<String> seen = new java.util.HashSet<String>();
+        try {
+            java.util.ArrayDeque<Object> q = new java.util.ArrayDeque<Object>();
+            q.add(node);
+            int visited = 0;
+            while (!q.isEmpty() && visited++ < 4000) {
+                Object cur = q.poll();
+                if (cur instanceof JSONObject) {
+                    JSONObject o = (JSONObject) cur;
+                    JSONArray a = null;
+                    try { a = o.optJSONArray("notes"); } catch (Throwable ignored) {}
+                    if (a != null) pushArray(a, out, seen, q);
+                    else {
+                        java.util.Iterator<String> it = o.keys();
+                        while (it.hasNext()) {
+                            String k = it.next();
+                            if ("user".equals(k) || "comments".equals(k) || "imageList".equals(k) || "image_list".equals(k)) continue;
+                            Object v = o.opt(k);
+                            if (v instanceof JSONObject || v instanceof JSONArray) q.add(v);
+                        }
+                    }
+                } else if (cur instanceof JSONArray) {
+                    JSONArray a = (JSONArray) cur;
+                    if (!pushArray(a, out, seen, q)) {
+                        for (int i = 0; i < a.length() && i < 60; i++) {
+                            Object v = a.opt(i);
+                            if (v instanceof JSONObject || v instanceof JSONArray) q.add(v);
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return out;
+    }
+
+    /** Tries to read the array's objects as notes; returns true when at least one item was a video note. */
+    private static boolean pushArray(JSONArray a, List<Item> out, java.util.HashSet<String> seen, java.util.ArrayDeque<Object> q) {
+        boolean any = false;
+        try {
+            for (int i = 0; i < a.length(); i++) {
+                JSONObject o = a.optJSONObject(i);
+                if (o == null) continue;
+                JSONObject card = obj(o, "note_card", "noteCard", "noteCardInfo");
+                if (card != null || o.has("id") || o.has("note_id") || o.has("noteId")) {
+                    Item it = toItem(o, true);
+                    if (it != null && it.playUrl != null && !it.playUrl.isEmpty() && seen.add(it.id)) { out.add(it); any = true; }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return any;
     }
 
     private static String keysOf(JSONObject o) {

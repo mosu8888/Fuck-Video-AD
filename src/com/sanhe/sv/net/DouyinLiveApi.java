@@ -92,9 +92,12 @@ public class DouyinLiveApi {
     }
 
     private List<Item> fetchBatch() throws Exception {
+        long tAll = android.os.SystemClock.uptimeMillis();
         String body = "";
         for (int attempt = 0; attempt < 2; attempt++) {
+            long tReq = android.os.SystemClock.uptimeMillis();
             Http.Resp r = Http.get(FEED, Http.map("User-Agent", UA, "Referer", REFERER, "Accept", "application/json, text/plain, */*", "Cookie", cookie()));
+            com.sanhe.sv.diag.Diag.dlog("dylive", "live", "feed attempt=" + attempt + " HTTP " + r.code + " len=" + (r.body == null ? 0 : r.body.length()) + " in " + (android.os.SystemClock.uptimeMillis() - tReq) + "ms");
             if (r.code != 200) throw new Exception("抖音直播接口返回 " + r.code);
             body = r.body;
             boolean ok = false;
@@ -108,8 +111,11 @@ public class DouyinLiveApi {
             if (ok) break;
             ttwid = "";      // ttwid 可能过期：清掉重取一次
         }
+        long tParse = android.os.SystemClock.uptimeMillis();
         List<Item> items = parse(body);
+        try { com.sanhe.sv.diag.Diag.dlog("dylive", "live", "feed parsed rooms=" + items.size() + " in " + (android.os.SystemClock.uptimeMillis() - tParse) + "ms; m3u8 masters next"); } catch (Throwable ignored) {}
         resolveMasters(items);
+        try { com.sanhe.sv.diag.Diag.dlog("dylive", "live", "fetchBatch done rooms=" + items.size() + " total=" + (android.os.SystemClock.uptimeMillis() - tAll) + "ms"); } catch (Throwable ignored) {}
         return items;
     }
 
@@ -175,15 +181,21 @@ public class DouyinLiveApi {
             }});
         }
         ex.shutdown();
-        // v5.0: 第一间房最多等 220ms（原来是 700ms）—— 主列表解析没赶上就先用原地址起播，剩下仍在后台继续解析
-        try { first.await(220, java.util.concurrent.TimeUnit.MILLISECONDS); } catch (Throwable ignored) {}
+        // v5.0: 第一间房最多等 220ms（原来是 700ms）；v6.1: 再收到 120ms —— 主列表解析没赶上就先用原地址起播，剩下仍在后台解析
+        long tW = android.os.SystemClock.uptimeMillis();
+        try { first.await(120, java.util.concurrent.TimeUnit.MILLISECONDS); } catch (Throwable ignored) {}
+        try { com.sanhe.sv.diag.Diag.dlog("dylive", "live", "resolveMasters rooms=" + items.size() + " waited=" + (android.os.SystemClock.uptimeMillis() - tW) + "ms hit=" + items.get(0).playUrl); } catch (Throwable ignored) {}
     }
 
     /** GET 一个 m3u8：如果是主列表，返回带宽最高的那个变体地址（绝对地址）；否则返回 ""。 */
     static String resolveMaster(String url) {
+        long tM = android.os.SystemClock.uptimeMillis();
         try {
             Http.Resp r = Http.get(url, Http.map("User-Agent", UA, "Referer", REFERER, "Accept", "*/*"));
-            if (r.code != 200 || r.body == null || !r.body.contains("#EXT-X-STREAM-INF")) return "";
+            if (r.code != 200 || r.body == null || !r.body.contains("#EXT-X-STREAM-INF")) {
+                try { com.sanhe.sv.diag.Diag.dlog("dylive", "live", "master HTTP " + r.code + " not-a-master in " + (android.os.SystemClock.uptimeMillis() - tM) + "ms"); } catch (Throwable ignored) {}
+                return "";
+            }
             String best = "";
             long bestBr = -1;
             String[] lines = r.body.split("\r?\n");
@@ -207,6 +219,7 @@ public class DouyinLiveApi {
             if (!best.startsWith("http://") && !best.startsWith("https://")) {
                 best = new java.net.URL(new java.net.URL(url), best).toString();
             }
+            try { com.sanhe.sv.diag.Diag.dlog("dylive", "live", "master picked bw=" + bestBr + " url=" + com.sanhe.sv.diag.Diag.urlForLog(best) + " in " + (android.os.SystemClock.uptimeMillis() - tM) + "ms"); } catch (Throwable ignored) {}
             return best;
         } catch (Throwable t) {
             return "";

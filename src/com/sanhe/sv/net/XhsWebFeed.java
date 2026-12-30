@@ -133,6 +133,9 @@ public final class XhsWebFeed {
         return ok;
     }
 
+    /** v6.1: 游客兜底时临时改用另一套 Cookie（匿名 web_session）；null = 用已保存的 Cookie。 */
+    public static volatile String cookieOverride = null;
+
     private static String fieldNames(String ck) {
         try {
             if (ck == null || ck.isEmpty()) return "(none)";
@@ -529,7 +532,8 @@ public final class XhsWebFeed {
                 c.setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
                 c.setRequestProperty("Accept-Language", "zh-CN,zh;q=0.9");
                 c.setRequestProperty("Referer", REFERER);
-                String ck = Cookies.header("xhs");
+                String ov = cookieOverride;
+                String ck = ov != null ? ov : Cookies.header("xhs");
                 if (ck != null && !ck.isEmpty()) c.setRequestProperty("Cookie", ck);
                 int code = c.getResponseCode();
                 hr.code = code;
