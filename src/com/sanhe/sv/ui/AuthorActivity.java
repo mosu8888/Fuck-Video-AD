@@ -63,7 +63,10 @@ public class AuthorActivity extends Activity implements FeedPage.Host, WorksList
     private TextView titleView;
 
     // v6.7: author header (cover + avatar + nickname + account + stats card + signature + tags + 作品/喜欢 tabs)
-    private ImageView hCover, hAvatar;
+    private ImageView hCover;
+    private CircleImageView hAvatar;
+    private FrameLayout headerWrap, headerAvatar;   // v6.9: 头部叠层 + 头像圆环
+    private int headerCoverH;
     private TextView hNick, hAccount, hAccountId, hCopy, hSign, hMore, hVerify, hStatLikes, hStatFollowing, hStatFollowers;
     private TextView hStatLikesL, hStatFollowingL, hStatFollowersL;
     private View hStatsCard, hStatsDiv1, hStatsDiv2, hTagsRow, hSignRow;
@@ -247,21 +250,22 @@ public class AuthorActivity extends Activity implements FeedPage.Host, WorksList
         grad.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[] { 0x00000000, 0x33000000, 0xB0000000 }));
         cover.addView(grad, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
-        int av = dp(74), ringPad = dp(3);
+        // v6.9: 头像改为「外层白色圆环 + 内层整圆裁剪的头像」，圆环和头像同心、宽度一致（3dp），
+        // 头像不再用方图盖在白圈上；头像放到头部叠层里、压在封面底边上，避免被封面裁掉半个圆。
+        final int av = dp(74), ringPad = dp(3);
         FrameLayout ring = new FrameLayout(this);
         GradientDrawable ringBg = new GradientDrawable();
         ringBg.setShape(GradientDrawable.OVAL);
         ringBg.setColor(Color.WHITE);
         ring.setBackground(ringBg);
         ring.setPadding(ringPad, ringPad, ringPad, ringPad);
+        ring.setClipToOutline(true);
+        ring.setOutlineProvider(new android.view.ViewOutlineProvider() {
+            @Override public void getOutline(View view, android.graphics.Outline outline) { outline.setOval(0, 0, view.getWidth(), view.getHeight()); }
+        });
         hAvatar = new CircleImageView(this);
-        hAvatar.setBackgroundColor(0xFF3A3A40);
+        hAvatar.setFillColor(0xFF3A3A40);
         ring.addView(hAvatar, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
-        FrameLayout.LayoutParams rlp = new FrameLayout.LayoutParams(av, av);
-        rlp.gravity = Gravity.BOTTOM | Gravity.START;
-        rlp.leftMargin = dp(14);
-        rlp.bottomMargin = dp(-12);                  // 头像略微压到下方白底上
-        cover.addView(ring, rlp);
 
         LinearLayout nameCol = new LinearLayout(this);
         nameCol.setOrientation(LinearLayout.VERTICAL);
@@ -303,14 +307,31 @@ public class AuthorActivity extends Activity implements FeedPage.Host, WorksList
         nlp.rightMargin = dp(14);
         nlp.bottomMargin = dp(22);
         cover.addView(nameCol, nlp);
-        h.addView(cover, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(200)));
+
+        // v6.9: 头部叠层 = 封面(200dp) + 下方白底内容；头像最后加入，画在最上层并压住交界处
+        final int coverH = dp(200);
+        FrameLayout headWrap = new FrameLayout(this);
+        headWrap.addView(cover, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, coverH));
+        final FrameLayout ringRef = ring;
+        FrameLayout.LayoutParams rlp = new FrameLayout.LayoutParams(av, av);
+        rlp.gravity = Gravity.TOP | Gravity.START;
+        rlp.leftMargin = dp(14);
+        rlp.topMargin = coverH - av + dp(10);        // 头像底部压到下方白底 10dp
+        headWrap.addView(ring, rlp);
+        headerWrap = headWrap;
+        headerCoverH = coverH;
+        headerAvatar = ring;
 
         // ---- white section ----
         LinearLayout white = new LinearLayout(this);
         white.setOrientation(LinearLayout.VERTICAL);
         white.setBackgroundColor(Color.WHITE);
         white.setPadding(dp(14), dp(20), dp(14), 0);
-        h.addView(white, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        FrameLayout.LayoutParams wlp = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT);
+        wlp.topMargin = coverH;
+        headWrap.addView(white, wlp);
+        ring.bringToFront();                          // 白底后加进叠层，把头像提到最上层
+        h.addView(headWrap, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
         // stats card: 获赞 / 关注 / 粉丝
         LinearLayout stats = new LinearLayout(this);
