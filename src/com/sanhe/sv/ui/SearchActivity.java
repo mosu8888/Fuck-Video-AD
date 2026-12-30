@@ -88,15 +88,25 @@ public class SearchActivity extends Activity implements FeedPage.Host {
         bg.setCornerRadius(dp(22));
         topBar.setBackground(bg);
 
+        // v4.9: bigger back button (44dp round touch target, 32sp arrow) whose centre lines up with
+        // the keyword box and the 搜索 button (all three share topBar's CENTER_VERTICAL axis).
         TextView back = new TextView(this);
         back.setText("‹");
         back.setTextColor(Color.WHITE);
-        back.setTextSize(TypedValue.COMPLEX_UNIT_SP, 30);
-        back.setPadding(dp(10), 0, dp(8), dp(2));
+        back.setTextSize(TypedValue.COMPLEX_UNIT_SP, 32);
+        back.setIncludeFontPadding(false);
+        back.setGravity(Gravity.CENTER);
+        back.setPadding(0, 0, 0, dp(3));                 // optical centring of the ‹ glyph
+        GradientDrawable bbg = new GradientDrawable();
+        bbg.setShape(GradientDrawable.OVAL);
+        bbg.setColor(0x26FFFFFF);
+        back.setBackground(bbg);
         back.setContentDescription("返回");
         back.setClickable(true);
         back.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { finish(); } });
-        topBar.addView(back);
+        LinearLayout.LayoutParams blp0 = new LinearLayout.LayoutParams(dp(44), dp(44));
+        blp0.gravity = Gravity.CENTER_VERTICAL;
+        topBar.addView(back, blp0);
 
         input = new EditText(this);
         input.setHint("bv".equals(platform) ? "搜索B站视频" : "搜索抖音视频");
@@ -104,6 +114,8 @@ public class SearchActivity extends Activity implements FeedPage.Host {
         input.setTextColor(Color.WHITE);
         input.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         input.setSingleLine(true);
+        input.setGravity(Gravity.CENTER_VERTICAL);
+        input.setIncludeFontPadding(false);
         input.setInputType(InputType.TYPE_CLASS_TEXT);
         input.setBackground(null);
         input.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
@@ -113,14 +125,17 @@ public class SearchActivity extends Activity implements FeedPage.Host {
                 return true;
             }
         });
-        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(0, dp(44), 1f);
+        ilp.gravity = Gravity.CENTER_VERTICAL;
         topBar.addView(input, ilp);
 
         TextView go = new TextView(this);
         go.setText("搜索");
         go.setTextColor(Color.WHITE);
         go.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-        go.setPadding(dp(14), dp(8), dp(14), dp(8));
+        go.setGravity(Gravity.CENTER);
+        go.setIncludeFontPadding(false);
+        go.setPadding(dp(16), 0, dp(16), 0);
         go.setClickable(true);
         GradientDrawable gbg = new GradientDrawable();
         gbg.setShape(GradientDrawable.RECTANGLE);
@@ -128,7 +143,9 @@ public class SearchActivity extends Activity implements FeedPage.Host {
         gbg.setCornerRadius(dp(16));
         go.setBackground(gbg);
         go.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { doSearch(); } });
-        topBar.addView(go);
+        LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(38));
+        glp.gravity = Gravity.CENTER_VERTICAL;
+        topBar.addView(go, glp);
 
         FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT);
         blp.gravity = Gravity.TOP | Gravity.START;

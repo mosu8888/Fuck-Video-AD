@@ -171,9 +171,12 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     private boolean loadTimeoutLogged = false;
     private long loadStartedAt = 0;
     private String lastPlayerError = "";
-    // v2.3 cellular-data guard: on mobile data the viewer is asked once whether to keep playing
-    private boolean mobileBlocked = false;      // answered "否": paused, prefetch stopped
+    // v4.9 cellular-data guard: on mobile data EVERY playback is confirmed first (not once per session)
+    private boolean mobileBlocked = false;      // no consent for this playback (declined or not asked yet): paused, prefetch stopped
     private boolean mobileAsking = false;       // question dialog is on screen
+    private boolean mobileOk = false;           // viewer tapped 是 for the playback that is running now (expires on pause / next clip / hide / Wi-Fi→mobile)
+    private boolean mobileHoldAtStart = false;  // held before any source was handed to the player (nothing loaded / parsed yet)
+    private boolean lastMobile = false;         // previous transport state, to notice a Wi-Fi → mobile switch
     private boolean pausedByGate = false;       // pause came from the guard, not from a tap
     private AlertDialog mobileDialog;
     // v2.4 unplayable watchdog: 20 s without a first frame -> toast and skip to the next clip
@@ -362,7 +365,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     private void updateLoadingBadge() {
         if (loadBadge == null) return;
         boolean show;
-        if (mgr.current() == null) show = mgr.error == null && !mgr.ended;   // loading the first batch
+        if (mgr.current() == null) show = mgr.error == null && !mgr.ended && !(mobileBlocked || mobileAsking);   // loading the first batch
         else show = !userPaused && !videoError && (!frameShown || buffering || pendingAdvance);
         // v2.9: in portrait the host shows the spinner on the bottom platform-icon row (no badge in the middle of the picture);
         // landscape hides that row, so the badge comes back centred there.
@@ -685,6 +688,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         });
         video.setProgressListener(new Runnable() { @Override public void run() {
             if (scrubActive || boosting) return;   // v4.4: the bar belongs to the finger / speed hold right now
+            if (!frameShown) return;               // v4.9: while the next clip is still loading the player can still report the OLD clip's position — never paint that
             int dur = video.getDurationMs();
             if (dur <= 0) return;
             int pos = video.getPositionMs();
@@ -886,6 +890,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         LayoutParams slp = new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT);
         content.addView(stateBox, slp);
         stateBox.setOnClickListener(new OnClickListener() { @Override public void onClick(View v) {
+            if (mobileBlocked && NetState.isMobile(getContext())) { askMobile(); return; }   // v4.9: ask again
             if (mgr.error != null || mgr.ended) { mgr.retry(); }
         }});
 
@@ -1339,6 +1344,13 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         // syncProgressWidth() sets the right width again when the line is revealed.
         android.view.ViewGroup.LayoutParams lp = progressTrack.getLayoutParams();
         if (lp != null && lp.width != 0) { lp.width = 0; progressTrack.setLayoutParams(lp); }
+        // v4.9: the fill kept the PREVIOUS clip's width (e.g. the spot a drag-to-seek left it at). When the next
+        // clip faded the line in, one frame drew that old fill before the first progress tick snapped it to 0 —
+        // the "flash". Collapse the fill too while hidden and lay it out again from progressPct on reveal.
+        if (progressFill != null) {
+            android.view.ViewGroup.LayoutParams flp = progressFill.getLayoutParams();
+            if (flp != null && flp.width != 0) { flp.width = 0; progressFill.setLayoutParams(flp); }
+        }
     }
 
     /** v4.0: show the progress line — 250 ms fade-in when a clip paints its first frame. */
@@ -1352,6 +1364,18 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         progressTrack.setAlpha(animate ? 0f : 1f);
         progressTrack.setVisibility(VISIBLE);
         syncProgressWidth();
+        // v4.9: fill width is set from progressPct (0 for a new clip) in the same frame the line is revealed,
+        // so no stale dragged position / full-width line is ever drawn
+        if (progressFill != null) {
+            int tw = progressTrack.getWidth();
+            if (tw <= 0) {
+                android.view.ViewGroup.LayoutParams tlp = progressTrack.getLayoutParams();
+                if (tlp != null) tw = tlp.width;
+            }
+            int fw = tw > 0 ? (int) (tw * (progressPct / 1000f) + 0.5f) : 0;
+            android.view.ViewGroup.LayoutParams flp = progressFill.getLayoutParams();
+            if (flp != null && flp.width != fw) { flp.width = fw; progressFill.setLayoutParams(flp); }
+        }
         if (animate) progressTrack.animate().alpha(1f).setDuration(250).start();
     }
 
@@ -1371,6 +1395,10 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
                     v.requestLayout();
                 }
             }
+        } else if (progressFill != null && pct == 0) {
+            // v4.9: hidden line + reset to 0 → drop any old fill width right away (belt and braces with hideProgressBar)
+            android.view.ViewGroup.LayoutParams flp = progressFill.getLayoutParams();
+            if (flp != null && flp.width != 0) { flp.width = 0; progressFill.setLayoutParams(flp); }
         }
     }
 
@@ -1454,10 +1482,16 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     public void onShow() {
         visible = true; userPaused = false;
         setPausedUi(false);
+        // v4.9: coming back from the background / switching tabs → the cellular question is asked again
+        mobileOk = false; mobileBlocked = false; pausedByGate = false;   // mobileHoldAtStart stays: a clip held before its source still has no source
         com.sanhe.sv.diag.Diag.boot("onShow " + platform);
-        mgr.start();
-        if (!profileMode) mgr.pruneWatchedAhead(store);
-        mgr.ensurePrefetch();     // seeded replay (from 「我的」) has no batch yet: line up the next 3 right away
+        boolean deferFeed = NetState.isMobile(getContext()) && mgr.current() == null && !liveMode;
+        if (!deferFeed) {
+            setFeedHold(false);
+            mgr.start();
+            if (!profileMode) mgr.pruneWatchedAhead(store);
+            mgr.ensurePrefetch();     // seeded replay (from 「我的」) has no batch yet: line up the next 3 right away
+        }
         // v4.8: back from 我的 → Cookie → 小红书 登录 with a fresh cookie: drop the old error and ask again
         if ("xhs".equals(platform) && !profileMode && mgr.error != null && !mgr.loading) {
             String ck = com.sanhe.sv.auth.Cookies.header("xhs");
@@ -1470,7 +1504,16 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             dislikeIcon.setActive(store.isDisliked(c.key()));
         }
         watchNetwork(true);
-        onNetworkGate();
+        if (deferFeed) {
+            // cold start on mobile data: hold the feed itself and ask before anything is requested
+            mobileHoldAtStart = true; mobileBlocked = true; pausedByGate = true; userPaused = true;
+            setFeedHold(true);
+            render();
+            updateLoadingBadge();
+            askMobile();
+        } else {
+            onNetworkGate();
+        }
         // v4.2: if the clip failed while this tab was in the background (no error report is written then),
         // retry the link / glide on to the next one right away instead of showing a dead frame for 20 s.
         if (!frameShown && videoError && showingKey != null && !refreshing && !mgr.loading) onClipUnplayable(showingKey);
@@ -1521,6 +1564,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         showingKey = null;
         pendingAdvance = false;
         userPaused = false;
+        mobileOk = false; mobileBlocked = false; mobileHoldAtStart = false; pausedByGate = false;   // v4.9
         frameShown = false; buffering = false; videoError = false; progressPct = 0;
         prefetchGateOpen = false; cancelPrefetchGate(); cancelLoadTimeout(); hideProgressBar();   // v4.0
         if (liveIcon != null) liveIcon.setType(on ? IconView.VIDEO : IconView.LIVE);
@@ -1551,6 +1595,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     public void onHide() {
         boolean was = visible;
         visible = false;
+        mobileOk = false; mobileBlocked = false; pausedByGate = false;   // v4.9: next show asks again
         // v3.2: only a page that was actually on screen may clear the host's indicators — otherwise
         // hiding tab B after showing tab A wiped A's loading spinner (black first screen, no spinner).
         if (was && host != null) { host.onLoadingState(false); host.onPausedState(false); }
@@ -1572,8 +1617,11 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         video.destroy();
     }
 
-    // ---------------- cellular-data guard (v2.3) ----------------
+    // ---------------- cellular-data guard (v4.9: confirm every playback on mobile data) ----------------
     private boolean blocked() { return mobileBlocked || mobileAsking; }
+
+    /** True while this device is on cellular data and the playback at hand has not been OK'd yet. */
+    private boolean needMobileConsent() { return NetState.isMobile(getContext()) && !mobileOk; }
 
     private void watchNetwork(boolean on) {
         if (on == netWatching) return;
@@ -1582,6 +1630,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
                     .getSystemService(Context.CONNECTIVITY_SERVICE);
             if (cm == null) return;
             if (on) {
+                lastMobile = NetState.isMobile(getContext());
                 netCb = new ConnectivityManager.NetworkCallback() {
                     @Override public void onAvailable(Network n) { onNetChanged(); }
                     @Override public void onCapabilitiesChanged(Network n, android.net.NetworkCapabilities c) { onNetChanged(); }
@@ -1599,55 +1648,87 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
 
     private void onNetChanged() {
         post(new Runnable() { @Override public void run() {
-            if (visible) onNetworkGate();
+            if (!visible) return;
+            boolean m = NetState.isMobile(getContext());
+            if (m && !lastMobile) mobileOk = false;    // just moved from Wi-Fi onto mobile data: ask again
+            lastMobile = m;
+            onNetworkGate();
         }});
+    }
+
+    /** Keeps the feed / prefetch on hold while the cellular gate is shut. */
+    private void setFeedHold(boolean hold) {
+        if (mgr != null) mgr.hold = hold;
+        if (liveMgr != null) liveMgr.hold = hold;
     }
 
     /** Decides what to do given the current connection: play, ask, block, or (back on Wi-Fi) release. */
     private void onNetworkGate() {
+        if (!visible) return;
         boolean mobile = NetState.isMobile(getContext());
+        lastMobile = mobile;
         if (!mobile) {
-            boolean was = mobileBlocked || mobileAsking;
-            mobileBlocked = false;
+            boolean heldStart = mobileHoldAtStart;
+            boolean was = mobileBlocked || mobileAsking || pausedByGate;
+            boolean resume = pausedByGate;
             dismissMobileDialog();
-            if (was && pausedByGate) { pausedByGate = false; userPaused = false; resumeFromPause(); }
+            mobileBlocked = false; mobileHoldAtStart = false; pausedByGate = false; mobileOk = false;
+            setFeedHold(false);
+            if (was) {
+                userPaused = false;
+                Item it = mgr.current();
+                if (heldStart) { if (it != null) bind(it); }
+                else if (resume && it != null && visible) resumeFromPause();
+            }
+            refreshPrefetch();
+            return;
+        }
+        if (mobileAsking || mobileBlocked) return;      // dialog open / already declined: stay put until the viewer taps
+        if (mobileOk) {
             if (!userPaused && mgr.current() != null) video.play();
             refreshPrefetch();
             return;
         }
-        int d = NetState.decision();
-        if (d == NetState.ALLOWED) {
-            mobileBlocked = false;
-            if (!mobileAsking && !userPaused && mgr.current() != null) video.play();
-            refreshPrefetch();
-            return;
-        }
-        if (d == NetState.DENIED) { blockForMobile(); return; }
-        askMobile();
+        Item cur = mgr.current();
+        if (cur == null) return;
+        if (userPaused) return;                         // paused on purpose: do not nag until they press play
+        holdForMobile();
     }
 
-    /** 「否」 (or an earlier 「否」 this session): pause playback and stop all prefetching. */
-    private void blockForMobile() {
+    /** v4.9: consent missing while on cellular data — hold everything and ask; nothing is loaded or started. */
+    private void holdForMobile() {
+        boolean atStart = mobileHoldAtStart;
         mobileBlocked = true;
-        if (mgr.current() != null) {
-            userPaused = true;
-            pausedByGate = true;
-            video.pause();
-            moreText.setVisibility(GONE);
-            updateLoadingBadge();
-            updatePauseUi();
+        pausedByGate = true;
+        userPaused = true;
+        frameShown = false; buffering = false; videoError = false;
+        cancelLoadTimeout(); cancelWatchdog(); cancelPrefetchGate();
+        hideProgressBar();
+        if (atStart) {
+            video.stop();                       // never handed a source: no request, no parse, no decode, no sound
+            frameMask.setVisibility(VISIBLE);   // cover + play badge show instead
+        } else {
+            video.pause();                      // mid-clip: freeze on the current frame
         }
-        if (prefetcher != null) prefetcher.stop(mgr.current());
+        moreText.setVisibility(GONE);
+        if (prefetcher != null) { Item c = mgr.current(); if (c != null) prefetcher.stop(c); else prefetcher.setWindow(null, null); }
+        setFeedHold(true);
+        updateLoadingBadge();
+        updatePauseUi();
+        askMobile();
     }
 
     private void askMobile() {
         if (mobileAsking) return;
+        if (!visible) return;
         if (getContext() instanceof Activity && ((Activity) getContext()).isFinishing()) return;
         mobileAsking = true;
         pausedByGate = true;
-        video.pause();
+        userPaused = true;
+        if (mobileHoldAtStart) video.stop(); else video.pause();
         updateLoadingBadge();
-        if (prefetcher != null) prefetcher.stop(mgr.current());
+        updatePauseUi();
+        if (prefetcher != null) { Item c = mgr.current(); if (c != null) prefetcher.stop(c); }
         try {
             mobileDialog = new AlertDialog.Builder(getContext())
                     .setMessage("目前是移动网络是否继续播放")
@@ -1655,24 +1736,58 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
                     .setPositiveButton("是", new DialogInterface.OnClickListener() { @Override public void onClick(DialogInterface di, int w) {
                         mobileAsking = false;
                         mobileDialog = null;
-                        NetState.decide(true);
-                        pausedByGate = false;
-                        mobileBlocked = false;
-                        if (visible && mgr.current() != null) { userPaused = false; resumeFromPause(); }
-                        refreshPrefetch();
+                        grantMobile();
                     }})
                     .setNegativeButton("否", new DialogInterface.OnClickListener() { @Override public void onClick(DialogInterface di, int w) {
                         mobileAsking = false;
                         mobileDialog = null;
-                        NetState.decide(false);
-                        blockForMobile();
+                        denyMobile();
                     }})
                     .create();
             mobileDialog.show();
         } catch (Throwable t) {
             mobileAsking = false;
             mobileDialog = null;
+            mobileBlocked = true;
+            updateLoadingBadge();
         }
+    }
+
+    /** 「是」: only now may this playback load, prefetch and start. */
+    private void grantMobile() {
+        mobileOk = true; mobileBlocked = false; pausedByGate = false;
+        Item it = mgr.current();
+        if (!visible) { return; }
+        if (it == null) {
+            // first launch on mobile data: the feed itself was held back until this 是
+            setFeedHold(false);
+            userPaused = false;
+            mgr.start();
+            mgr.ensurePrefetch();
+            render();
+            refreshPrefetch();
+            return;
+        }
+        setFeedHold(false);
+        userPaused = false;
+        if (mobileHoldAtStart) { mobileHoldAtStart = false; bind(it); }
+        else resumeFromPause();
+        refreshPrefetch();
+    }
+
+    /** 「否」: stay paused on the current frame (or cover), no loading, no prefetch, no sound. */
+    private void denyMobile() {
+        mobileOk = false;
+        mobileBlocked = true;
+        pausedByGate = true;
+        userPaused = true;
+        setFeedHold(true);
+        if (mgr.current() != null && !mobileHoldAtStart) video.pause();
+        moreText.setVisibility(GONE);
+        if (prefetcher != null) { Item c = mgr.current(); if (c != null) prefetcher.stop(c); }
+        updateLoadingBadge();
+        updatePauseUi();
+        refreshMoreText();
     }
 
     private void dismissMobileDialog() {
@@ -1694,8 +1809,8 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         if (liveMode) return;         // v3.2: 直播不预加载下一条（也不做整文件预下载）
         if (!prefetchGateOpen) return;   // v4.0: 3 s gate — nothing is queued before the clip has played 3 s
         Item cur = mgr.current();
-        if (mobileBlocked || mobileAsking) {
-            // mobile data not confirmed (or declined): no background downloading at all
+        if (mobileBlocked || mobileAsking || needMobileConsent()) {
+            // v4.9: mobile data without a 是 for this playback → no background downloading at all
             if (cur != null) prefetcher.stop(cur); else prefetcher.setWindow(null, null);
             return;
         }
@@ -1752,6 +1867,9 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             if (mgr.error != null) {
                 stateBox.setVisibility(VISIBLE);
                 stateText.setText(mgr.error + "\n点这里重试");   // v4.8: 小红书 errors (需登录/签名) retry too — after signing in, tapping re-requests
+            } else if ((mobileBlocked || mobileAsking) && NetState.isMobile(getContext())) {
+                stateBox.setVisibility(VISIBLE);
+                stateText.setText("移动网络下未播放\n点这里继续");   // v4.9: tap → ask again
             } else if (mgr.ended) {
                 stateBox.setVisibility(VISIBLE);
                 stateText.setText(liveMode ? "暂时没有更多直播了，点这里刷新" : "暂时没有更多视频了，点这里刷新");
@@ -1801,6 +1919,8 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             showingKey = it.key();
             skipGuard = 0;
             userPaused = false;
+            // v4.9: every new clip asks again on mobile data
+            mobileOk = false; mobileBlocked = false; mobileHoldAtStart = false; pausedByGate = false;
             updatePauseUi();
             bind(it);
         }
@@ -1876,6 +1996,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     private void refreshAndStart(final String key, final int resumeAt) {
         final Item cur = mgr.current();
         if (cur == null || key == null || !key.equals(showingKey)) return;
+        if (needMobileConsent()) { holdForMobile(); return; }   // v4.9: no 是 → no refresh / no load
         refreshing = true;
         frameShown = false; buffering = false; videoError = false;
         frameMask.setVisibility(VISIBLE);
@@ -2184,6 +2305,9 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         String partial = null;
         playingCached = cached != null;
         resumeMs = 0; lastPosMs = 0;
+        // v4.9: on mobile data nothing is handed to the player (and no link is refreshed) before the viewer taps 是
+        if (needMobileConsent()) { mobileHoldAtStart = true; holdForMobile(); return; }
+        mobileHoldAtStart = false;
         // v3.5: the link we are about to hand to the player has expired (or is about to): ask for a fresh
         // one first instead of waiting for the 403 to come back as a playback error
         if (!playingCached && !refreshing && MediaUrls.isStale(it)) {
@@ -2227,6 +2351,8 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
 
     /** (Re)starts the player on one quality tier of the current clip. */
     private void startUrl(String url) {
+        if (needMobileConsent()) { holdForMobile(); return; }
+        mobileHoldAtStart = false;
         frameShown = false; buffering = false; videoError = false;
         playingCached = false;
         frameMask.setVisibility(VISIBLE);
@@ -2342,6 +2468,11 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         if (h <= 0) return;
         boolean up = dy < 0;
         if (!peekPrepared || up != peekUp) preparePeek(up);
+        // v4.9: swipe started → warm the next 3 B站 clips' play urls right away (view→cid→playurl, cached)
+        if (up && !liveMode && "bv".equals(platform) && !mobileBlocked && !mobileAsking && !needMobileConsent()) {
+            int idx = mgr.index;
+            for (int i = idx + 1; i <= idx + 3 && i < mgr.items.size(); i++) com.sanhe.sv.net.BiliApi.prefetchPlay(mgr.items.get(i));
+        }
         float ty = dy;
         boolean can = up ? mgr.hasNext() : mgr.hasPrev();
         if (!can) ty *= 0.32f;                       // rubber band at the ends
@@ -2464,6 +2595,8 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
                 peekLayer.setTranslationY(peekLayer.getTranslationY() + (0f - peekLayer.getTranslationY()) * 0f);
                 peekLayer.setTranslationY((up ? ty + h : ty - h) * (1f - t) + 0f * t);
                 applyChromeSwipe(ty, h);
+                // v4.9: the outgoing clip's progress line fades out with the slide instead of popping off at bind
+                if (progressTrack != null && progressShown) progressTrack.setAlpha(Math.max(0f, 1f - t));
             }
         });
         va.addListener(new android.animation.AnimatorListenerAdapter() {
@@ -2849,21 +2982,21 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
 
     private void togglePause() {
         if (mobileAsking) return;
-        if (userPaused && mobileBlocked) {
-            // paused by the mobile-data guard: tapping play asks again
-            userPaused = false;
-            pausedByGate = false;
-            if (NetState.isMobile(getContext())) { askMobile(); return; }
-            mobileBlocked = false;
-            resumeFromPause();
+        if (mobileBlocked) {
+            // held by the mobile-data guard (answered 否 or never answered): tapping the clip asks again
+            askMobile();
             return;
         }
-        if (userPaused) resumeFromPause(); else pauseByUser();
+        if (userPaused) {
+            if (needMobileConsent()) { askMobile(); return; }   // v4.9: resuming is a new playback → ask first
+            resumeFromPause();
+        } else pauseByUser();
     }
 
     /** Paused: no caption at the bottom, just a translucent play badge in the middle of the clip. */
     private void pauseByUser() {
         userPaused = true;
+        mobileOk = false;          // v4.9: the next play on mobile data asks again
         video.pause();
         moreText.setVisibility(GONE);
         updateLoadingBadge();
@@ -2877,6 +3010,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
 
     private void resumeFromPause() {
         if (blocked()) return;
+        if (needMobileConsent()) { askMobile(); return; }
         userPaused = false;
         playOverlay.animate().cancel();
         updatePauseUi();

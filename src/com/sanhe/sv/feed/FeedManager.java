@@ -47,6 +47,8 @@ public class FeedManager {
      * queue, the next batch is fetched quietly in the background so the next room opens almost at once.
      */
     public boolean aheadLookahead = false;
+    /** v4.9: cellular-data gate shut — do not start / continue loading batches (no extra link parsing). */
+    public volatile boolean hold = false;
 
     public FeedManager(String platform, Source source, Callback cb) {
         this.platform = platform; this.source = source; this.cb = cb;
@@ -70,11 +72,13 @@ public class FeedManager {
 
     /** Call when a tab becomes visible. */
     public void start() {
+        if (hold) return;
         if (items.isEmpty() && !loading) load(6);
     }
 
     /** 6 -> 3 prefetch rhythm. Call whenever index changes or a load finishes. */
     public void ensurePrefetch() {
+        if (hold) return;
         if (loading || error != null || ended) return;
         if (manual) {
             // v3.7: live rooms — line up the next batch one room ahead (never more than one batch in flight)
@@ -88,6 +92,7 @@ public class FeedManager {
 
     /** v3.2: manual mode — the viewer has swiped past the last queued room, pull the next batch now. */
     public void demandMore() {
+        if (hold) return;
         if (loading || error != null || ended) return;
         load(3);
     }
@@ -174,6 +179,7 @@ public class FeedManager {
             // v2.5: keep pulling further pages until enough fresh (never watched) clips are queued;
             // hard caps (18 rounds / 5 consecutive useless pages) stop a server that keeps repeating itself.
             while (added < want && guard++ < 18) {
+                if (hold) break;                       // v4.9: cellular gate shut mid-load
                 rankPool();
                 while (added < want && !pool.isEmpty()) {
                     Item p = pool.remove(0);
@@ -191,6 +197,7 @@ public class FeedManager {
                     }
                 }
                 if (added >= want) break;
+                if (hold) break;                       // v4.9
                 if (android.os.SystemClock.elapsedRealtime() - t0 > budget) { timedOut = true; break; }
                 long rq = android.os.SystemClock.elapsedRealtime();
                 List<Item> raw = source.rawBatch();
@@ -246,7 +253,7 @@ public class FeedManager {
     public static String friendly(Throwable t) {
         String m = t.getMessage() == null ? "" : t.getMessage();
         if (m.contains("小红书")) return m;
-        if (m.startsWith("搜索") || m.startsWith("抖音搜索") || m.startsWith("快手搜索") || m.startsWith("B站搜索") || m.startsWith("抖音直播")) return m;   // v2.7/v3.2: show these words as they are
+        if (m.startsWith("搜索") || m.startsWith("抖音搜索") || m.startsWith("快手搜索") || m.startsWith("B站搜索") || m.startsWith("B站用户搜索") || m.startsWith("B站UP主") || m.startsWith("抖音直播")) return m;   // v2.7/v3.2: show these words as they are
         if (t instanceof java.net.UnknownHostException || t instanceof java.net.ConnectException) return "网络连不上，请检查网络后重试";
         if (t instanceof java.net.SocketTimeoutException) return "网络超时了，点这里重试";
         if (t instanceof org.json.JSONException) return "数据解析失败，点这里重试";

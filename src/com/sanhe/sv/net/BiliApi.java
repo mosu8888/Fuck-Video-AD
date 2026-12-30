@@ -29,7 +29,7 @@ public class BiliApi {
     public static final String UA = "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36";
     public static final String REFERER = "https://www.bilibili.com/";
 
-    private static final ExecutorService POOL = Executors.newFixedThreadPool(4, new java.util.concurrent.ThreadFactory() {
+    private static final ExecutorService POOL = Executors.newFixedThreadPool(8, new java.util.concurrent.ThreadFactory() {
         @Override public Thread newThread(Runnable r) {
             Thread t = new Thread(r, "bili-play");
             t.setDaemon(true);
@@ -106,8 +106,61 @@ public class BiliApi {
         return out;
     }
 
+    // ---- v4.9: bvid -> progressive mp4 url cache (25 min) so a re-open / prefetched swipe costs 0 requests ----
+    private static final long STREAM_TTL_MS = 25L * 60L * 1000L;
+    private static final java.util.LinkedHashMap<String, String> STREAM_URL = new java.util.LinkedHashMap<String, String>(32, 0.75f, true) {
+        @Override protected boolean removeEldestEntry(java.util.Map.Entry<String, String> e) { return size() > 48; }
+    };
+    private static final java.util.LinkedHashMap<String, Long> STREAM_AT = new java.util.LinkedHashMap<String, Long>(32, 0.75f, true) {
+        @Override protected boolean removeEldestEntry(java.util.Map.Entry<String, Long> e) { return size() > 48; }
+    };
+
+    private static synchronized String cachedStream(String bvid, long cid) {
+        String k = bvid + ":" + cid;
+        Long at = STREAM_AT.get(k);
+        if (at == null) return null;
+        if (android.os.SystemClock.elapsedRealtime() - at > STREAM_TTL_MS) { STREAM_URL.remove(k); STREAM_AT.remove(k); return null; }
+        return STREAM_URL.get(k);
+    }
+
+    private static synchronized void storeStream(String bvid, long cid, String url) {
+        if (url == null || url.isEmpty()) return;
+        String k = bvid + ":" + cid;
+        STREAM_URL.put(k, url);
+        STREAM_AT.put(k, android.os.SystemClock.elapsedRealtime());
+    }
+
+    /** v4.9: forget the cached link for a bvid (expired / 403). */
+    public static synchronized void invalidatePlayUrl(String bvid) {
+        if (bvid == null) return;
+        java.util.Iterator<java.util.Map.Entry<String, String>> it = STREAM_URL.entrySet().iterator();
+        while (it.hasNext()) { if (it.next().getKey().startsWith(bvid + ":")) it.remove(); }
+        java.util.Iterator<java.util.Map.Entry<String, Long>> it2 = STREAM_AT.entrySet().iterator();
+        while (it2.hasNext()) { if (it2.next().getKey().startsWith(bvid + ":")) it2.remove(); }
+    }
+
+    /** v4.9: warm the bvid -> stream cache in the background (view for cid when unknown, then playurl). */
+    public static void prefetchPlay(final Item it) {
+        if (it == null || it.id == null || it.id.isEmpty() || !"bv".equals(it.platform)) return;
+        if (it.playUrl != null && !it.playUrl.isEmpty()) return;
+        try {
+            POOL.submit(new Runnable() { @Override public void run() {
+                try {
+                    long cid = 0;
+                    try { cid = Long.parseLong(it.extra == null ? "" : it.extra.trim()); } catch (Throwable ignored) {}
+                    if (cid <= 0) cid = cidOf(it.id);
+                    if (cid <= 0) return;
+                    it.extra = String.valueOf(cid);
+                    playUrl(it.id, cid);
+                } catch (Throwable ignored) {}
+            }});
+        } catch (Throwable ignored) {}
+    }
+
     /** Progressive mp4 (single durl, H.264/AAC, up to 720p). Returns null when unavailable. */
     public static String playUrl(String bvid, long cid) {
+        String hit = cachedStream(bvid, cid);
+        if (hit != null) return hit;
         try {
             String url = "https://api.bilibili.com/x/player/playurl?bvid=" + bvid + "&cid=" + cid
                     + "&qn=64&fnval=1&fnver=0&fourk=0&platform=html5&high_quality=1";
@@ -123,9 +176,9 @@ public class BiliApi {
             if (du == null || du.length() == 0) return null;
             JSONObject u = du.optJSONObject(0);
             String main = u == null ? "" : u.optString("url", "");
-            if (!main.isEmpty()) return main;
+            if (!main.isEmpty()) { storeStream(bvid, cid, main); return main; }
             JSONArray bk = u == null ? null : u.optJSONArray("backup_url");
-            if (bk != null && bk.length() > 0) return bk.optString(0, "");
+            if (bk != null && bk.length() > 0) { String b = bk.optString(0, ""); if (!b.isEmpty()) { storeStream(bvid, cid, b); return b; } }
         } catch (Throwable ignored) {}
         return null;
     }
@@ -139,9 +192,60 @@ public class BiliApi {
         String g = guestCookie();
         String u = "";
         try { u = com.sanhe.sv.auth.Cookies.header("bv"); } catch (Throwable ignored) {}
-        if (u == null || u.isEmpty()) return g;
-        if (g == null || g.isEmpty()) return u;
-        return g + "; " + u;
+        // v4.9: merge into ONE cookie header without duplicate keys (a doubled buvid3 used to trip B站 风控);
+        // the login cookie wins over the guest pair, whitespace/control chars are dropped.
+        java.util.LinkedHashMap<String, String> kv = new java.util.LinkedHashMap<>();
+        putCookiePairs(kv, g);
+        putCookiePairs(kv, u);
+        if (kv.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder();
+        for (java.util.Map.Entry<String, String> e : kv.entrySet()) {
+            if (sb.length() > 0) sb.append("; ");
+            sb.append(e.getKey()).append('=').append(e.getValue());
+        }
+        return sb.toString();
+    }
+
+    private static void putCookiePairs(java.util.Map<String, String> kv, String header) {
+        if (header == null) return;
+        for (String part : header.split(";")) {
+            String t = part.replaceAll("[\\r\\n\\t]", "").trim();
+            int eq = t.indexOf('=');
+            if (eq <= 0) continue;
+            String k = t.substring(0, eq).trim();
+            String v = t.substring(eq + 1).trim();
+            if (!k.isEmpty() && !v.isEmpty()) kv.put(k, v);
+        }
+    }
+
+    /** JSON body or a clear error (B站 answers 412 with an HTML page — never let that look like "no results"). */
+    private static JSONObject readJson(String what, Http.Resp r) throws Exception {
+        String body = r == null || r.body == null ? "" : r.body;
+        String t = body.trim();
+        if (!t.startsWith("{")) {
+            String snip = t.replaceAll("\\s+", " ");
+            if (snip.length() > 140) snip = snip.substring(0, 140);
+            String why = r != null && (r.code == 412 || r.code == 403) ? "（HTTP " + r.code + "，被风控）" : "（HTTP " + (r == null ? 0 : r.code) + "）";
+            com.sanhe.sv.diag.Diag.error("bili-search", what + " 非JSON响应 " + why + " body=" + snip);
+            throw new Exception(what + "失败：B站返回网页而非数据" + why + "，请稍后再试或在 Cookie 里粘贴已登录 B站 Cookie");
+        }
+        return new JSONObject(t);
+    }
+
+    /** Maps a non-zero B站 code to a readable error (and records it for sherror/). */
+    private static Exception apiError(String what, int code, String msg) {
+        String hint;
+        switch (code) {
+            case -412: hint = "触发风控 -412，请稍后再试或使用已登录 Cookie"; break;
+            case -799: hint = "请求过于频繁 -799，请稍后再试"; break;
+            case -509: hint = "请求过于频繁 -509，请稍后再试"; break;
+            case -101: hint = "账号未登录 -101"; break;
+            case -11000: hint = "被风控拦截 -11000"; break;
+            default: hint = "code " + code;
+        }
+        String m = (msg == null || msg.isEmpty()) ? hint : msg + "（" + hint + "）";
+        com.sanhe.sv.diag.Diag.error("bili-search", what + " code=" + code + " msg=" + msg);
+        return new Exception(what + "失败：" + m);
     }
 
     public static synchronized String guestCookie() {
@@ -169,6 +273,18 @@ public class BiliApi {
         return s.replaceAll("<[^>]+>", "").replace("&quot;", "\"").replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&#39;", "'").trim();
     }
 
+    /** v4.9: /x/web-interface/search/type with WBI signature (wts + w_rid); works for video and bili_user. */
+    private static String searchUrl(String type, String kw, int page, boolean video) throws Exception {
+        java.util.TreeMap<String, String> p = new java.util.TreeMap<>();
+        p.put("keyword", kw);
+        p.put("page", String.valueOf(Math.max(1, page)));
+        p.put("page_size", "20");
+        p.put("search_type", type);
+        if (video) p.put("order", "totalrank");
+        p.put("wts", String.valueOf(System.currentTimeMillis() / 1000));
+        return "https://api.bilibili.com/x/web-interface/search/type?" + wbiQuery(p);
+    }
+
     /**
      * One page of B站 web video search: /x/web-interface/search/type?search_type=video.
      * Works as a guest (buvid cookie + UA + Referer is enough, no WBI signature needed).
@@ -177,18 +293,10 @@ public class BiliApi {
     public List<Item> search(String keyword, int page) throws Exception {
         String kw = keyword == null ? "" : keyword.trim();
         if (kw.isEmpty()) return new ArrayList<>();
-        String url = "https://api.bilibili.com/x/web-interface/search/type?search_type=video&keyword="
-                + java.net.URLEncoder.encode(kw, "UTF-8") + "&page=" + Math.max(1, page) + "&page_size=20&order=totalrank";
-        java.util.Map<String, String> h = Http.map("User-Agent", UA, "Referer", REFERER, "Accept", "application/json");
-        String ck = fullCookie();
-        if (!ck.isEmpty()) h.put("Cookie", ck);
-        Http.Resp r = Http.get(url, h);
-        JSONObject d = new JSONObject(r.body);
+        Http.Resp r = Http.get(searchUrl("video", kw, page, true), webHeaders());
+        JSONObject d = readJson("B站搜索", r);
         int code = d.optInt("code", -1);
-        if (code != 0) {
-            String msg = d.optString("message", "");
-            throw new Exception("B站搜索失败：" + (msg.isEmpty() ? ("code " + code) : msg));
-        }
+        if (code != 0) throw apiError("B站搜索", code, d.optString("message", ""));
         JSONObject data = d.optJSONObject("data");
         JSONArray arr = data == null ? null : data.optJSONArray("result");
         if (arr == null || arr.length() == 0) return new ArrayList<>();
@@ -251,18 +359,10 @@ public class BiliApi {
     public List<Item> searchCards(String keyword, int page) throws Exception {
         String kw = keyword == null ? "" : keyword.trim();
         if (kw.isEmpty()) return new ArrayList<>();
-        String url = "https://api.bilibili.com/x/web-interface/search/type?search_type=video&keyword="
-                + java.net.URLEncoder.encode(kw, "UTF-8") + "&page=" + Math.max(1, page) + "&page_size=20&order=totalrank";
-        java.util.Map<String, String> h = Http.map("User-Agent", UA, "Referer", REFERER, "Accept", "application/json");
-        String ck = fullCookie();
-        if (!ck.isEmpty()) h.put("Cookie", ck);
-        Http.Resp r = Http.get(url, h);
-        JSONObject d = new JSONObject(r.body);
+        Http.Resp r = Http.get(searchUrl("video", kw, page, true), webHeaders());
+        JSONObject d = readJson("B站搜索", r);
         int code = d.optInt("code", -1);
-        if (code != 0) {
-            String msg = d.optString("message", "");
-            throw new Exception("B站搜索失败：" + (msg.isEmpty() ? ("code " + code) : msg));
-        }
+        if (code != 0) throw apiError("B站搜索", code, d.optString("message", ""));
         JSONObject data = d.optJSONObject("data");
         JSONArray arr = data == null ? null : data.optJSONArray("result");
         List<Item> cards = new ArrayList<>();
@@ -311,15 +411,12 @@ public class BiliApi {
         String kw = keyword == null ? "" : keyword.trim();
         List<com.sanhe.sv.model.BiliUser> out = new ArrayList<>();
         if (kw.isEmpty()) return out;
-        String url = "https://api.bilibili.com/x/web-interface/search/type?search_type=bili_user&keyword="
-                + java.net.URLEncoder.encode(kw, "UTF-8") + "&page=" + Math.max(1, page) + "&page_size=20";
-        Http.Resp r = Http.get(url, webHeaders());
-        JSONObject d = new JSONObject(r.body);
+        Http.Resp r = Http.get(searchUrl("bili_user", kw, page, false), webHeaders());
+        JSONObject d = readJson("B站用户搜索", r);
         int code = d.optInt("code", -1);
-        if (code != 0) {
-            String msg = d.optString("message", "");
-            throw new Exception("B站用户搜索失败：" + (msg.isEmpty() ? ("code " + code) : msg));
-        }
+        if (code != 0) throw apiError("B站用户搜索", code, d.optString("message", ""));
+        com.sanhe.sv.diag.Diag.log("bili-search", "kw=" + kw + " page=" + page + " code=0 numResults=" + (d.optJSONObject("data") == null ? -1 : d.optJSONObject("data").optInt("numResults", -1))
+                + " result=" + (d.optJSONObject("data") == null || d.optJSONObject("data").optJSONArray("result") == null ? 0 : d.optJSONObject("data").optJSONArray("result").length()));
         JSONObject data = d.optJSONObject("data");
         JSONArray arr = data == null ? null : data.optJSONArray("result");
         if (arr == null) return out;
@@ -413,12 +510,9 @@ public class BiliApi {
         p.put("dm_img_inter", "{\"ds\":[],\"wh\":[0,0,0],\"of\":[0,0,0]}");
         p.put("wts", String.valueOf(System.currentTimeMillis() / 1000));
         Http.Resp r = Http.get("https://api.bilibili.com/x/space/wbi/arc/search?" + wbiQuery(p), webHeaders());
-        JSONObject d = new JSONObject(r.body);
+        JSONObject d = readJson("B站UP主作品加载", r);
         int code = d.optInt("code", -1);
-        if (code != 0) {
-            String msg = d.optString("message", "");
-            throw new Exception("B站UP主作品加载失败：" + (msg.isEmpty() ? ("code " + code) : msg));
-        }
+        if (code != 0) throw apiError("B站UP主作品加载", code, d.optString("message", ""));
         JSONObject data = d.optJSONObject("data");
         JSONObject list = data == null ? null : data.optJSONObject("list");
         JSONArray arr = list == null ? null : list.optJSONArray("vlist");

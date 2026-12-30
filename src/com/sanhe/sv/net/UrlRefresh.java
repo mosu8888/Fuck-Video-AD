@@ -39,6 +39,7 @@ public final class UrlRefresh {
                 try { cid = Long.parseLong(it.extra == null ? "" : it.extra.trim()); } catch (Throwable ignored) {}
                 if (cid <= 0) cid = BiliApi.cidOf(it.id);
                 if (cid <= 0) return false;
+                BiliApi.invalidatePlayUrl(it.id);          // v4.9: force a fresh link, never the expired cached one
                 String u = BiliApi.playUrl(it.id, cid);
                 if (u == null || u.isEmpty()) return false;
                 it.extra = String.valueOf(cid);
