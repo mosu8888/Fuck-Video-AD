@@ -47,6 +47,7 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
     private int videoW = 0, videoH = 0;
     private final Handler main = new Handler(Looper.getMainLooper());
     private Runnable progressTick;
+    private Runnable frameTick;        // v5.6: called on the main thread for every frame the player paints
     /** If the player says "prepared + started" but no frame callback arrives within this delay, treat it as first frame anyway. */
     private static final long FIRST_FRAME_FALLBACK_MS = 900;
 
@@ -130,6 +131,9 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
     public boolean isPlaying() {
         try { return player != null && prepared && player.isPlaying(); } catch (Throwable e) { return false; }
     }
+
+    /** v5.6: per-frame callback (every onSurfaceTextureUpdated) — drives the live reflection. */
+    public void setFrameListener(Runnable r) { this.frameTick = r; }
 
     /** Called on the main thread roughly every 200 ms while this clip is loaded. */
     public void setProgressListener(Runnable tick) { this.progressTick = tick; }
@@ -366,12 +370,14 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
     @Override public void onSurfaceTextureUpdated(SurfaceTexture surfaceTexture) {
         // Any buffer update while a prepared player exists proves frames are being drawn.
         if (!frameFired && player != null && prepared) fireFirstFrame();
+        if (frameTick != null && player != null && prepared) { try { frameTick.run(); } catch (Throwable ignored) {} }
     }
 
     public void destroy() {
         released = true;
         wantPlay = false;
         progressTick = null;
+        frameTick = null;
         main.removeCallbacks(tick);
         main.removeCallbacks(fallbackFrame);
         releasePlayer();

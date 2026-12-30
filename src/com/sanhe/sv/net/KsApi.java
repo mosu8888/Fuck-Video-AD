@@ -186,7 +186,9 @@ public class KsApi {
         for (int i = 0; i < arr.length(); i++) {
             JSONObject c = arr.optJSONObject(i);
             if (c == null) continue;
-            res.comments.add(new Comment(c.optString("authorName", ""), c.optString("content", ""), c.optLong("likedCount", 0)));
+            String av = c.optString("headurl", "");
+            if (av.isEmpty()) av = c.optString("headUrl", "");
+            res.comments.add(new Comment(c.optString("authorName", ""), c.optString("content", ""), c.optLong("likedCount", 0), av));
         }
         return res;
     }

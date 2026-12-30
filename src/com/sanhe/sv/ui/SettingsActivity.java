@@ -30,6 +30,9 @@ import java.util.Locale;
 public class SettingsActivity extends Activity {
     private LinearLayout list;
     private Store store;
+    // v5.5: 抖音卡片的登录状态标签（检测结果回来后原地刷新，不重建整页）
+    private TextView dyStatusView;
+    private boolean dyLogged = false;
 
     private int dp(float v) { return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics()); }
 
@@ -106,6 +109,7 @@ public class SettingsActivity extends Activity {
     private void build() {
         if (list == null) return;
         list.removeAllViews();
+        dyStatusView = null; dyLogged = false;
 
         TextView intro = new TextView(this);
         intro.setText("在这里登录各平台网页版，App 会自动取到 Cookie 并保存（只存本机，不会上传）。\n登录后的身份会用在刷视频 / 搜索的请求里；Cookie 同时会在日志文件夹 sherror 里留一份 cookie_平台_v48_时间.txt，方便排查。");
@@ -124,6 +128,32 @@ public class SettingsActivity extends Activity {
         foot.setLineSpacing(dp(3), 1f);
         foot.setPadding(dp(4), dp(12), dp(4), dp(4));
         list.addView(foot);
+
+        // v5.5: 抖音登录是真登录的话，后台用这份 Cookie 真测一次搜索接口；结果回来刷新卡片上的状态和放大镜开关
+        if (dyStatusView != null) {
+            refreshDyStatus();
+            com.sanhe.sv.auth.DyLogin.ensureProbe(this, new Runnable() { @Override public void run() { refreshDyStatus(); } });
+        }
+    }
+
+    /** v5.5: 抖音卡片状态 = 设置页「已登录」的唯一口径（含会话字段）+ 检测结果，和小抖放大镜的显示条件完全一致。 */
+    private void refreshDyStatus() {
+        final TextView v = dyStatusView;
+        if (v == null || !dyLogged) return;
+        int st = com.sanhe.sv.auth.DyLogin.state(this);
+        if (st == com.sanhe.sv.auth.DyLogin.ST_OK) {
+            v.setText("已登录 · 搜索可用");
+            v.setTextColor(0xFF3DDC84);
+            v.setBackground(round(0x223DDC84, 10));
+        } else if (st == com.sanhe.sv.auth.DyLogin.ST_FAIL) {
+            v.setText("已登录 · 检测未通过");
+            v.setTextColor(0xFFFFB74D);
+            v.setBackground(round(0x22FFB74D, 10));
+        } else {
+            v.setText("已登录 · 检测中…");
+            v.setTextColor(0xFF3DDC84);
+            v.setBackground(round(0x223DDC84, 10));
+        }
     }
 
     private GradientDrawable round(int color, float radiusDp) {
@@ -166,6 +196,10 @@ public class SettingsActivity extends Activity {
         status.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         status.setPadding(dp(8), dp(3), dp(8), dp(3));
         status.setBackground(round(logged ? 0x223DDC84 : (hasCookie ? 0x22FFB74D : 0x228A8A8E), 10));
+        if (Cookies.DY.equals(p)) {
+            dyStatusView = status; dyLogged = logged;
+            if (logged) refreshDyStatus();
+        }
         top.addView(status, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
         card.addView(top);
 
@@ -185,6 +219,8 @@ public class SettingsActivity extends Activity {
             if (!logged) {
                 if (Cookies.BV.equals(p)) sb.append("\n（当前只有游客 Cookie，如 buvid3，不含 SESSDATA —— 不算登录，点「重新登录」扫码即可）");
                 else sb.append("\n（当前保存的 Cookie 里没有登录字段 —— 不算登录，请点「重新登录」）");
+            } else if (Cookies.DY.equals(p)) {
+                sb.append("\n（小抖右上角的搜索按钮只在「已登录 · 搜索可用」时显示；检测未通过就重新登录抖音）");
             }
         } else {
             sb.append(loggedOrGuestNote(p));
@@ -246,7 +282,7 @@ public class SettingsActivity extends Activity {
 
     private String loggedOrGuestNote(String p) {
         if (Cookies.XHS.equals(p)) return "小红书推荐流需要登录后才有数据（未登录时接口只返回登录页）。";
-        if (Cookies.DY.equals(p)) return "游客也能刷推荐；登录后推荐 / 搜索带上账号身份。";
+        if (Cookies.DY.equals(p)) return "游客也能刷推荐；登录后推荐带上账号身份，登录检测通过后小抖才有搜索按钮。";
         if (Cookies.KS.equals(p)) return "游客也能刷推荐；评论等接口游客容易被滑块验证。";
         if (Cookies.BV.equals(p)) return "游客也能刷推荐；登录后清晰度与接口权限更高。";
         return "";

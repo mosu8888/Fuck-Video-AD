@@ -76,6 +76,12 @@ public class SearchActivity extends Activity implements FeedPage.Host {
         root.setBackgroundColor(Color.BLACK);
         String pf = getIntent() == null ? null : getIntent().getStringExtra(EXTRA_PLATFORM);
         if ("bv".equals(pf) || "dy".equals(pf)) platform = pf;   // v4.0: 快手 search removed (slider captcha)
+        // v5.5: 抖音搜索只在登录检测通过时可用（主页放大镜也只在通过时出现）；没通过直接退回并提示重新登录
+        if ("dy".equals(platform) && !com.sanhe.sv.auth.DyLogin.isReady(this)) {
+            android.widget.Toast.makeText(this, "抖音登录已失效，请回设置页重新登录抖音", android.widget.Toast.LENGTH_LONG).show();
+            finish();
+            return;
+        }
 
         // floating header: big back arrow + keyword box + 搜索
         topBar = new LinearLayout(this);
@@ -366,7 +372,15 @@ public class SearchActivity extends Activity implements FeedPage.Host {
                     DouyinApi.SearchResult r = api.search(keyword, offset, searchId);
                     if (r.loginRequired) {
                         done = true;
-                        throw new Exception("抖音搜索必须登录（返回 " + r.statusCode + "），游客暂时用不了");
+                        // v5.5: 运行时才发现登录失效 -> 记成未通过（回主页后放大镜消失），提示并退出搜索页
+                        com.sanhe.sv.auth.DyLogin.markFailed(SearchActivity.this);
+                        runOnUiThread(new Runnable() { @Override public void run() {
+                            try {
+                                android.widget.Toast.makeText(SearchActivity.this, "抖音登录已失效，请回设置页重新登录抖音", android.widget.Toast.LENGTH_LONG).show();
+                                if (!isFinishing()) finish();
+                            } catch (Throwable ignored) {}
+                        }});
+                        throw new Exception("抖音登录已失效（返回 " + r.statusCode + "），请回设置页重新登录抖音");
                     }
                     if (!r.message.isEmpty()) {
                         done = true;

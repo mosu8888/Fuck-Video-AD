@@ -219,6 +219,7 @@ public class FeedManager {
                     if (!published && added == 1 && index == 0 && items.size() == 1) {
                         published = true;
                         com.sanhe.sv.diag.Diag.boot("first clip queued (+" + (android.os.SystemClock.elapsedRealtime() - t0) + "ms in load)");
+                        com.sanhe.sv.diag.Diag.dlog(platform, "feed", "first clip queued +" + (android.os.SystemClock.elapsedRealtime() - t0) + "ms (want=" + want + ")");
                         main.post(new Runnable() { @Override public void run() { cb.onUpdate(); } });
                     }
                 }
@@ -228,6 +229,7 @@ public class FeedManager {
                 long rq = android.os.SystemClock.elapsedRealtime();
                 List<Item> raw = source.rawBatch();
                 com.sanhe.sv.diag.Diag.boot("rawBatch " + (raw == null ? 0 : raw.size()) + " items in " + (android.os.SystemClock.elapsedRealtime() - rq) + "ms");
+                com.sanhe.sv.diag.Diag.dlog(platform, "feed", "rawBatch round=" + guard + " items=" + (raw == null ? -1 : raw.size()) + " in " + (android.os.SystemClock.elapsedRealtime() - rq) + "ms (want=" + want + " added=" + added + " pool=" + pool.size() + " verbatim=" + verbatim + ")");
                 if (raw == null || raw.isEmpty()) { dry++; if (dry >= 2) break; else continue; }
                 int fresh = 0;
                 Store st = Store.get();
@@ -245,12 +247,14 @@ public class FeedManager {
             err = friendly(t);
             // v3.7: every batch failure lands in sherror/error_*.txt
             try { com.sanhe.sv.diag.Diag.error("feed-" + platform, "rawBatch failed (want=" + want + "): " + err, t); } catch (Throwable ignored) {}
+            try { com.sanhe.sv.diag.Diag.dlog(platform, "feed", "rawBatch THREW " + t.getClass().getSimpleName() + ": " + err); } catch (Throwable ignored) {}
         }
         if (err == null && timedOut && added == 0 && items.isEmpty()) err = "加载超时了，点这里重试";
         final String ferr = err;
         final int fadded = added;
         final boolean fto = timedOut;
         com.sanhe.sv.diag.Diag.boot("doLoad done want=" + want + " added=" + added + " total=" + (android.os.SystemClock.elapsedRealtime() - t0) + "ms");
+        com.sanhe.sv.diag.Diag.dlog(platform, "feed", "doLoad done want=" + want + " added=" + added + " timedOut=" + timedOut + " err=" + (err == null ? "-" : err) + " total=" + (android.os.SystemClock.elapsedRealtime() - t0) + "ms");
         main.post(new Runnable() { @Override public void run() {
             if (gen != loadGen) return;               // v5.0: an older load's answer (page closed / reloaded) is ignored
             onLoaded(want, fadded, ferr, fto);

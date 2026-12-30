@@ -131,6 +131,13 @@ public class MainActivity extends Activity implements FeedPage.Host {
             iv.setContentDescription(LABELS[i]);
             iv.setClickable(true);
             iv.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { select(idx); } });
+            // v5.6: 在底部平台图标上上滑 / 下滑也能切视频（短按仍旧是切换平台）
+            iv.setOnTouchListener(new SwipeForward(host, android.view.ViewConfiguration.get(this).getScaledTouchSlop(), new SwipeForward.Target() {
+                @Override public void onSwipeForward(android.view.MotionEvent e) {
+                    FeedPage p = pages[cur];
+                    if (p != null && p.getVisibility() == View.VISIBLE) p.onSwipeForward(e);
+                }
+            }));
             // v2.6: every icon lives in slot 0 as its base position and is translated to its slot
             FrameLayout.LayoutParams ilp = new FrameLayout.LayoutParams(dp(ICON_DP), dp(ICON_DP), Gravity.CENTER_VERTICAL);
             ilp.leftMargin = dp(10);
@@ -202,9 +209,16 @@ public class MainActivity extends Activity implements FeedPage.Host {
         sbg.setColor(0x66000000);
         searchBtn.setBackground(sbg);
         searchBtn.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) {
-            // v4.0: only B站 has search (抖音 / 快手 search need login or a slider captcha)
+            // v4.0: 只有 B站 和（v5.5）登录检测通过的 抖音 有搜索；快手搜索要滑块验证，没做
+            String pf = cur == 0 ? "dy" : "bv";
+            if ("dy".equals(pf) && !com.sanhe.sv.auth.DyLogin.isReady(MainActivity.this)) {
+                // 按钮刚消失前的一瞬点到：不给进搜索页，提示重新登录，顺便刷新按钮
+                android.widget.Toast.makeText(MainActivity.this, "抖音登录已失效，请到设置里重新登录抖音", android.widget.Toast.LENGTH_SHORT).show();
+                updateSearchVisibility();
+                return;
+            }
             Intent in = new Intent(MainActivity.this, SearchActivity.class);
-            in.putExtra(SearchActivity.EXTRA_PLATFORM, "bv");
+            in.putExtra(SearchActivity.EXTRA_PLATFORM, pf);
             startActivity(in);
         }});
         FrameLayout.LayoutParams sblp = new FrameLayout.LayoutParams(dp(44), dp(44));
@@ -375,11 +389,31 @@ public class MainActivity extends Activity implements FeedPage.Host {
         updateSearchVisibility();
     }
 
-    /** v3.4: the magnifier is gone from 小抖; v4.0: 小快 search is gone too (Kuaishou answers with a slider captcha) — only 小B keeps it (portrait only). */
+    /**
+     * v4.0: 小B keeps the magnifier (portrait only); 小快 search is gone (Kuaishou answers with a slider captcha).
+     * v5.5: 小抖 shows it too — but only while the Douyin cookie is really usable: a session field (sessionid…)
+     * is present AND the live probe with that very cookie passed (same rule the settings page shows).
+     * Guest / expired / probe-failed -> hidden. A runtime loginRequired hides it on the next resume.
+     */
     private void updateSearchVisibility() {
         if (searchBtn == null) return;
-        boolean on = !sideways && cur == 2 && "bv".equals(PLATFORMS[cur]);
-        searchBtn.setVisibility(on ? View.VISIBLE : View.GONE);
+        String pf = cur >= 0 && cur < PLATFORMS.length ? PLATFORMS[cur] : "";
+        boolean bv = !sideways && "bv".equals(pf);
+        boolean dy = !sideways && "dy".equals(pf) && com.sanhe.sv.auth.DyLogin.isReady(this);
+        boolean on = bv || dy;
+        int want = on ? View.VISIBLE : View.GONE;
+        if (searchBtn.getVisibility() != want) {
+            searchBtn.setVisibility(want);
+            try { com.sanhe.sv.diag.Diag.dlog("app", "searchBtn", "tab=" + pf + " visible=" + on + " dyState=" + com.sanhe.sv.auth.DyLogin.state(this)); } catch (Throwable ignored) {}
+        }
+    }
+
+    /** v5.5: 抖音 tab 上按需跑一次登录检测（有缓存不重复发请求），结果回来后刷新放大镜。 */
+    private void refreshDySearchProbe() {
+        if (cur != 0) return;
+        com.sanhe.sv.auth.DyLogin.ensureProbe(this, new Runnable() { @Override public void run() {
+            updateSearchVisibility();
+        }});
     }
 
     @Override public void onConfigurationChanged(android.content.res.Configuration cfg) {
@@ -449,6 +483,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
             }
         }
         updateSearchVisibility();
+        refreshDySearchProbe();        // v5.5: 切到小抖时确认抖音登录还是可用的
         // v3.2: old page's onHide() used to clear the shared spinner/pause badges after the new page
         // had set them -> black first screen with no spinner. Re-push the visible page's state now.
         if (pages[idx] != null) pages[idx].syncHostIndicators();
@@ -542,6 +577,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
         // re-check the auto-rotate switch (it may have been toggled while we were in the background)
         Orientation.apply(this, wantLandscape);
         updateBottomIcons();
+        refreshDySearchProbe();        // v5.5: 回到前台 / 从设置页登录回来 -> 重新判定小抖放大镜
         if (rotateObserver == null) {
             rotateObserver = new ContentObserver(new Handler(Looper.getMainLooper())) {
                 @Override public void onChange(boolean selfChange) { Orientation.apply(MainActivity.this, wantLandscape); }

@@ -92,26 +92,36 @@ public class Store {
             JSONObject o = it.toJson();
             o.put("qsUrl", url);
             sp.edit().putString("qs_" + it.platform, o.toString()).putLong("qs_t_" + it.platform, System.currentTimeMillis()).apply();
+            try { com.sanhe.sv.diag.Diag.dlog(it.platform, "quickstart", "saved key=" + it.key() + " url=" + com.sanhe.sv.diag.Diag.urlForLog(url)); } catch (Throwable ignored) {}
         } catch (Throwable ignored) {}
     }
 
     /** 取快启缓存；超过 maxAgeMs 或地址里的签名快过期（<60s）就不要了，返回 null。 */
     public synchronized Item quickStart(String platform, long maxAgeMs) {
+        String miss = null;
         try {
             String s = sp.getString("qs_" + platform, "");
-            if (s == null || s.isEmpty()) return null;
+            if (s == null || s.isEmpty()) { miss = "no cache"; return null; }
             long t = sp.getLong("qs_t_" + platform, 0L);
             long now = System.currentTimeMillis();
-            if (t <= 0 || now - t > maxAgeMs || now < t - 60000L) return null;
+            if (t <= 0) { miss = "bad time"; return null; }
+            if (now - t > maxAgeMs) { miss = "expired age=" + (now - t) + "ms > " + maxAgeMs + "ms"; return null; }
+            if (now < t - 60000L) { miss = "clock skew age=" + (now - t) + "ms"; return null; }
             JSONObject o = new JSONObject(s);
             Item it = Item.fromJson(o);
             String url = o.optString("qsUrl", "");
-            if (url.isEmpty() || it.id.isEmpty()) return null;
+            if (url.isEmpty() || it.id.isEmpty()) { miss = "empty url/id"; return null; }
             long exp = com.sanhe.sv.net.MediaUrls.expiresAtMs(url);
-            if (exp > 0 && exp - now < 60000L) return null;
+            if (exp > 0 && exp - now < 60000L) { miss = "url signature about to expire in " + (exp - now) + "ms"; return null; }
             it.playUrl = url;
+            try { com.sanhe.sv.diag.Diag.dlog(platform, "quickstart", "HIT key=" + it.key() + " age=" + (now - t) + "ms url=" + com.sanhe.sv.diag.Diag.urlForLog(url) + " urlExpIn=" + (exp > 0 ? (exp - now) + "ms" : "unknown")); } catch (Throwable ignored) {}
             return it;
-        } catch (Throwable e) { return null; }
+        } catch (Throwable e) {
+            miss = "exception " + e;
+            return null;
+        } finally {
+            if (miss != null) { try { com.sanhe.sv.diag.Diag.dlog(platform, "quickstart", "MISS " + miss); } catch (Throwable ignored) {} }
+        }
     }
 
     public synchronized void clearQuickStart(String platform) {

@@ -88,9 +88,8 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     private TextView liveLabel;
     // v3.4: live-room info split out of the title — viewer count above 很赞 (right column), quality above 看直播/看视频 (left column)
     private TextView liveCountView, liveQualityView;
-    // v5.0: 清晰度切换 —— 文字 + 切换图标一行，点击循环切换清晰度
-    private LinearLayout liveQualityRow;
-    private IconView liveQualitySwitch;
+    // v5.5: 清晰度「切换」按钮 —— 左列「看视频」正上方的同款图标 + 文字格（同一列、同一个圆角框、同尺寸同字号），点击循环切换清晰度
+    private LinearLayout qualityCell;
     private List<String> urlLabels = new ArrayList<>();
     private boolean liveQualitySwitchable = false;
     private boolean liveUserSwitch = false;
@@ -315,33 +314,44 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
                     // v5.4: 网页截获要是没抓住，之前要空等 14 s 才退回通用接口（日志里首条 15 s 就是这么来的）。
                     // 现在只给网页截获 2.5 s 的优先窗口：截到就用（跟着账号兴趣走）；没截到先用通用 tab/feed 起播，
                     // 通用接口也失败再回头等网页截获剩下的时间。
+                    long w0 = android.os.SystemClock.elapsedRealtime();
                     try {
                         String body = com.sanhe.sv.net.DouyinWebFeed.nextFeedJson(2500L);
+                        long wms = android.os.SystemClock.elapsedRealtime() - w0;
                         if (body != null) {
                             List<Item> got = com.sanhe.sv.net.DouyinApi.parseWebBody(body);
                             if (got != null && !got.isEmpty()) {
                                 com.sanhe.sv.diag.Diag.log("DyWeb", "feed ok items=" + got.size());
+                                com.sanhe.sv.diag.Diag.dlog(platform, "firstscreen", "race web-capture HIT items=" + got.size() + " in " + wms + "ms (<=2500ms window)");
                                 return got;
                             }
+                            com.sanhe.sv.diag.Diag.dlog(platform, "firstscreen", "race web-capture body but parsed 0 items, bodyLen=" + (body == null ? 0 : body.length()) + " in " + wms + "ms");
+                        } else {
+                            com.sanhe.sv.diag.Diag.dlog(platform, "firstscreen", "race web-capture MISS after " + wms + "ms -> generic tab/feed");
                         }
                         com.sanhe.sv.diag.Diag.log("DyWeb", "web feed not captured in 2.5s, racing generic tab/feed");
                     } catch (Throwable t) {
+                        com.sanhe.sv.diag.Diag.dlog(platform, "firstscreen", "race web-capture THREW after " + (android.os.SystemClock.elapsedRealtime() - w0) + "ms: " + t);
                         com.sanhe.sv.diag.Diag.log("sherror", "dy web feed failed: " + t + ", fallback to generic tab/feed");
                     }
                 }
                 List<Item> first = null;
                 Throwable firstErr = null;
+                long g0 = android.os.SystemClock.elapsedRealtime();
                 try { first = api.feed(); } catch (Throwable t) { firstErr = t; }
+                com.sanhe.sv.diag.Diag.dlog(platform, "firstscreen", "generic tab/feed items=" + (first == null ? -1 : first.size()) + " in " + (android.os.SystemClock.elapsedRealtime() - g0) + "ms" + (firstErr == null ? "" : (" err=" + firstErr)));
                 if (first != null && !first.isEmpty()) return first;
                 if (com.sanhe.sv.net.DouyinWebFeed.usable()) {
                     // 通用接口也空手：再给网页截获一点时间（已登录时这条通常才是跟账号兴趣相关的推荐）
                     try {
                         for (int k = 0; k < 2; k++) {
+                            long w1 = android.os.SystemClock.elapsedRealtime();
                             String body = com.sanhe.sv.net.DouyinWebFeed.nextFeedJson(k == 0 ? 6000L : 5000L);
-                            if (body == null) break;
+                            if (body == null) { com.sanhe.sv.diag.Diag.dlog(platform, "firstscreen", "fallback web-capture wait#" + (k + 1) + " returned nothing after " + (android.os.SystemClock.elapsedRealtime() - w1) + "ms"); break; }
                             List<Item> got = com.sanhe.sv.net.DouyinApi.parseWebBody(body);
                             if (got != null && !got.isEmpty()) {
                                 com.sanhe.sv.diag.Diag.log("DyWeb", "feed ok items=" + got.size());
+                                com.sanhe.sv.diag.Diag.dlog(platform, "firstscreen", "fallback web-capture HIT items=" + got.size() + " after generic failed, wait#" + (k + 1) + " " + (android.os.SystemClock.elapsedRealtime() - w1) + "ms");
                                 return got;
                             }
                         }
@@ -418,6 +428,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
                     quickSeeded = true;
                     videoMgr.seed(q);
                     com.sanhe.sv.diag.Diag.boot("quickstart seed " + platform + " key=" + q.key());
+                    com.sanhe.sv.diag.Diag.dlog(platform, "firstscreen", "quickstart seeded key=" + q.key());
                 }
             } catch (Throwable ignored) {}
         }
@@ -672,7 +683,12 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
 
         // v5.0: 横屏视频下方的高斯模糊倒影（叠在视频之上、黑色遮罩之下：加载中/黑屏时自然被盖住）
         refl = new VideoReflectionView(c, video);
+        refl.setLogPlatform(platform);
         content.addView(refl, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+        // v5.6: 每一帧视频画面（onSurfaceTextureUpdated）驱动一次倒影刷新，不再靠定时截帧
+        video.setFrameListener(new Runnable() { @Override public void run() {
+            if (refl != null && refl.isAllowed() && frameShown && !liveMode && !landscapeNow) refl.onFrame();
+        } });
 
         // black mask directly above the video surface: hides the previous clip's last frame
         // until the new clip reports its first frame (replaces the old "hide the TextureView" trick,
@@ -701,6 +717,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             @Override public void onError(final String message) {
                 final String keyAtError = showingKey;
                 lastPlayerError = message == null ? "" : message;   // v4.0: goes into the 10 s timeout report
+                try { com.sanhe.sv.diag.Diag.dlog(platform, "play", "onError key=" + keyAtError + " msg=" + message + " live=" + liveMode + " visible=" + visible + " frameShown=" + frameShown + " tier=" + urlIdx + "/" + urlCandidates.size()); } catch (Throwable ignored) {}
                 // v3.7: playback errors go to sherror/error_*.txt too (throttled inside Diag)
                 // v4.2: only the page that is actually on screen reports a playback error. A tab that was
                 // left behind (onHide -> video.pause) could still deliver a late (1/-1004) IO error for the
@@ -769,6 +786,13 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             }
             @Override public void onFirstFrame() {
                 com.sanhe.sv.diag.Diag.boot("first frame" + (quickSeeded ? " (quickstart)" : ""));
+                try {
+                    long now = android.os.SystemClock.elapsedRealtime();
+                    long sg = com.sanhe.sv.diag.Diag.splashGoneAt();
+                    com.sanhe.sv.diag.Diag.dlog(platform, "play", "firstFrame key=" + showingKey + " quick=" + quickSeeded
+                            + " live=" + liveMode + " url=" + com.sanhe.sv.diag.Diag.urlForLog(lastHandedUrl)
+                            + " splashGone→now=" + (sg > 0 ? (now - sg) + "ms" : "n/a") + " sinceBoot=" + com.sanhe.sv.diag.Diag.sinceBootMs() + "ms");
+                } catch (Throwable ignored) {}
                 frameShown = true; buffering = false; videoError = false;
                 // v5.3: 记下这次真正出画面的那条 + 起播地址，下次冷启动直接起播
                 if (!liveMode && !profileMode && seedKey.isEmpty()) {
@@ -912,6 +936,29 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         leftBar.setOrientation(LinearLayout.VERTICAL);
         leftBar.setGravity(Gravity.CENTER_HORIZONTAL);
         if (liveTab) {
+            // v5.5: 清晰度「切换」按钮 = 左列最上面一格，紧贴在 看直播/看视频 正上方；图标（原切换双箭头）+ 文字「切换」
+            // 的尺寸 / 颜色 / 阴影和 看直播/看视频 那格完全一样（同一个 addCell 规格），同宽同框；只有直播多档清晰度时才显示。
+            qualityCell = new LinearLayout(c);
+            qualityCell.setOrientation(LinearLayout.VERTICAL);
+            qualityCell.setGravity(Gravity.CENTER_HORIZONTAL);
+            qualityCell.setPadding(dp(6), dp(4), dp(6), dp(4));
+            qualityCell.setClickable(true);
+            qualityCell.setContentDescription("切换清晰度");
+            qualityCell.setOnClickListener(new OnClickListener() { @Override public void onClick(View v) { cycleLiveQuality(); } });
+            qualityCell.setOnTouchListener(new SwipeForward(this, touchSlop, swipeTarget));   // v5.6
+            IconView qIcon = new IconView(c, IconView.SWITCH);
+            qualityCell.addView(qIcon, new LinearLayout.LayoutParams(dp(COL_ICON_DP), dp(COL_ICON_DP)));
+            TextView qTv = new TextView(c);
+            qTv.setText("切换");
+            qTv.setTextColor(Color.WHITE);
+            qTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, COL_LABEL_SP);
+            qTv.setGravity(Gravity.CENTER);
+            qTv.setShadowLayer(dp(2.8f), 0f, dp(1), 0xE6000000);
+            LinearLayout.LayoutParams qtlp = new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+            qtlp.topMargin = dp(1);
+            qualityCell.addView(qTv, qtlp);
+            qualityCell.setVisibility(GONE);
+            leftBar.addView(qualityCell, new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
             // v3.2: live toggle sits directly ABOVE 我的 on the left column (小抖 / 小快 / 小B main pages)
             liveIcon = addCell(leftBar, IconView.LIVE, "看直播", new OnClickListener() { @Override public void onClick(View v) { toggleLive(); } });
             liveCell = (LinearLayout) liveIcon.getParent();
@@ -947,25 +994,6 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         lcvp.gravity = Gravity.BOTTOM | Gravity.END;
         lcvp.rightMargin = dp(4); lcvp.bottomMargin = dp(28);
         addView(liveCountView, lcvp);
-        // v5.0: 清晰度 = 白色文字（同 看直播/看视频 样式）+ 右侧切换图标；点击整行循环切换
-        liveQualityRow = new LinearLayout(c);
-        liveQualityRow.setOrientation(LinearLayout.HORIZONTAL);
-        liveQualityRow.setGravity(Gravity.CENTER_VERTICAL);
-        liveQualityView = makeLiveCaption(c);
-        liveQualityView.setEllipsize(null);
-        liveQualityRow.addView(liveQualityView, new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
-        liveQualitySwitch = new IconView(c, IconView.SWITCH);
-        liveQualitySwitch.setVisibility(GONE);
-        LinearLayout.LayoutParams qslp = new LinearLayout.LayoutParams(dp(14), dp(14));
-        qslp.leftMargin = dp(2);
-        liveQualityRow.addView(liveQualitySwitch, qslp);
-        liveQualityRow.setVisibility(GONE);
-        liveQualityRow.setClickable(true);
-        liveQualityRow.setOnClickListener(new OnClickListener() { @Override public void onClick(View v) { cycleLiveQuality(); } });
-        FrameLayout.LayoutParams lqvp = new FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
-        lqvp.gravity = Gravity.BOTTOM | Gravity.START;
-        lqvp.leftMargin = dp(4); lqvp.bottomMargin = dp(28);
-        addView(liveQualityRow, lqvp);
         leftBar.addOnLayoutChangeListener(new OnLayoutChangeListener() {
             @Override public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
                 final int lh = b - t - leftFrameExtra;      // v4.0: ignore the part stretched to the screen bottom
@@ -1109,6 +1137,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             cell.setClickable(true);
             cell.setOnClickListener(l);
             cell.setContentDescription(label);
+            cell.setOnTouchListener(new SwipeForward(this, touchSlop, swipeTarget));   // v5.6: 按钮列上滑/下滑也能切视频
         }
         bar.addView(cell, new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
         cells.add(cell);
@@ -1295,21 +1324,6 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             liveCountView.setLayoutParams(lcvp);
             liveCountView.setVisibility(!land && liveMode && !liveCountText.isEmpty() ? VISIBLE : GONE);
         }
-        if (liveQualityRow != null) {
-            FrameLayout.LayoutParams lqvp = (FrameLayout.LayoutParams) liveQualityRow.getLayoutParams();
-            lqvp.bottomMargin = barBottom + leftBarH + dp(1);
-            // v5.0: 整行在左列（64dp）上方水平居中；文字带切换图标时可略宽于左列，向左补一点避免超出屏幕
-            int iconW = liveQualitySwitchable ? dp(16) : 0;
-            int tw = liveQualityText.isEmpty() ? 0 : (int) Math.ceil(liveQualityView.getPaint().measureText(liveQualityText));
-            int rowW = tw + iconW;
-            int colLeft = left + dp(4);
-            int lm = colLeft + Math.max(0, (dp(64) - rowW) / 2);
-            lqvp.leftMargin = Math.max(dp(2), lm);
-            liveQualityRow.setLayoutParams(lqvp);
-            liveQualityRow.setVisibility(!land && liveMode && !liveQualityText.isEmpty() ? VISIBLE : GONE);
-            liveQualityRow.setClickable(liveQualitySwitchable);
-        }
-
         LayoutParams tlp = (LayoutParams) titleView.getLayoutParams();
         // v3.0: title sits right above the bottom icon row (was ~34dp gap on top of the reserved strip)
         int titleGap = land ? 12 : (bottomReserve > 0 ? 4 : 26);
@@ -1672,6 +1686,8 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         mobileBlocked = false; pausedByGate = false;   // mobileHoldAtStart stays: a clip held before its source still has no source
         com.sanhe.sv.diag.Diag.boot("onShow " + platform);
         boolean mobileNoConsent = NetState.isMobile(getContext()) && !mobileOk;
+        try { com.sanhe.sv.diag.Diag.dlog(platform, "net", "onShow bgWasPlaying=" + bgWasPlaying + " mobile=" + NetState.isMobile(getContext())
+                + " mobileOk=" + mobileOk + " cur=" + (mgr != null && mgr.current() != null) + " frameShown=" + frameShown + " live=" + liveMode); } catch (Throwable ignored) {}
         boolean deferFeed = mobileNoConsent && mgr.current() == null;
         if (!mobileNoConsent) {          // v5.0: without a 是 on mobile data the feed is not started or topped up here
             setFeedHold(false);
@@ -1703,7 +1719,10 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             // v5.2: coming back from the background on Wi-Fi (or on mobile data already agreed to) — the page was
             // only frozen by onHide(), so continue the SAME clip from where it stopped (never restart / skip).
             if (bgWasPlaying && visible && !needMobileConsent() && !blocked() && !userPaused && mgr.current() != null) {
+                try { com.sanhe.sv.diag.Diag.dlog(platform, "net", "bg resume SAME clip key=" + showingKey + " at=" + lastPosMs + "ms (no restart/skip)"); } catch (Throwable ignored) {}
                 video.play();
+            } else if (bgWasPlaying) {
+                try { com.sanhe.sv.diag.Diag.dlog(platform, "net", "bg resume SKIPPED needConsent=" + needMobileConsent() + " blocked=" + blocked() + " userPaused=" + userPaused); } catch (Throwable ignored) {}
             }
         }
         bgWasPlaying = false;
@@ -1766,6 +1785,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         if (liveLabel != null) liveLabel.setText(on ? "看视频" : "看直播");
         if (liveCell != null) liveCell.setContentDescription(on ? "看视频" : "看直播");
         if (liveMode) dismissMobileDialog();
+        dismissQualityMenu();
         render();
         if (visible) {
             Item c = mgr.current();
@@ -1791,6 +1811,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         boolean was = visible;
         // v5.2: remember whether the clip was running so onShow() can continue it (Wi-Fi / already-agreed mobile data)
         bgWasPlaying = visible && !userPaused && !blocked() && mgr != null && mgr.current() != null && (video.isPlaying() || frameShown);
+        try { com.sanhe.sv.diag.Diag.dlog(platform, "net", "onHide bgWasPlaying=" + bgWasPlaying + " key=" + showingKey + " at=" + lastPosMs + "ms live=" + liveMode); } catch (Throwable ignored) {}
         visible = false;
         mobileBlocked = false; pausedByGate = false;   // v5.0: mobileOk survives a tab switch / trip to the background
         // v3.2: only a page that was actually on screen may clear the host's indicators — otherwise
@@ -1801,6 +1822,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         main.removeCallbacks(reflTick); reflRunning = false;   // v5.0: no captures while the tab is hidden
         watchNetwork(false);
         dismissMobileDialog();
+        dismissQualityMenu();
         // v2.5: keep the prefetch window (current + next two) when leaving the tab so returning is instant;
         // mobile-data "否" and real teardown still stop and clean it up.
     }
@@ -1811,6 +1833,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         cancelPrefetchGate();
         watchNetwork(false);
         dismissMobileDialog();
+        dismissQualityMenu();
         if (prefetcher != null) prefetcher.clearAll();
         main.removeCallbacks(reflTick); reflRunning = false;
         if (refl != null) refl.setAllowed(false);
@@ -1867,6 +1890,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         if (!visible) return;
         boolean mobile = NetState.isMobile(getContext());
         lastMobile = mobile;
+        try { com.sanhe.sv.diag.Diag.dlog(platform, "net", "gate mobile=" + mobile + " mobileOk=" + mobileOk + " asking=" + mobileAsking + " blocked=" + mobileBlocked + " pausedByGate=" + pausedByGate + " holdAtStart=" + mobileHoldAtStart + " cur=" + (mgr != null && mgr.current() != null)); } catch (Throwable ignored) {}
         if (!mobile) {
             boolean heldStart = mobileHoldAtStart;
             boolean was = mobileBlocked || mobileAsking || pausedByGate;
@@ -1898,6 +1922,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     /** v4.9: consent missing while on cellular data — hold everything and ask; nothing is loaded or started. */
     private void holdForMobile() {
         boolean atStart = mobileHoldAtStart;
+        try { com.sanhe.sv.diag.Diag.dlog(platform, "net", "holdForMobile atStart=" + atStart + " key=" + showingKey + " at=" + lastPosMs + "ms -> ask 目前是移动网络是否继续播放"); } catch (Throwable ignored) {}
         mobileBlocked = true;
         pausedByGate = true;
         userPaused = true;
@@ -1972,6 +1997,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     private void grantMobile() {
         mobileOk = true; mobileBlocked = false; pausedByGate = false;
         Item it = mgr.current();
+        try { com.sanhe.sv.diag.Diag.dlog(platform, "net", "mobile answer=YES atStart=" + mobileHoldAtStart + " cur=" + (it != null) + " visible=" + visible); } catch (Throwable ignored) {}
         if (!visible) return;
         setFeedHold(false);
         if (it == null) {
@@ -1991,6 +2017,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
 
     /** 「否」/ no answer: stay paused on the current frame (or cover), no loading, no prefetch, no sound. */
     private void denyMobile() {
+        try { com.sanhe.sv.diag.Diag.dlog(platform, "net", "mobile answer=NO/timeout atStart=" + mobileHoldAtStart + " key=" + showingKey); } catch (Throwable ignored) {}
         mobileOk = false;
         mobileBlocked = true;
         pausedByGate = true;
@@ -2245,6 +2272,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     /** 20 s passed without a first frame (or every tier failed): refresh the link, or move on to the next clip. */
     private void onClipUnplayable(final String key) {
         if (showingKey == null || !key.equals(showingKey) || frameShown) return;
+        try { com.sanhe.sv.diag.Diag.dlog(platform, "play", "onClipUnplayable key=" + key + " live=" + liveMode + " lastErr=" + lastPlayerError); } catch (Throwable ignored) {}
         if (tryRefresh(key)) return;                       // v3.5: expired link -> new link, resume at the same spot
         giveUpClip(key);
     }
@@ -2252,6 +2280,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     /** No fresh link could be had: drop the clip and glide on to the next one. */
     private void giveUpClip(final String key) {
         if (showingKey == null || !key.equals(showingKey)) return;
+        try { com.sanhe.sv.diag.Diag.dlog(platform, "play", "giveUpClip key=" + key + " live=" + liveMode + " lastErr=" + lastPlayerError + " -> skip to next"); } catch (Throwable ignored) {}
         resumeMs = 0; lastPosMs = 0;
         badKeys.add(key);
         Item cur = mgr.current();
@@ -2468,14 +2497,88 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         if (cur == null) return;
         liveQualityText = liveTierLabel(cur);
         if (liveQualityView != null) liveQualityView.setText(liveQualityText);
-        applyLayout();
+        applyLayout();   // v5.5: 切换按钮在左列里，清晰度档位变了只需刷新显隐
     }
 
     /** v5.0: 点击清晰度文字/切换图标 → 在房间的档位之间循环切换（并切到该档位重新起播）。 */
     private void cycleLiveQuality() {
+        showQualityMenu();
+    }
+
+    /** v5.6: 点「切换」不再直接循环 —— 弹出清晰度菜单，当前档位高亮，点某一项才切换并关菜单；点外部取消不切换。 */
+    private AlertDialog qualityDialog;
+
+    private void showQualityMenu() {
         if (!liveMode || mgr == null) return;
         if (urlCandidates.size() <= 1 || urlLabels.size() != urlCandidates.size()) return;
-        urlIdx = (urlIdx + 1) % urlCandidates.size();
+        if (qualityDialog != null && qualityDialog.isShowing()) return;
+        Context c = getContext();
+        LinearLayout panel = new LinearLayout(c);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(dp(16), dp(14), dp(16), dp(14));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(0xF21C1C1E);
+        bg.setCornerRadius(dp(16));
+        panel.setBackground(bg);
+
+        TextView title = new TextView(c);
+        title.setText("清晰度");
+        title.setTextColor(0xFFAAAAAA);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        title.setPadding(dp(6), 0, 0, dp(6));
+        panel.addView(title);
+
+        final AlertDialog[] holder = new AlertDialog[1];
+        for (int i = 0; i < urlLabels.size(); i++) {
+            final int idx = i;
+            final boolean cur = i == urlIdx;
+            TextView row = new TextView(c);
+            row.setText(urlLabels.get(i));
+            row.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+            row.setTextColor(cur ? 0xFFFE2C55 : 0xFFFFFFFF);
+            row.setTypeface(null, cur ? android.graphics.Typeface.BOLD : android.graphics.Typeface.NORMAL);
+            row.setPadding(dp(10), dp(12), dp(10), dp(12));
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            if (cur) {
+                GradientDrawable rb = new GradientDrawable();
+                rb.setColor(0x33FE2C55);
+                rb.setCornerRadius(dp(10));
+                row.setBackground(rb);
+            }
+            row.setClickable(true);
+            row.setContentDescription(cur ? (urlLabels.get(i) + "，当前") : urlLabels.get(i));
+            row.setOnClickListener(new OnClickListener() { @Override public void onClick(View v) {
+                if (holder[0] != null) { try { holder[0].dismiss(); } catch (Throwable ignored) {} }
+                applyLiveQuality(idx);
+            } });
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+            rlp.topMargin = dp(4);
+            panel.addView(row, rlp);
+        }
+
+        AlertDialog dlg = new AlertDialog.Builder(c).setView(panel).setCancelable(true).create();
+        holder[0] = dlg;
+        qualityDialog = dlg;
+        // 点外部 / 返回键 = 取消：不切换任何档位
+        dlg.setOnCancelListener(new DialogInterface.OnCancelListener() { @Override public void onCancel(DialogInterface di) {} });
+        dlg.show();
+        try {
+            Window dw = dlg.getWindow();
+            if (dw != null) {
+                dw.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(0x00000000));
+                int sw = getResources().getDisplayMetrics().widthPixels;
+                dw.setLayout(Math.min(dp(230), (int) (sw * 0.72f)), WindowManager.LayoutParams.WRAP_CONTENT);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    /** v5.6: 菜单里选了某一档 → 切到该档重新起播。 */
+    private void applyLiveQuality(int idx) {
+        if (!liveMode || mgr == null) return;
+        if (urlCandidates.size() <= 1 || urlLabels.size() != urlCandidates.size()) return;
+        if (idx < 0 || idx >= urlCandidates.size()) return;
+        if (idx == urlIdx && frameShown) return;          // 点的就是正在播的档位：不重载
+        urlIdx = idx;
         liveUserSwitch = true; liveSwitchTries = 0;
         updateQualityCaption();
         frameShown = false; buffering = false; videoError = false;
@@ -2483,6 +2586,13 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         cancelWatchdog();
         startUrl(urlCandidates.get(urlIdx));
         armLoadTimeout();
+    }
+
+    private void dismissQualityMenu() {
+        if (qualityDialog != null) {
+            try { if (qualityDialog.isShowing()) qualityDialog.dismiss(); } catch (Throwable ignored) {}
+            qualityDialog = null;
+        }
     }
 
     /** v3.4: fill the two small live captions (人数 / 清晰度) from the room currently bound. */
@@ -2504,9 +2614,12 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         }
         if (liveCountView != null) { liveCountView.setText(liveCountText); liveCountView.setVisibility(GONE); }
         if (liveQualityView != null) { liveQualityView.setText(liveQualityText); liveQualityView.setVisibility(GONE); }
-        // v5.0: 只有一个清晰度（或无档位名）时只显示文字、不显示切换图标
+        // v5.5: 只有直播房间、且不止一个清晰度（档位名和候选地址一一对应）时才显示左列的「切换」按钮
         liveQualitySwitchable = it != null && urlCandidates.size() > 1 && urlLabels.size() == urlCandidates.size();
-        if (liveQualitySwitch != null) liveQualitySwitch.setVisibility(liveQualitySwitchable ? VISIBLE : GONE);
+        if (qualityCell != null) {
+            int want = liveQualitySwitchable ? VISIBLE : GONE;
+            if (qualityCell.getVisibility() != want) qualityCell.setVisibility(want);
+        }
         applyLayout();
     }
 
@@ -2560,6 +2673,17 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         if (refl != null) { refl.clear(); updateReflection(landscapeNow); }   // v5.0: drop the old clip's reflection until the new size is known
         setProgress(0);                           // new clip starts from the left edge
         if (!liveMode) { urlCandidates = MediaUrls.playOrder(it); urlLabels = new ArrayList<>(); }   // v3.3: 抖音 playback opens on 720p, best tier as fallback
+        try {
+            boolean authHdr = false;
+            if (vh != null) for (Map.Entry<String, String> e : vh.entrySet()) {
+                String lk = e.getKey() == null ? "" : e.getKey().toLowerCase();
+                if ((lk.equals("cookie") || lk.equals("authorization")) && e.getValue() != null && !e.getValue().isEmpty()) authHdr = true;
+            }
+            com.sanhe.sv.diag.Diag.dlog(platform, "bind", "key=" + it.key() + " titleLen=" + (it.title == null ? 0 : it.title.length())
+                    + " author=" + (it.author == null || it.author.isEmpty() ? "none" : "yes") + " live=" + liveMode
+                    + " cands=" + urlCandidates.size() + (urlLabels.size() == urlCandidates.size() && !urlLabels.isEmpty() ? ("[" + urlLabels + "]") : "")
+                    + " authHdr=" + authHdr + " cached=" + (prefetcher != null && prefetcher.completed(it) != null));
+        } catch (Throwable ignored) {}
         File cached = prefetcher == null ? null : prefetcher.completed(it);
         // v4.0: the in-progress .part loopback stream is no longer handed to the player. Streaming a file
         // that is still being written could stall mid-clip (rec40 froze at the buffered edge), so a clip that
@@ -2626,6 +2750,10 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         moreText.setVisibility(GONE);
         video.setStartPositionMs(resumeMs);          // v3.5: resume position (0 for a normal start)
         com.sanhe.sv.diag.Diag.log("Feed", "startUrl key=" + showingKey + " resumeMs=" + resumeMs);
+        com.sanhe.sv.diag.Diag.dlog(platform, "play", "startUrl key=" + showingKey + " resumeMs=" + resumeMs
+                + " live=" + liveMode + " tier=" + urlIdx + "/" + urlCandidates.size()
+                + " label=" + (urlLabels.size() == urlCandidates.size() && urlIdx < urlLabels.size() ? urlLabels.get(urlIdx) : "-")
+                + " url=" + com.sanhe.sv.diag.Diag.urlForLog(url));
         lastHandedUrl = url == null ? "" : url;
         video.setSource(url, videoHeaders());
         if (visible && !userPaused && !blocked()) video.play();
@@ -2799,7 +2927,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     private void darkenChrome(float q) {
         if (chromeViews == null) {
             // v4.7: the title box is not colour-deepened any more — it fades out by alpha instead
-            chromeViews = new View[] { authorRow, likeBar, fixedBar, leftBar, rightFrame, liveCountView, liveQualityRow };
+            chromeViews = new View[] { authorRow, likeBar, fixedBar, leftBar, rightFrame, liveCountView };
             chromePaints = new Paint[chromeViews.length];
             for (int i = 0; i < chromeViews.length; i++) chromePaints[i] = new Paint();
         }
@@ -2842,7 +2970,6 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         if (leftBar != null) leftBar.setAlpha(1f);
         if (rightFrame != null) rightFrame.setAlpha(1f);
         if (liveCountView != null) liveCountView.setAlpha(1f);
-        if (liveQualityRow != null) liveQualityRow.setAlpha(1f);
         if (peekAuthorRow != null) peekAuthorRow.setAlpha(1f);
         if (peekTitle != null) peekTitle.setAlpha(1f);
         darkenChrome(0f);
@@ -3077,6 +3204,14 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     }
 
     // ---------------- gestures ----------------
+    /** v5.6: 左右按钮列 / 底部图标栏 上滑、下滑时把事件转到这里，走和视频画面一样的拖动逻辑。 */
+    private final SwipeForward.Target swipeTarget = new SwipeForward.Target() {
+        @Override public void onSwipeForward(MotionEvent e) { FeedPage.this.onTouchEvent(e); }
+    };
+
+    /** v5.6: entry used by the host's bottom platform-icon row to forward a vertical swipe into this feed. */
+    public void onSwipeForward(MotionEvent e) { if (e != null) onTouchEvent(e); }
+
     @Override public boolean onInterceptTouchEvent(MotionEvent e) {
         if (e.getPointerCount() >= 2) return true;         // a second finger anywhere = pinch zoom, not a button press
         return super.onInterceptTouchEvent(e);

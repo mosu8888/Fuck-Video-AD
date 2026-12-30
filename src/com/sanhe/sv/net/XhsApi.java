@@ -1,6 +1,7 @@
 package com.sanhe.sv.net;
 
 import com.sanhe.sv.auth.Cookies;
+import com.sanhe.sv.diag.Diag;
 import com.sanhe.sv.model.Item;
 
 import org.json.JSONArray;
@@ -69,8 +70,25 @@ public class XhsApi {
      */
     public List<Item> feed() throws Exception {
         requireLogin();
+        // v5.5: ① 同域 SSR 数据 —— GET /explore（带 cookie），解析 HTML 里的 window.__INITIAL_STATE__（home.notes）。
+        //   不依赖 edith.xiaohongshu.com（v5.4 日志里那台机子 DNS 解析失败），也不需要自己算 x-s 签名。
+        try {
+            List<Item> st = stateFeed();
+            if (st != null && !st.isEmpty()) {
+                Diag.log("XhsWeb", "state feed ok items=" + st.size());
+                Diag.dlog("xhs", "feed", "source=state items=" + st.size());
+                probeCdn(st.get(0).playUrl);
+                return st;
+            }
+            Diag.dlog("xhs", "feed", "source=state -> 0 items, next hidden webview");
+        } catch (XhsError e) {
+            throw e;
+        } catch (Throwable t) {
+            Diag.dlog("xhs", "feed", "state failed " + t);
+        }
+        // v5.0: ② 走网页版自己签名（隐藏 WebView 打开 /explore，页面发签好名的 homefeed，我们截响应 JSON）
         String web = null;
-        try { web = com.sanhe.sv.net.XhsWebFeed.nextFeedJson(16000L); } catch (Throwable t) { web = null; }
+        try { web = com.sanhe.sv.net.XhsWebFeed.nextFeedJson(12000L); } catch (Throwable t) { web = null; Diag.dlog("xhs", "feed", "webview failed " + t); }
         if (web == null && com.sanhe.sv.net.XhsWebFeed.lastWasLoginRedirect()) {
             // v5.1: 页面被跳到登录墙 = cookie 不是登录态（游客/过期）。直连接口在未登录下必然失败，直接如实提示，不再空等。
             throw new XhsError("小红书要求重新登录：当前 Cookie 不是登录态或已过期。请到 我的 → Cookie → 小红书 → 去登录，登录成功会自动返回（不要用游客状态）", true);
@@ -78,19 +96,174 @@ public class XhsApi {
         if (web != null && !web.isEmpty()) {
             try {
                 List<Item> got = parseText(web, "data", "feeds", true);
+                Diag.dlog("xhs", "feed", "source=webview items=" + (got == null ? -1 : got.size()));
                 if (got != null && !got.isEmpty()) {
-                    com.sanhe.sv.diag.Diag.log("XhsWeb", "feed ok items=" + got.size());
+                    Diag.log("XhsWeb", "feed ok items=" + got.size());
+                    probeCdn(got.get(0).playUrl);
                     return got;
                 }
-            } catch (Throwable t) { com.sanhe.sv.diag.Diag.log("XhsWeb", "parse failed " + t); }
+            } catch (Throwable t) {
+                Diag.log("XhsWeb", "parse failed " + t);
+                Diag.dlog("xhs", "feed", "webview parse failed " + t);
+            }
         }
-        com.sanhe.sv.diag.Diag.log("XhsWeb", "web feed empty, trying direct api");
+        // v5.5: ③ 直连接口（未签名，通常 code -1）
+        Diag.log("XhsWeb", "web feed empty, trying direct api");
+        Diag.dlog("xhs", "feed", "source=direct (webview got nothing)");
         try {
-            return feedDirect();
+            List<Item> got = feedDirect();
+            Diag.dlog("xhs", "feed", "source=direct items=" + (got == null ? -1 : got.size()));
+            return got;
         } catch (XhsError e) {
-            if (web == null) throw new XhsError("小红书网页版没返回视频列表（可能网页要求重新登录或改版了）。可到 我的→Cookie→小红书 重新登录后再试，或点这里重试", false);
+            if (web == null) throw new XhsError("小红书网页版没返回视频列表（可能网页改版了）。可到 我的→Cookie→小红书 重新登录后再试，或点这里重试", false);
             throw e;
         }
+    }
+
+    private static void dx(String tag, String msg) { try { Diag.dlog("xhs", tag, msg); } catch (Throwable ignored) {} }
+
+    /**
+     * v5.5: 同域 SSR 推荐流。GET https://www.xiaohongshu.com/explore（带登录 cookie + 电脑 UA），
+     * 页面 HTML 里自带 window.__INITIAL_STATE__（SSR 的首屏数据），home.notes / note.noteData.data.notes 就是首屏笔记。
+     * 被跳到 /login 或页面没有登录态 -> 抛 XhsError(needLogin) 或返回空。
+     */
+    private List<Item> stateFeed() throws Exception {
+        XhsWebFeed.HtmlResult hr = XhsWebFeed.fetchExplore("https://www.xiaohongshu.com/explore", 12000);
+        if (hr == null) return null;
+        String fu = hr.finalUrl == null ? "" : hr.finalUrl;
+        boolean loginWall = fu.contains("/login");
+        int hlen = hr.html == null ? 0 : hr.html.length();
+        boolean hasState = hlen > 0 && hr.html.indexOf("__INITIAL_STATE__") >= 0;
+        dx("state", "HTTP " + hr.code + " final=" + Diag.urlForLog(fu) + " hops=" + hr.hops + " len=" + hlen + " hasState=" + hasState + " loginWall=" + loginWall + (hr.error.isEmpty() ? "" : " err=" + hr.error));
+        if (loginWall) throw new XhsError("小红书要求重新登录：当前 Cookie 不是登录态或已过期。请到 我的 → Cookie → 小红书 → 去登录，登录成功会自动返回（不要用游客状态）", true);
+        if (!hasState) return null;
+        String raw = extractInitialState(hr.html);
+        if (raw == null) { dx("state", "no __INITIAL_STATE__ object in html"); return null; }
+        dx("state", "__INITIAL_STATE__ len=" + raw.length() + " hasUndefined=" + (raw.indexOf("undefined") >= 0));
+        JSONObject root;
+        try {
+            String js = raw.replace(":undefined", ":null").replace(",undefined", ",null").replace("[undefined", "[null");
+            root = new JSONObject(js);
+        } catch (Throwable t) { dx("state", "state json parse failed " + t); return null; }
+        JSONArray notes = findNotes(root);
+        if (notes == null) { dx("state", "no notes array (home.notes / noteData.data.notes / note.noteData.data.notes)"); return null; }
+        dx("state", "notes=" + notes.length() + " firstKeys=" + keysOf(notes.optJSONObject(0)));
+        List<Item> out = new ArrayList<Item>();
+        int skipped = 0;
+        for (int i = 0; i < notes.length(); i++) {
+            JSONObject o = notes.optJSONObject(i);
+            if (o == null) continue;
+            Item it = toItem(o, true);
+            if (it != null) out.add(it); else skipped++;
+        }
+        dx("state", "parsed videos=" + out.size() + " skipped(non-video/unparsable)=" + skipped);
+        if (!out.isEmpty()) {
+            Item f = out.get(0);
+            dx("state", "first id=" + f.id + " titleLen=" + (f.title == null ? 0 : f.title.length()) + " authorLen=" + (f.author == null ? 0 : f.author.length()) + " play=" + Diag.urlForLog(f.playUrl) + " cover=" + Diag.urlForLog(f.coverUrl));
+        }
+        return out;
+    }
+
+    /** Pulls the JS object right after `window.__INITIAL_STATE__ =` by brace balancing (strings respected). */
+    static String extractInitialState(String html) {
+        if (html == null) return null;
+        int at = html.indexOf("__INITIAL_STATE__");
+        if (at < 0) return null;
+        int i = at + "__INITIAL_STATE__".length();
+        int n = html.length();
+        while (i < n && html.charAt(i) != '{') {
+            char ch = html.charAt(i);
+            if (ch != ' ' && ch != '\t' && ch != '\r' && ch != '\n' && ch != '=') break;   // not `= {`
+            i++;
+        }
+        if (i >= n || html.charAt(i) != '{') return null;
+        int depth = 0; boolean inStr = false, esc = false;
+        for (int j = i; j < n; j++) {
+            char ch = html.charAt(j);
+            if (inStr) {
+                if (esc) esc = false;
+                else if (ch == '\\') esc = true;
+                else if (ch == '"') inStr = false;
+                continue;
+            }
+            if (ch == '"') inStr = true;
+            else if (ch == '{') depth++;
+            else if (ch == '}') { depth--; if (depth == 0) return html.substring(i, j + 1); }
+            if (j - i > 2 * 1024 * 1024) break;
+        }
+        return null;
+    }
+
+    /** Finds the first non-empty notes array among known SSR locations. */
+    static JSONArray findNotes(JSONObject root) {
+        JSONArray first = null;
+        try {
+            JSONObject home = root.optJSONObject("home");
+            if (home != null) { JSONArray a = home.optJSONArray("notes"); if (a != null) { if (a.length() > 0) return a; first = a; } }
+        } catch (Throwable ignored) {}
+        try {
+            JSONObject note = root.optJSONObject("note");
+            JSONObject nd = note == null ? null : note.optJSONObject("noteData");
+            JSONObject data = nd == null ? null : nd.optJSONObject("data");
+            JSONArray a = data == null ? null : data.optJSONArray("notes");
+            if (a != null) { if (a.length() > 0) return a; if (first == null) first = a; }
+        } catch (Throwable ignored) {}
+        try {
+            JSONObject nd = root.optJSONObject("noteData");
+            JSONObject data = nd == null ? null : nd.optJSONObject("data");
+            JSONArray a = data == null ? null : data.optJSONArray("notes");
+            if (a != null) { if (a.length() > 0) return a; if (first == null) first = a; }
+        } catch (Throwable ignored) {}
+        return first;
+    }
+
+    private static String keysOf(JSONObject o) {
+        if (o == null) return "(null)";
+        StringBuilder sb = new StringBuilder();
+        try {
+            java.util.Iterator<String> it = o.keys();
+            while (it.hasNext()) { if (sb.length() > 0) sb.append(','); sb.append(it.next()); }
+        } catch (Throwable ignored) {}
+        return sb.toString();
+    }
+
+    /** v5.5: 给日志用的 CDN 探测：解析播放地址的域名，再发一个 Range 0-1023 的 GET 看通不通（只记状态码 / 耗时）。 */
+    private static void probeCdn(final String url) {
+        if (url == null || url.isEmpty()) return;
+        try {
+            new Thread(new Runnable() { @Override public void run() {
+                long t0 = android.os.SystemClock.uptimeMillis();
+                try {
+                    java.net.URL u = new java.net.URL(url);
+                    String host = u.getHost();
+                    String dns;
+                    try {
+                        java.net.InetAddress[] as = java.net.InetAddress.getAllByName(host);
+                        StringBuilder sb = new StringBuilder();
+                        for (int i = 0; i < as.length; i++) { if (i > 0) sb.append(','); sb.append(as[i].getHostAddress()); }
+                        dns = sb.toString();
+                    } catch (Throwable t) { dns = "FAILED " + t; }
+                    dx("cdn", "host=" + host + " dns=" + dns);
+                    java.net.HttpURLConnection c = (java.net.HttpURLConnection) u.openConnection();
+                    c.setConnectTimeout(6000); c.setReadTimeout(6000);
+                    c.setRequestProperty("Range", "bytes=0-1023");
+                    c.setRequestProperty("User-Agent", UA);
+                    c.setRequestProperty("Referer", REFERER);
+                    int code = c.getResponseCode();
+                    String ct = String.valueOf(c.getContentType());
+                    int n = 0;
+                    try {
+                        java.io.InputStream in = code >= 400 ? c.getErrorStream() : c.getInputStream();
+                        if (in != null) { byte[] b = new byte[1024]; int r; while ((r = in.read(b)) > 0) n += r; in.close(); }
+                    } catch (Throwable ignored) {}
+                    String cr = String.valueOf(c.getHeaderField("Content-Range"));
+                    try { c.disconnect(); } catch (Throwable ignored) {}
+                    dx("cdn", "probe " + host + " status=" + code + " bytes=" + n + " type=" + ct + " range=" + cr + " in " + (android.os.SystemClock.uptimeMillis() - t0) + "ms");
+                } catch (Throwable t) {
+                    dx("cdn", "probe failed " + Diag.urlForLog(url) + " " + t + " in " + (android.os.SystemClock.uptimeMillis() - t0) + "ms");
+                }
+            }}, "xhs-cdn").start();
+        } catch (Throwable ignored) {}
     }
 
     private List<Item> feedDirect() throws Exception {
@@ -157,46 +330,73 @@ public class XhsApi {
         return out;
     }
 
+    /** Reads the first non-empty string among the given keys (camelCase and snake_case both appear in the wild). */
+    private static String pick(JSONObject o, String... keys) {
+        if (o == null) return "";
+        for (int i = 0; i < keys.length; i++) {
+            String v = o.optString(keys[i], "");
+            if (v != null && !v.isEmpty() && !"null".equals(v)) return v;
+        }
+        return "";
+    }
+
+    private static JSONObject obj(JSONObject o, String... keys) {
+        if (o == null) return null;
+        for (int i = 0; i < keys.length; i++) {
+            JSONObject v = o.optJSONObject(keys[i]);
+            if (v != null) return v;
+        }
+        return null;
+    }
+
     private static Item toItem(JSONObject o, boolean feed) {
         try {
-            JSONObject card = o.optJSONObject("note_card");
+            if (o == null) return null;
+            JSONObject card = obj(o, "note_card", "noteCard");
             if (card == null) card = o;
-            String id = o.optString("id", card.optString("note_id", ""));
+            // a "note" wrapper may carry the real note under note_card/noteCard; id lives on either
+            String id = pick(o, "id", "note_id", "noteId");
+            if (id.isEmpty()) id = pick(card, "note_id", "noteId", "id");
             if (id.isEmpty()) return null;
             Item it = new Item();
             it.platform = PLATFORM;
             it.id = id;
-            it.title = card.optString("display_title", card.optString("title", ""));
-            it.xsecToken = o.optString("xsec_token", "");
-            JSONObject user = card.optJSONObject("user");
+            it.title = pick(card, "display_title", "displayTitle", "title");
+            it.xsecToken = pick(o, "xsec_token", "xsecToken");
+            if (it.xsecToken.isEmpty()) it.xsecToken = pick(card, "xsec_token", "xsecToken");
+            JSONObject user = obj(card, "user", "userInfo");
             if (user != null) {
-                it.author = user.optString("nickname", user.optString("nick_name", ""));
-                it.authorId = user.optString("user_id", "");
-                it.avatarUrl = user.optString("avatar", "");
+                it.author = pick(user, "nickname", "nick_name", "nickName");
+                it.authorId = pick(user, "user_id", "userId");
+                it.avatarUrl = pick(user, "avatar", "avatarUrl", "image");
             }
-            JSONObject cover = card.optJSONObject("cover");
+            JSONObject cover = obj(card, "cover", "coverInfo");
             if (cover != null) {
-                String c = cover.optString("url_default", "");
-                if (c.isEmpty()) c = cover.optString("url_pre", "");
-                if (c.isEmpty()) c = cover.optString("url", "");
+                String c = pick(cover, "url_default", "urlDefault", "url_pre", "urlPre", "url");
                 it.coverUrl = c;
             }
             // video stream (only video notes are playable in the swipe feed)
             String play = "";
-            JSONObject video = card.optJSONObject("video");
+            JSONObject video = obj(card, "video", "videoInfo");
             if (video != null) {
-                JSONObject media = video.optJSONObject("media");
-                JSONObject stream = media == null ? null : media.optJSONObject("stream");
+                JSONObject media = obj(video, "media");
+                JSONObject stream = media == null ? null : obj(media, "stream");
                 if (stream != null) {
                     JSONArray h264 = stream.optJSONArray("h264");
-                    if (h264 == null) h264 = stream.optJSONArray("h265");
+                    if (h264 == null || h264.length() == 0) h264 = stream.optJSONArray("h265");
+                    if (h264 == null || h264.length() == 0) h264 = stream.optJSONArray("av1");
                     if (h264 != null && h264.length() > 0) {
                         JSONObject v0 = h264.optJSONObject(0);
                         if (v0 != null) {
-                            play = v0.optString("master_url", "");
+                            play = pick(v0, "master_url", "masterUrl", "url", "backup_url");
                             if (play.isEmpty()) {
                                 JSONArray bk = v0.optJSONArray("backup_urls");
-                                if (bk != null && bk.length() > 0) play = bk.optString(0, "");
+                                if (bk == null) bk = v0.optJSONArray("backupUrls");
+                                if (bk != null && bk.length() > 0) play = String.valueOf(bk.optString(0, ""));
+                            }
+                            if (play.isEmpty()) {
+                                JSONArray bk = v0.optJSONArray("backupUrls");
+                                if (bk != null && bk.length() > 0) play = String.valueOf(bk.optString(0, ""));
                             }
                         }
                     }

@@ -111,8 +111,9 @@ public final class Cookies {
 
     /** Cookie names that only exist after a real sign-in (first non-empty one decides). */
     static String[] loginKeys(String p) {
-        // v5.0: 抖音认 sessionid/sessionid_ss/sid_tt/uid_tt 任一；快手认 web_st/web_ph/userId/passToken 任一
-        if (DY.equals(p)) return new String[]{"sessionid", "sessionid_ss", "sid_tt", "uid_tt"};
+        // v5.0: 抖音认 sessionid/sessionid_ss/sid_tt 任一；快手认 web_st/web_ph/userId/passToken 任一
+        // v5.5: 去掉 uid_tt —— 它不是会话凭证，只看它会把「只有游客字段」的 Cookie 当已登录（设置页 / 搜索按钮不一致）
+        if (DY.equals(p)) return new String[]{"sessionid", "sessionid_ss", "sid_tt"};
         if (KS.equals(p)) return new String[]{"kuaishou.server.web_st", "kuaishou.server.web_ph", "userId", "passToken"};
         if (BV.equals(p)) return new String[]{"SESSDATA", "DedeUserID", "bili_jct"};
         if (XHS.equals(p)) return new String[]{"web_session"};
@@ -249,6 +250,7 @@ public final class Cookies {
         }
         Store s = Store.get(ctx);
         if (s != null) s.setCookie(p, h);
+        if (DY.equals(p)) DyLogin.invalidate(ctx);   // v5.5: 新 Cookie -> 抖音登录检测重新做
         String path = writeLog(ctx, p, h);
         Diag.log("Cookies", "saved " + p + " count=" + m.size() + " loggedIn=" + (loginKeyFound(p, h) != null) + " log=" + path);
         return h;
@@ -332,6 +334,7 @@ public final class Cookies {
             String old = s == null ? "" : s.cookieFile(p);
             if (!old.isEmpty()) { try { Diag.deleteCookieLog(ctx, old); } catch (Throwable ignored) {} }
             if (s != null) { s.setCookie(p, ""); s.clearCookieMeta(p); }
+            if (DY.equals(p)) DyLogin.invalidate(ctx);   // v5.5
             // expire the WebView's cookies for this platform's domains
             try {
                 CookieManager cm = CookieManager.getInstance();

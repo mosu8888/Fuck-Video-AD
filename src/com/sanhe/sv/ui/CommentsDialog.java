@@ -4,6 +4,8 @@ import android.app.Dialog;
 import android.content.Context;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.TypedValue;
@@ -14,6 +16,8 @@ import android.view.Window;
 import android.view.WindowManager;
 import android.widget.AbsListView;
 import android.widget.BaseAdapter;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.ProgressBar;
@@ -26,38 +30,54 @@ import com.sanhe.sv.net.KsApi;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
-/** Read-only comment list (no input box), loaded from the platform's web comment API. */
+/**
+ * Read-only comment list (no input box), loaded from the platform's web comment API.
+ * v5.6: redesign — rounded card panel (left / right / all corners rounded, inset from the screen edges),
+ * centred title "评论(N)" with the count in brackets, no close button, and a circular avatar to the
+ * left of every commenter's name (loaded from the avatar URL when the API returned one, otherwise a
+ * coloured circle with the first character of the name).
+ */
 public class CommentsDialog {
-    public static void show(Context ctx, String platform, Item item, DouyinApi dy, KsApi ks) {
+    private static final int PANEL_BG = 0xF2161618;
+    private static final float CORNER_DP = 18f;
+    private static final float SIDE_INSET_DP = 8f;
+    private static final float BOTTOM_INSET_DP = 10f;
+    private static final float AVATAR_DP = 36f;
+
+    public static void show(Context ctx, final String platform, Item item, DouyinApi dy, KsApi ks) {
         final Dialog d = new Dialog(ctx);
         d.requestWindowFeature(Window.FEATURE_NO_TITLE);
         final Handler main = new Handler(Looper.getMainLooper());
-        int pad = (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 16, ctx.getResources().getDisplayMetrics());
+        final float density = ctx.getResources().getDisplayMetrics().density;
+        int pad = dp(ctx, 16);
+
+        // outer transparent frame: insets the rounded card from the screen edges so the corners are visible
+        FrameLayout outer = new FrameLayout(ctx);
+        outer.setBackgroundColor(Color.TRANSPARENT);
+        outer.setPadding(dp(ctx, SIDE_INSET_DP), 0, dp(ctx, SIDE_INSET_DP), dp(ctx, BOTTOM_INSET_DP));
 
         LinearLayout root = new LinearLayout(ctx);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(0xF2161618);
-        root.setPadding(pad, pad / 2, pad, pad / 2);
+        GradientDrawable card = new GradientDrawable();
+        card.setShape(GradientDrawable.RECTANGLE);
+        card.setColor(PANEL_BG);
+        card.setCornerRadius(dp(ctx, CORNER_DP));
+        root.setBackground(card);
+        root.setClipToOutline(true);                 // keeps list content inside the rounded corners
+        root.setPadding(pad, 0, pad, 0);
+        outer.addView(root, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
-        LinearLayout head = new LinearLayout(ctx);
-        head.setOrientation(LinearLayout.HORIZONTAL);
-        head.setGravity(Gravity.CENTER_VERTICAL);
+        // centred title: 评论(123)  — no close button any more (tap outside / back to dismiss)
         TextView title = new TextView(ctx);
-        title.setText("评论" + (item.commentCount > 0 ? " · " + item.commentCount : ""));
+        title.setText("评论" + (item.commentCount > 0 ? "(" + item.commentCount + ")" : ""));
         title.setTextColor(Color.WHITE);
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        title.setGravity(Gravity.CENTER);
         title.getPaint().setFakeBoldText(true);
-        head.addView(title, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        TextView close = new TextView(ctx);
-        close.setText("关闭");
-        close.setTextColor(0xFF9E9E9E);
-        close.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        int cp = (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 10, ctx.getResources().getDisplayMetrics());
-        close.setPadding(cp, cp, cp, cp);
-        close.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { d.dismiss(); } });
-        head.addView(close);
-        root.addView(head);
+        title.setPadding(0, dp(ctx, 14), 0, dp(ctx, 10));
+        root.addView(title, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
         final LinearLayout status = new LinearLayout(ctx);
         status.setOrientation(LinearLayout.VERTICAL);
@@ -77,10 +97,14 @@ public class CommentsDialog {
         list.setDivider(null);
         list.setDividerHeight(0);
         list.setBackgroundColor(Color.TRANSPARENT);
+        list.setClipToPadding(false);
+        list.setPadding(0, 0, 0, dp(ctx, 10));
+        list.setVerticalScrollBarEnabled(false);
         list.setVisibility(View.GONE);
         root.addView(list, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
         final TextView more = new TextView(ctx);
+        int cp = dp(ctx, 10);
         more.setText("加载更多");
         more.setTextColor(0xFF8AB4F8);
         more.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
@@ -89,16 +113,16 @@ public class CommentsDialog {
         more.setVisibility(View.GONE);
         root.addView(more, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
-        d.setContentView(root);
+        d.setContentView(outer);
         Window w = d.getWindow();
         if (w != null) {
-            w.setBackgroundDrawable(new ColorDrawable(0xF2161618));
+            w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
             w.setLayout(WindowManager.LayoutParams.MATCH_PARENT, (int) (ctx.getResources().getDisplayMetrics().heightPixels * 0.72));
             w.setGravity(Gravity.BOTTOM);
         }
         d.setCanceledOnTouchOutside(true);
 
-        final CommentAdapter adapter = new CommentAdapter(ctx);
+        final CommentAdapter adapter = new CommentAdapter(ctx, platform);
         list.setAdapter(adapter);
 
         final int[] cursor = {0};
@@ -133,14 +157,18 @@ public class CommentsDialog {
             more.setVisibility(View.GONE);
             more.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) {
                 if (loading[0]) return;
-                loadMore(dy, item, main, adapter, status, statusText, bar, list, more, cursor, hasMore, loading, true);
+                loadMore(dy, platform, item, main, adapter, status, statusText, bar, list, more, cursor, hasMore, loading, true);
             }});
-            loadMore(dy, item, main, adapter, status, statusText, bar, list, more, cursor, hasMore, loading, false);
+            loadMore(dy, platform, item, main, adapter, status, statusText, bar, list, more, cursor, hasMore, loading, false);
         }
         d.show();
     }
 
-    private static void loadMore(final DouyinApi dy, final Item item, final Handler main, final CommentAdapter adapter,
+    static int dp(Context ctx, float v) {
+        return Math.round(v * ctx.getResources().getDisplayMetrics().density);
+    }
+
+    private static void loadMore(final DouyinApi dy, final String platform, final Item item, final Handler main, final CommentAdapter adapter,
                                  final LinearLayout status, final TextView statusText, final ProgressBar bar,
                                  final ListView list, final TextView more, final int[] cursor, final boolean[] hasMore,
                                  final boolean[] loading, final boolean isMore) {
@@ -180,39 +208,101 @@ public class CommentsDialog {
         }}).start();
     }
 
+    static class Holder {
+        FrameLayout avatarBox;
+        TextView initial;
+        CircleImageView avatar;
+        TextView sub;
+        TextView body;
+    }
+
     static class CommentAdapter extends BaseAdapter {
+        private static final int[] PALETTE = { 0xFFE57373, 0xFF64B5F6, 0xFF81C784, 0xFFFFB74D, 0xFFBA68C8, 0xFF4DB6AC, 0xFFF06292, 0xFF9575CD };
         private final Context ctx;
-        private final List<Comment> data = new ArrayList<>();
-        CommentAdapter(Context c) { ctx = c; }
+        private final String platform;
+        private final List<Comment> data = new ArrayList<Comment>();
+        private final float density;
+        CommentAdapter(Context c, String platform) { ctx = c; this.platform = platform; density = c.getResources().getDisplayMetrics().density; }
         void addAll(List<Comment> more) { data.addAll(more); notifyDataSetChanged(); }
         @Override public int getCount() { return data.size(); }
         @Override public Object getItem(int position) { return data.get(position); }
         @Override public long getItemId(int position) { return position; }
         @Override public View getView(int position, View convertView, ViewGroup parent) {
-            LinearLayout row;
-            if (convertView instanceof LinearLayout) row = (LinearLayout) convertView;
-            else {
-                row = new LinearLayout(ctx);
-                row.setOrientation(LinearLayout.VERTICAL);
-                int p = (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 14, ctx.getResources().getDisplayMetrics());
-                row.setPadding(0, p, 0, p);
-                row.setLayoutParams(new AbsListView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-                TextView sub = new TextView(ctx);
-                sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-                sub.setTextColor(0xFF8A8A8E);
-                TextView body = new TextView(ctx);
-                body.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-                body.setTextColor(0xFFEDEDED);
-                body.setLineSpacing(0, 1.15f);
-                row.addView(sub);
-                row.addView(body);
+            View row = convertView;
+            Holder h;
+            if (row != null) {
+                h = (Holder) row.getTag();
+            } else {
+                LinearLayout r = new LinearLayout(ctx);
+                r.setOrientation(LinearLayout.HORIZONTAL);
+                int p = dp(ctx, 12);
+                int top = dp(ctx, 8), bottom = dp(ctx, 8);
+                r.setPadding(0, top, 0, bottom);
+                r.setLayoutParams(new AbsListView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                h = new Holder();
+                int av = dp(ctx, AVATAR_DP);
+                h.avatarBox = new FrameLayout(ctx);
+                h.initial = new TextView(ctx);
+                h.initial.setTextColor(Color.WHITE);
+                h.initial.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+                h.initial.setGravity(Gravity.CENTER);
+                h.initial.getPaint().setFakeBoldText(true);
+                h.avatarBox.addView(h.initial, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+                h.avatar = new CircleImageView(ctx);
+                h.avatar.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                h.avatarBox.addView(h.avatar, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+                LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(av, av);
+                alp.rightMargin = p;
+                alp.topMargin = dp(ctx, 2);
+                r.addView(h.avatarBox, alp);
+                LinearLayout col = new LinearLayout(ctx);
+                col.setOrientation(LinearLayout.VERTICAL);
+                h.sub = new TextView(ctx);
+                h.sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+                h.sub.setTextColor(0xFF8A8A8E);
+                h.sub.setSingleLine(true);
+                h.sub.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                h.body = new TextView(ctx);
+                h.body.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+                h.body.setTextColor(0xFFEDEDED);
+                h.body.setLineSpacing(0, 1.15f);
+                h.body.setPadding(0, dp(ctx, 3), 0, 0);
+                col.addView(h.sub, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+                col.addView(h.body, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+                r.addView(col, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+                r.setTag(h);
+                row = r;
             }
             Comment c = data.get(position);
-            TextView sub = (TextView) row.getChildAt(0);
-            TextView body = (TextView) row.getChildAt(1);
-            sub.setText((c.author == null || c.author.isEmpty() ? "网友" : c.author) + (c.likes > 0 ? "　·　" + c.likes + " 赞" : ""));
-            body.setText(c.text == null ? "" : c.text);
+            String name = (c.author == null || c.author.isEmpty()) ? "网友" : c.author;
+            h.sub.setText(name + (c.likes > 0 ? "　·　" + c.likes + " 赞" : ""));
+            h.body.setText(c.text == null ? "" : c.text);
+            // avatar: coloured circle + first character as the placeholder; the real picture covers it once loaded
+            String first = name.substring(0, 1);
+            h.initial.setText(first);
+            int color = PALETTE[Math.abs(name.hashCode()) % PALETTE.length];
+            GradientDrawable circle = new GradientDrawable();
+            circle.setShape(GradientDrawable.OVAL);
+            circle.setColor(color);
+            h.avatarBox.setBackground(circle);
+            String url = c.avatarUrl == null ? "" : c.avatarUrl;
+            if (url.isEmpty()) {
+                h.avatar.setTag("");
+                h.avatar.setImageDrawable(null);
+            } else {
+                ImageLoader.load(url, h.avatar, avatarHeaders(url), null);
+            }
             return row;
+        }
+
+        private Map<String, String> avatarHeaders(String url) {
+            if ("ks".equals(platform)) {
+                return com.sanhe.sv.net.Http.map("User-Agent", com.sanhe.sv.net.KsApi.UA, "Referer", "https://www.kuaishou.com/");
+            }
+            if (url.contains("kuaishou") || url.contains("yximgs") || url.contains("kwaicdn")) {
+                return com.sanhe.sv.net.Http.map("User-Agent", com.sanhe.sv.net.KsApi.UA, "Referer", "https://www.kuaishou.com/");
+            }
+            return com.sanhe.sv.net.Http.map("User-Agent", com.sanhe.sv.net.DouyinApi.UA, "Referer", "https://www.douyin.com/");
         }
     }
 }

@@ -151,6 +151,7 @@ public class WebLoginActivity extends Activity {
             @Override public void onPageStarted(WebView v, String url, android.graphics.Bitmap fav) {
                 if (bar != null) { bar.setProgress(10); }
                 if (url != null) curUrl = url;
+                try { Diag.dlog(platform, "login", "onPageStarted url=" + Diag.urlForLog(url) + " curTitle=" + curTitle); } catch (Throwable ignored) {}
                 // v5.0: 登录后 URL 一旦变化就查一次登录态（不再只等 onPageFinished）
                 h.postDelayed(new Runnable() { @Override public void run() { checkLogin(); } }, 700);
             }
@@ -158,6 +159,13 @@ public class WebLoginActivity extends Activity {
                 if (bar != null) bar.setProgress(100);
                 if (url != null) curUrl = url;
                 Diag.log("WebLogin", "page finished " + platform + " url=" + url);
+                try {
+                    boolean rk = looksRisk(url, curTitle);
+                    Diag.dlog(platform, "login", "onPageFinished url=" + Diag.urlForLog(url) + " title=" + curTitle
+                            + " captchaOrRisk=" + rk + " blocked=" + looksBlocked(url, curTitle));
+                    String hh = Cookies.header(platform);
+                    Diag.dlog(platform, "login", "cookie fields=[" + Cookies.keyFields(platform, hh) + "] loginKeyFound=" + (Cookies.loginKeyFoundPublic(platform, hh) != null));
+                } catch (Throwable ignored) {}
                 // v5.0: 快手安全校验页「跳转地址不合法 / 已停止访问该链接」-> 自动回到快手首页（页面内有登录入口）
                 if ("ks".equals(platform) && looksBlocked(url, curTitle)) {
                     if (!fellBack) {
@@ -328,6 +336,7 @@ public class WebLoginActivity extends Activity {
         try { CookieManager.getInstance().flush(); } catch (Throwable ignored) {}
         com.sanhe.sv.diag.Diag.log("WebLogin", "saved " + platform + " logged=" + logged + " manual=" + manual
                 + " fields=" + Cookies.keyFields(platform, Cookies.header(platform)));
+        try { Diag.dlog(platform, "login", "saveNow logged=" + logged + " manual=" + manual + " cookieFields=[" + Cookies.keyFields(platform, Cookies.header(platform)) + "] url=" + Diag.urlForLog(curUrl)); } catch (Throwable ignored) {}
         Toast.makeText(this, logged ? "已获取登录信息" : "未检测到登录字段，没有保存", Toast.LENGTH_SHORT).show();
         try {
             Intent out = new Intent();

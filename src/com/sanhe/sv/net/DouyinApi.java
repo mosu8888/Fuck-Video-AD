@@ -511,7 +511,13 @@ public class DouyinApi {
             JSONObject c = arr.optJSONObject(i);
             if (c == null) continue;
             JSONObject u = c.optJSONObject("user");
-            res.comments.add(new Comment(u == null ? "" : u.optString("nickname", ""), c.optString("text", ""), c.optLong("digg_count", 0)));
+            String av = "";
+            if (u != null) {
+                av = firstUrl(u.optJSONObject("avatar_thumb"));
+                if (av.isEmpty()) av = firstUrl(u.optJSONObject("avatar_medium"));
+                if (av.isEmpty()) av = firstUrl(u.optJSONObject("avatar_larger"));
+            }
+            res.comments.add(new Comment(u == null ? "" : u.optString("nickname", ""), c.optString("text", ""), c.optLong("digg_count", 0), av));
         }
         return res;
     }
