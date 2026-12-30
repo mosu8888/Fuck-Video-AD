@@ -1244,6 +1244,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     private void updateZoomUi() {
         if (zoomResetBtn == null || video == null) return;
         boolean show = video.isZoomed();
+        syncReflectionZoom(show);            // v7.9: 双指放大时隐藏上下倒影，还原到 1x 后恢复
         if (show == zoomUiShown && (zoomResetBtn.getVisibility() == VISIBLE) == show) return;   // v7.8: no setVisibility per move event
         zoomUiShown = show;
         zoomResetBtn.setVisibility(show ? VISIBLE : GONE);
@@ -1339,11 +1340,42 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         main.postDelayed(reflTick, 620);
     }
 
+    private boolean reflZoomHidden = false;     // v7.9: last zoom state pushed to the reflection
+    private boolean reflFadeOutPending = false;
+
+    /** v7.9: 双指放大（scale > 1）期间把上下倒影淡出并停掉抓帧；回到 1x（点「还原」/双指缩回/换视频）再淡入恢复。 */
+    private void syncReflectionZoom(boolean zoomed) {
+        if (refl == null) return;
+        if (zoomed == reflZoomHidden) return;
+        reflZoomHidden = zoomed;
+        updateReflection(landscapeNow);
+        com.sanhe.sv.diag.Diag.log("Feed", "refl zoom " + (zoomed ? "hide" : "show"));
+    }
+
     private void updateReflection(boolean land) {
         if (refl == null) return;
-        boolean on = !land && visible && !liveMode && !profileMode && video != null && video.isLandscape();
-        refl.setAllowed(on);
-        if (on) scheduleReflTick();
+        boolean on = !land && visible && !liveMode && !profileMode && video != null && video.isLandscape()
+                && !video.isZoomed();        // v7.9: zoomed-in picture -> no reflection
+        if (on) {
+            reflFadeOutPending = false;
+            refl.animate().cancel();
+            if (refl.getAlpha() < 0.999f) refl.animate().alpha(1f).setDuration(180).start();
+            if (!refl.isAllowed()) refl.setAllowed(true);
+            scheduleReflTick();
+            return;
+        }
+        if (!refl.isAllowed()) {
+            if (refl.getAlpha() != 0f) { refl.animate().cancel(); refl.setAlpha(0f); }
+            return;
+        }
+        if (refl.getAlpha() <= 0.01f) { refl.setAllowed(false); return; }
+        if (reflFadeOutPending) return;
+        reflFadeOutPending = true;
+        refl.animate().cancel();
+        refl.animate().alpha(0f).setDuration(150).withEndAction(new Runnable() { @Override public void run() {
+            reflFadeOutPending = false;
+            if (refl != null && refl.getAlpha() <= 0.01f) refl.setAllowed(false);
+        }}).start();
     }
 
     private void notifyOrientation() {
