@@ -55,9 +55,11 @@ public class MainActivity extends Activity implements FeedPage.Host {
     private static final int RING_DP = ICON_DP + RING_EXPAND_DP * 2;
     private static final int ICON_BOTTOM_GAP_DP = 8;    // v3.7: bar frame sits close to the home indicator (~half a character of air)
     private static final int ICON_RESERVE_DP = BAR_H_DP + ICON_BOTTOM_GAP_DP;
-    // v4.0 (experiment): the bottom icon bar frame is pulled down to the very bottom edge of the screen
-    // (ignores the navigation-bar inset); its icons then sit in the lower part of the taller frame.
-    private static final boolean FRAMES_TO_BOTTOM = true;   // v3.5: space reserved above the bottom inset (= top edge of the bar frame)
+    // v4.2: the v4.0 experiment (frames stretched down to the very bottom edge, ignoring the nav-bar inset)
+    // hid the left-column icons behind the home bar and pushed the bottom frame of all three columns out of
+    // sight, so it is switched off again: all three frames end ICON_BOTTOM_GAP_DP above the home bar,
+    // aligned on one line (left column / centre tab bar / right column share the same bottom edge).
+    private static final boolean FRAMES_TO_BOTTOM = false;   // v3.5: space reserved above the bottom inset (= top edge of the bar frame)
     private FrameLayout host;
     private ImageView searchBtn;
     private FrameLayout rootView;

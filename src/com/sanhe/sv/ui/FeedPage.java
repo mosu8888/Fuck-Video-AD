@@ -145,6 +145,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     private static final int ISLAND_PAD_DP = 5;   // v3.8: capsule left/right padding — avatar inset from the left rim == name inset from the right rim
     private static final int AVATAR_GAP_DP = 7;   // v3.8: gap between the avatar and the author name
     private static final int ISLAND_H_DP = 34; // v3.5: 灵动岛 capsule height (full round ends, radius = height / 2)
+    private static final int BAR_INSET_DP = 13;  // v4.2: progress line inset from both capsule ends — 13dp keeps the rounded tip inside the 17dp-radius outline
     private static final int COL_ICON_DP = 26; // v3.5: side column glyph size (was 32dp)
     private static final float COL_LABEL_SP = 10.5f;   // v3.5: side column caption size (was 12sp)
     private Item pendingDl = null;              // clip waiting for the storage permission (Android 9 and older)
@@ -440,7 +441,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         flp.gravity = Gravity.START | Gravity.CENTER_VERTICAL;
         bar.addView(fill, flp);
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(dp(40), dp(3f));   // v4.1: a touch thicker (3dp)
-        blp.leftMargin = dp(ISLAND_PAD_DP);     // v3.7: left edge aligned with the avatar (line padding 5dp)
+        blp.leftMargin = dp(BAR_INSET_DP);     // v4.2: inset from the capsule end (was 5dp -> poked out of the rounded corner)
         blp.bottomMargin = dp(0.5f);
         bar.setVisibility(INVISIBLE);
         row.addView(bar, blp);
@@ -592,7 +593,11 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
                 final String keyAtError = showingKey;
                 lastPlayerError = message == null ? "" : message;   // v4.0: goes into the 10 s timeout report
                 // v3.7: playback errors go to sherror/error_*.txt too (throttled inside Diag)
-                try {
+                // v4.2: only the page that is actually on screen reports a playback error. A tab that was
+                // left behind (onHide -> video.pause) could still deliver a late (1/-1004) IO error for the
+                // clip it had been opening, which produced confusing reports about a tab the viewer was not
+                // watching any more (error_20261230_192720).
+                if (visible) try {
                     Item ce = mgr == null ? null : mgr.current();
                     com.sanhe.sv.diag.Diag.error("play", "player error: " + message + " | " + (ce == null ? "-" : (ce.platform + ":" + ce.id))
                             + " url=" + shortUrl(urlCandidates.isEmpty() ? "" : urlCandidates.get(Math.min(urlIdx, urlCandidates.size() - 1)))
@@ -779,6 +784,10 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         rflp.rightMargin = dp(4); rflp.bottomMargin = dp(28);
         addView(rightFrame, rflp);
         addView(likeBar, rlp);                   // v3.4: root layer, fixed — does not follow the finger
+        // v4.2: rightFrame was added after fixedBar, so its translucent dark fill (0x33 black) was painted
+        // OVER the 垃圾 cell and made the broken-heart icon and its label look grey (~211 instead of 255).
+        // Bring the cell back on top so it is the same pure white as 很赞 / 评论 (red when active).
+        fixedBar.bringToFront();
 
         // v3.4: small white shadowed captions for live rooms: 人数 above 很赞, 清晰度 above 看直播/看视频
         liveCountView = makeLiveCaption(c);
@@ -1223,12 +1232,24 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         // v3.8 capsule line (symmetric): [5dp pad][avatar AVATAR_DP][7dp gap][name nw][5dp pad]
         // bar: left = 5dp (avatar left edge), right = 5 + AVATAR_DP + 7 + nw (= name right edge)
         //      → the bar clears the capsule's right rim by exactly the same 5dp as on the left
-        int target = dp(ISLAND_PAD_DP + AVATAR_DP + AVATAR_GAP_DP) + nw;
+        // v4.2: the pill's ends are fully rounded (radius = half the 34dp height), so a line that reached the
+        // capsule's outer edges poked out of the curve on both sides. The line is now inset BAR_INSET_DP on
+        // the left AND right, i.e. it spans [inset .. capsuleWidth - inset] and stays inside the outline.
+        int inset = dp(BAR_INSET_DP);
+        int capsuleW = dp(ISLAND_PAD_DP * 2 + AVATAR_DP + AVATAR_GAP_DP) + nw;   // [5][avatar][7][name][5]
+        int target = Math.max(0, capsuleW - 2 * inset);
         // v3.6 CRASH FIX: the bar lives inside the author capsule, which is a LINEAR layout, so its
         // LayoutParams are LinearLayout.LayoutParams — casting them to FrameLayout.LayoutParams threw
         // ClassCastException the moment the first clip started (v3.5 crash on launch).
         android.view.ViewGroup.LayoutParams lp = progressTrack.getLayoutParams();
-        if (lp != null && lp.width != target) { lp.width = target; progressTrack.setLayoutParams(lp); }
+        if (lp != null) {
+            boolean ch = false;
+            if (lp.width != target) { lp.width = target; ch = true; }
+            if (lp instanceof LinearLayout.LayoutParams && ((LinearLayout.LayoutParams) lp).leftMargin != inset) {
+                ((LinearLayout.LayoutParams) lp).leftMargin = inset; ch = true;
+            }
+            if (ch) progressTrack.setLayoutParams(lp);
+        }
     }
 
     private void updateProgressUi() {
@@ -1257,6 +1278,12 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         progressTrack.animate().cancel();
         progressTrack.setAlpha(0f);
         if (progressTrack.getVisibility() != INVISIBLE) progressTrack.setVisibility(INVISIBLE);
+        // v4.2: the line's width was still the PREVIOUS clip's name width. Because the capsule wraps its
+        // content, that stale width kept the pill as wide as the old (longer) name for a frame or two after
+        // a swipe — showing a blank gap to the right of the new, shorter name. Collapse it while hidden;
+        // syncProgressWidth() sets the right width again when the line is revealed.
+        android.view.ViewGroup.LayoutParams lp = progressTrack.getLayoutParams();
+        if (lp != null && lp.width != 0) { lp.width = 0; progressTrack.setLayoutParams(lp); }
     }
 
     /** v4.0: show the progress line — 250 ms fade-in when a clip paints its first frame. */
@@ -1383,6 +1410,9 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         }
         watchNetwork(true);
         onNetworkGate();
+        // v4.2: if the clip failed while this tab was in the background (no error report is written then),
+        // retry the link / glide on to the next one right away instead of showing a dead frame for 20 s.
+        if (!frameShown && videoError && showingKey != null && !refreshing && !mgr.loading) onClipUnplayable(showingKey);
         if (!frameShown && watchdog == null && showingKey != null) { watchdogDeadline = SystemClock.uptimeMillis() + (liveMode ? LIVE_WATCHDOG_MS : WATCHDOG_MS); scheduleWatchdog(); }
         notifyOrientation();
     }
