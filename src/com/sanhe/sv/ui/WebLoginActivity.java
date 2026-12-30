@@ -17,6 +17,14 @@ import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.webkit.WebResourceError;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+import android.webkit.ValueCallback;
+import android.net.Uri;
+import android.text.InputType;
+import android.widget.EditText;
+import android.widget.ScrollView;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
@@ -50,10 +58,21 @@ public class WebLoginActivity extends Activity {
     private String baseLoginFp = "";       // v5.3: login-key fingerprint already in the WebView jar before this login opened
     private boolean riskHinted = false;    // v5.3: B站 风控/验证码提示只给一次
     private boolean waitHinted = false;    // v5.3: "still no login field" hint only once
+    // v6.3: X 登录 —— 安全码提交后白屏 / 跳 intent:// 的处理
+    private LinearLayout failBox;          // 页面加载失败 / 白屏时的可见提示条（不再一脸空白）
+    private TextView failText;
+    private boolean xWaitHinted = false;
+    private String lastError = "";
+    private int xProbeTries = 0;
     private final Runnable waitHint = new Runnable() { @Override public void run() {
         if (done || waitHinted) return;
         waitHinted = true;
         if (Cookies.loginKeyFoundPublic(platform, Cookies.join(Cookies.collectFromWeb(WebLoginActivity.this, platform))) != null) return;
+        if ("x".equals(platform)) {
+            hint.setText("还没检测到 auth_token。如果刚输完安全码，可能登录已完成但页面卡住了：点上面的「检测登录」；不行就换 VPN 节点重试，或在浏览器登录后点「粘贴 Cookie」。");
+            hint.setBackgroundColor(0xFFFFF3CD);
+            return;
+        }
         if ("bv".equals(platform)) {
             hint.setText("还没检测到登录字段（SESSDATA）。如果页面已显示登录成功，请点右下角「已登录，保存并返回」；如果一直卡在验证码，请在页面里改用「扫码登录」。");
             hint.setBackgroundColor(0xFFFFF3CD);
@@ -121,6 +140,8 @@ public class WebLoginActivity extends Activity {
             hint.setText("在下面这个网页里登录「" + label + "」。进页面后点页面里的「登录」，登录完成会自动返回。（检测字段：" + Cookies.primaryKey(platform) + "）");
         } else if ("bv".equals(platform)) {
             hint.setText("在下面这个网页里登录「B站」。登录成功（出现 SESSDATA）会自动返回。若密码登录一直转圈或弹验证码过不去，请点页面上的「扫码登录」用 B站 手机客户端扫码。只拿到 buvid3 这类游客字段不算登录。");
+        } else if ("x".equals(platform)) {
+            hint.setText("在下面这个网页里登录 X：用账号 + 密码 + 安全码（两步验证）。不要点「使用 Google 登录 / Apple 登录」，那种会被拦。登录成功后会自动返回；一直没反应可以点底部的「粘贴 Cookie」。");
         } else hint.setText("在下面这个网页里登录「" + label + "」。登录成功后会自动返回，并提示「已获取登录信息」。（检测字段：" + Cookies.primaryKey(platform) + "）");
         if (fresh) hint.setText("已清掉旧的「" + label + "」Cookie。请用另一个账号登录（手机号 / 扫码），登录成功后会自动返回。");
         hint.setTextColor(0xFF444444);
@@ -133,6 +154,53 @@ public class WebLoginActivity extends Activity {
         bar.setMax(100);
         bar.setProgress(0);
         root.addView(bar, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(4)));
+
+        // v6.3: 加载失败 / 白屏提示条（可见 + 重试 + 检测登录），避免只看到一片空白
+        failBox = new LinearLayout(this);
+        failBox.setOrientation(LinearLayout.HORIZONTAL);
+        failBox.setBackgroundColor(0xFFFFF3CD);
+        failBox.setPadding(dp(12), dp(8), dp(12), dp(8));
+        failBox.setGravity(Gravity.CENTER_VERTICAL);
+        failBox.setVisibility(View.GONE);
+        failText = new TextView(this);
+        failText.setTextColor(0xFF7A4B00);
+        failText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        failBox.addView(failText, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        TextView retryBtn = new TextView(this);
+        retryBtn.setText("重试");
+        retryBtn.setTextColor(0xFFFFFFFF);
+        retryBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        retryBtn.getPaint().setFakeBoldText(true);
+        retryBtn.setPadding(dp(12), dp(6), dp(12), dp(6));
+        GradientDrawable rbg = new GradientDrawable();
+        rbg.setCornerRadius(dp(14));
+        rbg.setColor(0xFFFE2C55);
+        retryBtn.setBackground(rbg);
+        retryBtn.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) {
+            hideFailBox();
+            lastError = "";
+            String u = (curUrl != null && curUrl.startsWith("http")) ? curUrl : Cookies.loginUrl(platform);
+            try { web.loadUrl(u); } catch (Throwable ignored) {}
+        } });
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        rlp.leftMargin = dp(8);
+        failBox.addView(retryBtn, rlp);
+        if ("x".equals(platform)) {
+            TextView chkBtn = new TextView(this);
+            chkBtn.setText("检测登录");
+            chkBtn.setTextColor(0xFF1B1B1E);
+            chkBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            chkBtn.setPadding(dp(12), dp(6), dp(12), dp(6));
+            GradientDrawable cbg = new GradientDrawable();
+            cbg.setCornerRadius(dp(14));
+            cbg.setColor(0xFFDDDDDD);
+            chkBtn.setBackground(cbg);
+            chkBtn.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { xCheckNow(); } });
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            clp.leftMargin = dp(6);
+            failBox.addView(chkBtn, clp);
+        }
+        root.addView(failBox, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
         // WebView
         web = new WebView(this);
@@ -148,6 +216,9 @@ public class WebLoginActivity extends Activity {
         ws.setBuiltInZoomControls(true);
         ws.setDisplayZoomControls(false);
         ws.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
+        // v6.3: X 登录完成后有时用 window.open / intent:// 跳转 —— 多窗口关掉，让页面在当前 WebView 里继续加载
+        try { ws.setSupportMultipleWindows(false); } catch (Throwable ignored) {}
+        try { ws.setAllowFileAccess(false); } catch (Throwable ignored) {}
         ws.setCacheMode(WebSettings.LOAD_DEFAULT);
         // v4.8: "normal phone browser" user agent — plain WebView UA with "wv" removed
         // v4.9: 抖音 / 快手 / 小红书 的登录页在手机 UA 下会跳下载页或 404 -> 这三个用电脑版 UA；B站继续手机 UA
@@ -164,10 +235,49 @@ public class WebLoginActivity extends Activity {
             cm.setAcceptThirdPartyCookies(web, true);
         } catch (Throwable ignored) {}
         web.setWebViewClient(new WebViewClient() {
-            @Override public boolean shouldOverrideUrlLoading(WebView v, String url) { return false; }
+            // v6.3: x.com 登录完成后会跳 intent:// / twitter:// —— 以前 WebView 不认这种 scheme，直接白屏。
+            // 现在把这类跳转还原成 https 网址，继续在当前 WebView 里加载。
+            @Override public boolean shouldOverrideUrlLoading(WebView v, String url) {
+                try {
+                    String target = deeplinkToHttps(url);
+                    if (target != null) {
+                        Diag.log("WebLogin", "deeplink " + Cookies.label(platform) + " intercepted -> " + Diag.urlForLog(target));
+                        try { Diag.dlog(platform, "login", "shouldOverrideUrlLoading intercepted deeplink raw=" + Diag.urlForLog(url) + " -> " + Diag.urlForLog(target)); } catch (Throwable ignored) {}
+                        curUrl = target;
+                        if (bar != null) bar.setProgress(15);
+                        if (web != null) web.loadUrl(target);
+                        return true;
+                    }
+                } catch (Throwable ignored) {}
+                return false;
+            }
+            @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) {
+                try { return shouldOverrideUrlLoading(v, req == null ? null : req.getUrl().toString()); } catch (Throwable t) { return false; }
+            }
+            @Override public void onReceivedError(WebView v, WebResourceRequest req, WebResourceError err) {
+                try {
+                    if (req != null && !req.isForMainFrame()) return;
+                    onPageFailed(req == null ? curUrl : String.valueOf(req.getUrl()), err == null ? -1 : err.getErrorCode(), err == null ? "" : String.valueOf(err.getDescription()));
+                } catch (Throwable ignored) {}
+            }
+            @Override public void onReceivedError(WebView v, int code, String desc, String failingUrl) {
+                onPageFailed(failingUrl, code, desc);
+            }
+            @Override public void onReceivedHttpError(WebView v, WebResourceRequest req, WebResourceResponse resp) {
+                try {
+                    if (req == null || !req.isForMainFrame() || resp == null) return;
+                    int sc = resp.getStatusCode();
+                    if (sc >= 400) {
+                        try { Diag.dlog(platform, "login", "onReceivedHttpError url=" + Diag.urlForLog(String.valueOf(req.getUrl())) + " status=" + sc); } catch (Throwable ignored) {}
+                        if ("x".equals(platform) && sc >= 500) onPageFailed(String.valueOf(req.getUrl()), sc, "HTTP " + sc);
+                    }
+                } catch (Throwable ignored) {}
+            }
             @Override public void onPageStarted(WebView v, String url, android.graphics.Bitmap fav) {
                 if (bar != null) { bar.setProgress(10); }
                 if (url != null) curUrl = url;
+                lastError = "";
+                hideFailBox();
                 try { Diag.dlog(platform, "login", "onPageStarted url=" + Diag.urlForLog(url) + " curTitle=" + curTitle); } catch (Throwable ignored) {}
                 // v5.0: 登录后 URL 一旦变化就查一次登录态（不再只等 onPageFinished）
                 h.postDelayed(new Runnable() { @Override public void run() { checkLogin(); } }, 700);
@@ -207,7 +317,21 @@ public class WebLoginActivity extends Activity {
                         Cookies.writeFailLog(WebLoginActivity.this, platform, at, "bilibili risk/captcha page; title=" + curTitle);
                     }}).start();
                 }
+                if ("x".equals(platform)) {
+                    // v6.3: 提交安全码后 X 会异步写 auth_token / ct0，再跳首页；多等几个时间点再查
+                    try {
+                        Diag.dlog("x", "login", "onPageFinished url=" + Diag.urlForLog(url) + " cookieFields=[" + Cookies.keyFields("x", Cookies.join(Cookies.collectFromWeb(WebLoginActivity.this, "x"))) + "]");
+                    } catch (Throwable ignored) {}
+                    lastError = "";
+                    xProbeTries = 0;
+                    h.postDelayed(new Runnable() { @Override public void run() { probeXBlank(url); } }, 1200);
+                }
+                h.postDelayed(new Runnable() { @Override public void run() { checkLogin(); } }, 300);
                 h.postDelayed(new Runnable() { @Override public void run() { checkLogin(); } }, 1200);
+                if ("x".equals(platform)) {
+                    h.postDelayed(new Runnable() { @Override public void run() { checkLogin(); } }, 3000);
+                    h.postDelayed(new Runnable() { @Override public void run() { checkLogin(); } }, 6000);
+                }
             }
         });
         web.setWebChromeClient(new WebChromeClient() {
@@ -229,6 +353,23 @@ public class WebLoginActivity extends Activity {
         tip.setTextColor(0xFF9E9E9E);
         tip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         bottom.addView(tip, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        if ("x".equals(platform)) {
+            // v5.0/v6.3: 兜底入口 —— 在手机浏览器登录 x.com 后，把 Cookie（auth_token / ct0）粘进来也能用
+            TextView paste = new TextView(this);
+            paste.setText("粘贴 Cookie");
+            paste.setTextColor(0xFFFFFFFF);
+            paste.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            paste.setGravity(Gravity.CENTER);
+            paste.setPadding(dp(12), dp(10), dp(12), dp(10));
+            GradientDrawable pbg = new GradientDrawable();
+            pbg.setCornerRadius(dp(18));
+            pbg.setColor(0xFF3A3A3E);
+            paste.setBackground(pbg);
+            paste.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { showPasteDialog(); } });
+            LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            plp.rightMargin = dp(8);
+            bottom.addView(paste, plp);
+        }
         TextView save = new TextView(this);
         save.setText("已登录，保存并返回");
         save.setTextColor(Color.WHITE);
@@ -362,6 +503,216 @@ public class WebLoginActivity extends Activity {
             setResult(RESULT_OK, out);
         } catch (Throwable ignored) {}
         finish();
+    }
+
+    // ================= v6.3: X 登录白屏 / 深链跳转 / 手动粘贴 Cookie =================
+
+    /**
+     * 把 intent:// 、twitter:// 、x:// 这类深链还原成 https 网址（交回 WebView 继续加载）。
+     * 普通 http/https 返回 null（不拦截）。
+     */
+    static String deeplinkToHttps(String url) {
+        if (url == null) return null;
+        String u = url.trim();
+        if (u.isEmpty() || u.startsWith("http://") || u.startsWith("https://") || u.startsWith("about:") || u.startsWith("javascript:")) return null;
+        String lu = u.toLowerCase();
+        if (lu.startsWith("intent:")) {
+            try {
+                Intent in = Intent.parseUri(u, Intent.URI_INTENT_SCHEME);
+                if (in != null) {
+                    String fb = in.getStringExtra("browser_fallback_url");
+                    if (fb != null && fb.startsWith("http")) return fb;
+                    String data = in.getDataString();
+                    if (data != null && data.startsWith("http")) return data;
+                    String scheme = in.getScheme();
+                    String host = in.getData() == null ? null : in.getData().getHost();
+                    String path = in.getData() == null ? "" : in.getData().getEncodedPath();
+                    if ("https".equalsIgnoreCase(scheme) || "http".equalsIgnoreCase(scheme)) {
+                        if (host != null && !host.isEmpty()) return "https://" + host + (path == null ? "" : path);
+                    }
+                    if ("twitter".equalsIgnoreCase(scheme) || "x".equalsIgnoreCase(scheme)) {
+                        return toXHttps(host, path, in.getData() == null ? "" : in.getData().getEncodedQuery());
+                    }
+                }
+            } catch (Throwable ignored) {}
+            // 兜底：手工拆 intent://host/path#Intent;scheme=https;...;end
+            String body = u.substring("intent:".length());
+            String scheme = "";
+            int hash = body.indexOf("#Intent;");
+            String left = hash >= 0 ? body.substring(0, hash) : body;
+            if (hash >= 0) {
+                int si = body.indexOf("scheme=", hash);
+                if (si >= 0) { int e = body.indexOf(';', si); scheme = body.substring(si + 7, e < 0 ? body.length() : e); }
+            }
+            if (left.startsWith("//")) left = left.substring(2);
+            if (left.startsWith("/")) left = "x.com" + left;
+            if ("twitter".equalsIgnoreCase(scheme) || "x".equalsIgnoreCase(scheme) || scheme.isEmpty()) return "https://" + left;
+            return null;
+        }
+        if (lu.startsWith("twitter://") || lu.startsWith("x://") || lu.startsWith("com.twitter.android://")) {
+            try {
+                Uri uri = Uri.parse(u);
+                return toXHttps(uri.getHost(), uri.getEncodedPath(), uri.getEncodedQuery());
+            } catch (Throwable t) { return "https://x.com/home"; }
+        }
+        // 其它不认识的 scheme（tg:// 、fb:// 等）直接吞掉，别让 WebView 报错白屏
+        if (lu.contains("://")) {
+            int i = lu.indexOf("://");
+            String sc = lu.substring(0, i);
+            if (sc.matches("[a-z][a-z0-9+.\\-]*")) return "about:blank";
+        }
+        return null;
+    }
+
+    private static String toXHttps(String host, String path, String query) {
+        // twitter:// 深链的 host 可能是 user?with_replies 这类伪 host；只认已知的页面名
+        String h = host == null ? "" : host;
+        String p = path == null ? "" : path;
+        String out;
+        if (h.equals("home") || h.equals("i") || h.equals("login") || h.equals("settings") || h.startsWith("i/")) {
+            out = "https://x.com/" + h + (p.startsWith("/") && !p.isEmpty() && !h.equals("i") ? p : p);
+        } else if (h.equals("twitter.com") || h.equals("x.com") || h.equals("mobile.x.com") || h.equals("www.x.com")) {
+            out = "https://x.com" + (p == null || p.isEmpty() ? "/home" : p);
+        } else {
+            out = "https://x.com/home";
+        }
+        if (query != null && !query.isEmpty() && !out.contains("?")) out += "?" + query;
+        return out;
+    }
+
+    /** 页面报错（DNS / 断网 / SSL / 超时）→ 写 debug x 日志，并在界面上给可见提示 + 重试。 */
+    private void onPageFailed(String url, int code, String desc) {
+        String u = url == null ? "" : url;
+        lastError = "错误码 " + code + "：" + (desc == null ? "" : desc);
+        try {
+            Diag.log("WebLogin", "page error " + platform + " code=" + code + " desc=" + desc + " url=" + Diag.urlForLog(u));
+            Diag.dlog(platform, "login", "onReceivedError url=" + Diag.urlForLog(u) + " code=" + code + " desc=" + desc
+                    + " cookieFields=[" + Cookies.keyFields(platform, Cookies.join(Cookies.collectFromWeb(this, platform))) + "]");
+        } catch (Throwable ignored) {}
+        String msg = "页面加载失败（" + lastError + "）。请检查 VPN 是否连好 / 换个节点，然后点「重试」。";
+        showFailBox(msg);
+        hint.setBackgroundColor(0xFFFFF3CD);
+        hint.setText("加载失败：" + lastError + "。" + (u.contains("x.com") ? "多半是 VPN 没连上或节点被 X 拦了，换节点后点「重试」；已经输过安全码的话点「检测登录」试试。" : ""));
+    }
+
+    private void showFailBox(String msg) {
+        try {
+            if (failText != null) failText.setText(msg);
+            if (failBox != null) failBox.setVisibility(View.VISIBLE);
+        } catch (Throwable ignored) {}
+    }
+
+    private void hideFailBox() {
+        try { if (failBox != null) failBox.setVisibility(View.GONE); } catch (Throwable ignored) {}
+    }
+
+    /** 看完页面内容：如果正文是空的（白屏），提示「已提交安全码，正在确认登录…」并多检测几轮 cookie。 */
+    private void probeXBlank(final String url) {
+        if (done || web == null) return;
+        try {
+            web.evaluateJavascript("(function(){try{return document.body?(document.body.innerText||'').trim().length:0}catch(e){return -1}})()", new ValueCallback<String>() {
+                @Override public void onReceiveValue(String value) {
+                    if (done) return;
+                    int n = -1;
+                    try { n = Integer.parseInt(value == null ? "-1" : value.trim()); } catch (Throwable ignored) {}
+                    try { Diag.dlog("x", "login", "blank probe url=" + Diag.urlForLog(url) + " textLen=" + n + " title=" + curTitle); } catch (Throwable ignored) {}
+                    if (n >= 0 && n < 12) {
+                        // 白屏：先多查几轮 cookie（安全码提交后 auth_token 可能要过几秒才落盘）
+                        checkLogin();
+                        if (!done && xProbeTries < 8) {
+                            xProbeTries++;
+                            h.postDelayed(new Runnable() { @Override public void run() { probeXBlank(url); } }, 1500);
+                        }
+                        if (!done) showXWaitHint(url);
+                    }
+                }
+            });
+        } catch (Throwable ignored) {}
+    }
+
+    private void showXWaitHint(String url) {
+        if (done) return;
+        hint.setBackgroundColor(0xFFFFF3CD);
+        if (!xWaitHinted) {
+            hint.setText("已提交安全码，正在确认登录… 登录完成后会自动返回。如果一直没反应：点「检测登录」；或者到手机浏览器登录 x.com 后点「粘贴 Cookie」。");
+            try { Toast.makeText(this, "已提交安全码，正在确认登录…", Toast.LENGTH_SHORT).show(); } catch (Throwable ignored) {}
+        } else {
+            hint.setText("还没拿到 auth_token。可以点「检测登录」再试；不行就换 VPN 节点重登，或在手机浏览器登录 x.com 后点「粘贴 Cookie」。");
+        }
+        xWaitHinted = true;
+        showFailBox("页面空白了（地址 " + Diag.urlForLog(url) + "）。如果刚才已输入安全码，点「检测登录」；没输过就点「重试」。");
+        try {
+            String hh = Cookies.join(Cookies.collectFromWeb(this, "x"));
+            Diag.log("WebLogin", "x blank page url=" + Diag.urlForLog(url) + " cookieFields=[" + Cookies.keyFields("x", hh) + "]");
+            Diag.dlog("x", "login", "white screen url=" + Diag.urlForLog(url) + " cookieFields=[" + Cookies.keyFields("x", hh) + "] loginKeyFound=" + (Cookies.loginKeyFoundPublic("x", hh) != null));
+        } catch (Throwable ignored) {}
+        try {
+            final String at = url;
+            new Thread(new Runnable() { @Override public void run() { Cookies.writeFailLog(WebLoginActivity.this, "x", at, "white screen after security code; title=" + curTitle); } }).start();
+        } catch (Throwable ignored) {}
+    }
+
+    /** 「检测登录」：立刻 flush 并查一次 auth_token / ct0；有就保存退出，没有就去 x.com/home 试一次。 */
+    private void xCheckNow() {
+        try { CookieManager.getInstance().flush(); } catch (Throwable ignored) {}
+        checkLogin();
+        if (done) return;
+        try {
+            String hh = Cookies.join(Cookies.collectFromWeb(this, "x"));
+            Diag.dlog("x", "login", "manual detect url=" + Diag.urlForLog(curUrl) + " cookieFields=[" + Cookies.keyFields("x", hh) + "] loginKeyFound=" + (Cookies.loginKeyFoundPublic("x", hh) != null));
+        } catch (Throwable ignored) {}
+        Toast.makeText(this, "还没检测到 auth_token / ct0。登录若已完成，稍等几秒再点；否则点「重试」重新登录", Toast.LENGTH_LONG).show();
+        if (!done && web != null && (curUrl == null || !curUrl.contains("/home"))) {
+            try { web.loadUrl("https://x.com/home"); } catch (Throwable ignored) {}
+        }
+    }
+
+    /** 「粘贴 Cookie」：手动把浏览器里登录 x.com 后的 Cookie 粘进来（auth_token + ct0）。 */
+    private void showPasteDialog() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(8), dp(20), dp(4));
+        TextView tip = new TextView(this);
+        tip.setText("在手机浏览器打开 x.com 登录后，把 Cookie 粘到这里（至少要有 auth_token 和 ct0，形如：auth_token=...; ct0=...）。只保存在本机，不会上传。");
+        tip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        tip.setTextColor(0xFF555555);
+        box.addView(tip, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        final EditText ed = new EditText(this);
+        ed.setHint("auth_token=...; ct0=...");
+        ed.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        ed.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        ed.setMinLines(4);
+        box.addView(ed, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("粘贴 X 的 Cookie")
+                .setView(box)
+                .setPositiveButton("保存", new android.content.DialogInterface.OnClickListener() {
+                    @Override public void onClick(android.content.DialogInterface d, int w) {
+                        String txt = ed.getText() == null ? "" : ed.getText().toString();
+                        String saved = Cookies.saveText(WebLoginActivity.this, "x", txt);
+                        if (saved.isEmpty()) {
+                            Toast.makeText(WebLoginActivity.this, "没找到 auth_token：请确认复制的是 x.com 的完整 Cookie（auth_token=...; ct0=...）", Toast.LENGTH_LONG).show();
+                            return;
+                        }
+                        done = true;
+                        loggedOnce = true;
+                        h.removeCallbacks(poll);
+                        h.removeCallbacks(waitHint);
+                        try { CookieManager.getInstance().flush(); } catch (Throwable ignored) {}
+                        Diag.log("WebLogin", "x cookie pasted logged=true fields=" + Cookies.keyFields("x", Cookies.header("x")));
+                        try { Diag.dlog("x", "login", "paste cookie saved fields=[" + Cookies.keyFields("x", Cookies.header("x")) + "]"); } catch (Throwable ignored) {}
+                        Toast.makeText(WebLoginActivity.this, "已获取登录信息", Toast.LENGTH_SHORT).show();
+                        try {
+                            Intent out = new Intent();
+                            out.putExtra(EXTRA_PLATFORM, "x");
+                            out.putExtra("logged", true);
+                            setResult(RESULT_OK, out);
+                        } catch (Throwable ignored) {}
+                        finish();
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
     @Override public void onBackPressed() {

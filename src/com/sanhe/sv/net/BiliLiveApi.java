@@ -224,6 +224,18 @@ public class BiliLiveApi {
             it.quality = qnName(qn > 0 ? qn : 0);
             it.badge = (it.quality.isEmpty() ? "" : it.quality) + (it.viewers.isEmpty() ? "" : (it.quality.isEmpty() ? "" : " · ") + it.viewers);
             if (fast.isEmpty()) fast = all;
+            // v6.3: B站直播每条 CDN 主机算一条线路（线路一 / 线路二 …），同一条线路内只有当前这一档清晰度
+            try {
+                java.util.List<Quality.Line> qls = new ArrayList<>();
+                String lab = qnName(qn > 0 ? qn : 0);
+                if (lab.isEmpty()) lab = "直播";
+                for (String u : fast) {
+                    Quality.Line ln = Quality.newLine(Quality.cnNum(qls.size()));
+                    if (Quality.add(ln, lab, u)) qls.add(ln);
+                    if (qls.size() >= 8) break;
+                }
+                it.lines = Quality.encode(qls);
+            } catch (Throwable ignored) {}
             StringBuilder sb = new StringBuilder();
             for (String u : fast) { if (sb.length() > 0) sb.append("\n"); sb.append(u); if (sb.length() > 6000) break; }
             return sb.toString();

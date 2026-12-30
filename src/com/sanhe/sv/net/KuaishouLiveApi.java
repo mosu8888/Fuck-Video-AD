@@ -67,13 +67,15 @@ public class KuaishouLiveApi {
                 if (o == null) continue;
                 String id = o.optString("id", "");
                 if (id.isEmpty()) continue;
-                final List<String[]> reps = new ArrayList<>();     // {level, name, url}
+                // v6.3: 每个 playUrls 项算一条线路（线路一 / 线路二 …）；线路内按档位名去重、高码率在前
+                final List<Quality.Line> qls = new ArrayList<>();
                 JSONArray pus = o.optJSONArray("playUrls");
                 if (pus != null) for (int p = 0; p < pus.length(); p++) {
                     JSONObject pu = pus.optJSONObject(p);
                     JSONObject as = pu == null ? null : pu.optJSONObject("adaptationSet");
                     JSONArray ra = as == null ? null : as.optJSONArray("representation");
                     if (ra == null) continue;
+                    final List<String[]> reps = new ArrayList<>();     // {level, name, url}
                     for (int k = 0; k < ra.length(); k++) {
                         JSONObject rep = ra.optJSONObject(k);
                         if (rep == null) continue;
@@ -81,12 +83,17 @@ public class KuaishouLiveApi {
                         if (u.isEmpty() || !(u.startsWith("http://") || u.startsWith("https://"))) continue;
                         reps.add(new String[]{String.valueOf(rep.optInt("level", 0)), rep.optString("name", ""), u});
                     }
+                    if (reps.isEmpty()) continue;
+                    // highest level first (FLV direct links)
+                    Collections.sort(reps, new Comparator<String[]>() { @Override public int compare(String[] a, String[] b) {
+                        return Integer.parseInt(b[0]) - Integer.parseInt(a[0]);
+                    }});
+                    Quality.Line line = Quality.newLine(Quality.cnNum(qls.size()));
+                    for (String[] rp : reps) Quality.add(line, rp[1], rp[2]);
+                    if (!line.options.isEmpty()) qls.add(line);
                 }
-                if (reps.isEmpty()) continue;
-                // highest level first (FLV direct links); drop duplicates / variants of the same level name
-                Collections.sort(reps, new Comparator<String[]>() { @Override public int compare(String[] a, String[] b) {
-                    return Integer.parseInt(b[0]) - Integer.parseInt(a[0]);
-                }});
+                if (qls.isEmpty()) continue;
+                if (qls.size() == 1) qls.get(0).name = "线路一";
                 Item it = new Item();
                 it.platform = PLATFORM;
                 it.id = id;
@@ -97,13 +104,17 @@ public class KuaishouLiveApi {
                 it.avatarUrl = au == null ? "" : au.optString("avatar", "");
                 it.coverUrl = o.optString("poster", "");
                 StringBuilder extra = new StringBuilder(), ql = new StringBuilder();
-                for (int k = 0; k < reps.size(); k++) {
-                    String u = reps.get(k)[2];
-                    if (k == 0) { it.playUrl = u; it.quality = reps.get(k)[1]; ql.append(reps.get(k)[1]); }
-                    else if (extra.indexOf(u) < 0) { if (extra.length() > 0) extra.append("\n"); extra.append(u); ql.append('\n').append(reps.get(k)[1]); }
+                boolean firstTier = true;
+                StringBuilder lb = new StringBuilder();
+                for (int li = 0; li < qls.size(); li++) for (Quality.Option op : qls.get(li).options) {
+                    if (firstTier) { it.playUrl = op.url; it.quality = op.label; firstTier = false; }
+                    else if (extra.indexOf(op.url) < 0) { if (extra.length() > 0) extra.append('\n'); extra.append(op.url); }
+                    if (ql.length() > 0) ql.append('\n');
+                    ql.append(op.label);
                 }
                 it.extra = extra.toString();
                 it.qualityList = ql.toString();     // v5.0: 档位名，跟 playUrl + extra 一一对应
+                it.lines = Quality.encode(qls);     // v6.3: 线路分组（已去重）
                 long w = 0;
                 try { w = Long.parseLong(o.optString("watchingCount", "0")); } catch (Throwable ignored) {}
                 it.viewers = w > 0 ? fmt(w) + "人在看" : "";

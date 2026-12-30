@@ -939,6 +939,173 @@ public final class Diag {
         return t;
     }
 
+    // ---------------- v6.3: 待上传日志文件（全前缀扫描，cookie_* 永不外传） ----------------
+
+    /** v6.3: 一个位于 sherror 目录（共享根目录 / Download/sherror / 应用外置 / 应用内置）里的日志文件。 */
+    public static final class UpFile {
+        public final String name;
+        public final long size;
+        public final long mtime;      // ms
+        final File file;              // 普通文件路径（media 时为 null）
+        final Uri uri;                // MediaStore 项（普通文件时为 null）
+        UpFile(String name, long size, long mtime, File file, Uri uri) {
+            this.name = name; this.size = size; this.mtime = mtime; this.file = file; this.uri = uri;
+        }
+        public boolean isMedia() { return uri != null; }
+    }
+
+    private static boolean uploadableName(String n) {
+        if (n == null) return false;
+        if (!n.endsWith(".txt")) return false;
+        if (n.startsWith("cookie_")) return false;      // cookie 文件含 cookie 值，永不上传
+        if (n.startsWith(".")) return false;
+        return true;
+    }
+
+    private static void addUpDir(File dir, java.util.ArrayList<UpFile> out, java.util.HashSet<String> seen) {
+        try {
+            File[] fs = dir != null && dir.isDirectory() ? dir.listFiles() : null;
+            if (fs == null) return;
+            for (int i = 0; i < fs.length; i++) {
+                File f = fs[i];
+                try {
+                    if (f == null || !f.isFile()) continue;
+                    String n = f.getName();
+                    if (!uploadableName(n) || seen.contains(n)) continue;
+                    seen.add(n);
+                    out.add(new UpFile(n, f.length(), f.lastModified(), f, null));
+                } catch (Throwable ignored) {}
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    /** v6.3: 列出所有可上传的 sherror 日志文件（error_/login_fail_/crash_/anr_/boot_/debug_ 及任何其它 .txt，排除 cookie_*），按 mtime 旧→新。 */
+    public static java.util.List<UpFile> listUploadFiles() {
+        java.util.ArrayList<UpFile> out = new java.util.ArrayList<UpFile>();
+        java.util.HashSet<String> seen = new java.util.HashSet<String>();
+        // 1) 共享存储根目录 sherror/
+        try {
+            File root = Environment.getExternalStorageDirectory();
+            if (root != null) addUpDir(new File(root, "sherror"), out, seen);
+        } catch (Throwable ignored) {}
+        // 2) Download/sherror/（MediaStore，Android 10+）
+        if (Build.VERSION.SDK_INT >= 29 && appCtx != null) {
+            android.database.Cursor c = null;
+            try {
+                c = appCtx.getContentResolver().query(MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                        new String[]{MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME,
+                                MediaStore.MediaColumns.SIZE, MediaStore.MediaColumns.DATE_MODIFIED},
+                        MediaStore.MediaColumns.DISPLAY_NAME + " LIKE ? AND " + MediaStore.MediaColumns.RELATIVE_PATH + " LIKE ?",
+                        new String[]{"%.txt", Environment.DIRECTORY_DOWNLOADS + "/sherror/%"}, null);
+                if (c != null) while (c.moveToNext()) {
+                    try {
+                        long id = c.getLong(0);
+                        String n = c.getString(1);
+                        long size = c.getLong(2);
+                        long mod = c.getLong(3) * 1000L;
+                        if (!uploadableName(n) || seen.contains(n)) continue;
+                        seen.add(n);
+                        Uri u = android.content.ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, id);
+                        out.add(new UpFile(n, size, mod, null, u));
+                    } catch (Throwable ignored) {}
+                }
+            } catch (Throwable ignored) {
+            } finally { try { if (c != null) c.close(); } catch (Throwable ignored) {} }
+        }
+        // 3) 应用外置目录 4) 应用内置目录
+        try { File base = appCtx != null ? appCtx.getExternalFilesDir(null) : null; if (base != null) addUpDir(new File(base, "sherror"), out, seen); } catch (Throwable ignored) {}
+        try { File base = appCtx != null ? appCtx.getFilesDir() : null; if (base != null) addUpDir(new File(base, "sherror"), out, seen); } catch (Throwable ignored) {}
+        try {
+            java.util.Collections.sort(out, new java.util.Comparator<UpFile>() {
+                @Override public int compare(UpFile a, UpFile b) {
+                    if (a.mtime != b.mtime) return a.mtime < b.mtime ? -1 : 1;
+                    return a.name.compareTo(b.name);
+                }
+            });
+        } catch (Throwable ignored) {}
+        return out;
+    }
+
+    /** v6.3: 读出一个待上传文件的全部文本（读不了返回 null）。 */
+    public static String readUpFile(UpFile f) {
+        if (f == null) return null;
+        InputStream in = null;
+        try {
+            if (f.file != null) in = new java.io.FileInputStream(f.file);
+            else if (f.uri != null && appCtx != null) in = appCtx.getContentResolver().openInputStream(f.uri);
+            if (in == null) return null;
+            java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+            byte[] b = new byte[8192];
+            int n;
+            while ((n = in.read(b)) > 0) { bo.write(b, 0, n); if (bo.size() > 8 * 1024 * 1024) break; }
+            return new String(bo.toByteArray(), StandardCharsets.UTF_8);
+        } catch (Throwable t) {
+            return null;
+        } finally { try { if (in != null) in.close(); } catch (Throwable ignored) {} }
+    }
+
+    /** v6.3: 删除某个名字的日志文件（所有位置全部删掉，MediaStore 行也删）。 */
+    public static boolean deleteUpFile(String name) {
+        if (name == null || name.isEmpty()) return false;
+        boolean any = false;
+        try {
+            File root = Environment.getExternalStorageDirectory();
+            if (root != null) { File f = new File(new File(root, "sherror"), name); if (f.exists()) { any |= f.delete(); } }
+        } catch (Throwable ignored) {}
+        if (Build.VERSION.SDK_INT >= 29 && appCtx != null) {
+            try {
+                int n = appCtx.getContentResolver().delete(MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                        MediaStore.MediaColumns.DISPLAY_NAME + "=? AND " + MediaStore.MediaColumns.RELATIVE_PATH + " LIKE ?",
+                        new String[]{name, Environment.DIRECTORY_DOWNLOADS + "/sherror/%"});
+                any |= n > 0;
+            } catch (Throwable ignored) {}
+        }
+        try { File base = appCtx != null ? appCtx.getExternalFilesDir(null) : null; if (base != null) { File f = new File(new File(base, "sherror"), name); if (f.exists()) any |= f.delete(); } } catch (Throwable ignored) {}
+        try { File base = appCtx != null ? appCtx.getFilesDir() : null; if (base != null) { File f = new File(new File(base, "sherror"), name); if (f.exists()) any |= f.delete(); } } catch (Throwable ignored) {}
+        return any;
+    }
+
+    /** v6.3: 正在被写入（活跃 debug sink）的文件名 —— 上传器会等它空闲下来再传。 */
+    public static java.util.HashSet<String> activeDebugNames() {
+        java.util.HashSet<String> out = new java.util.HashSet<String>();
+        try {
+            synchronized (DBG_LOCK) {
+                for (DebugSink s : DBG_SINKS.values()) if (s != null && s.name != null) out.add(s.name);
+            }
+        } catch (Throwable ignored) {}
+        return out;
+    }
+
+    /**
+     * v6.3: 上传器确认某个 debug_ 文件已送达（uploadedSize = 上传快照时的字节数）后调用：
+     *  - 期间没有新内容 -> 关掉这个 sink（下一行日志会开一个新文件），并删掉本地文件；
+     *  - 期间又有新行 -> 关掉当前文件并换一个新文件名继续写（旧文件删掉，新内容下一轮再传）。
+     */
+    public static void afterDebugFileUploaded(String name, long uploadedSize) {
+        try {
+            if (name != null && name.startsWith("debug_")) {
+                String ch = null; boolean quiet = false;
+                synchronized (DBG_LOCK) {
+                    for (java.util.Map.Entry<String, DebugSink> e : DBG_SINKS.entrySet()) {
+                        DebugSink s = e.getValue();
+                        if (s != null && name.equals(s.name)) {
+                            ch = e.getKey();
+                            quiet = s.written <= uploadedSize && s.pending.length() == 0;
+                            if (quiet) DBG_SINKS.remove(ch);
+                            else {
+                                s.file = null; s.uri = null; s.media = false; s.written = 0L; s.capped = false;
+                                s.name = "debug_" + ch + "_" + verTag() + "_" + stamp() + ".txt";
+                            }
+                            break;
+                        }
+                    }
+                }
+                log("Diag", "debug file uploaded: " + name + " quiet=" + quiet + " ch=" + ch);
+            }
+        } catch (Throwable ignored) {}
+        try { deleteUpFile(name); } catch (Throwable ignored) {}
+    }
+
     // ---------------- misc text helpers ----------------
 
     private static String nowText() {

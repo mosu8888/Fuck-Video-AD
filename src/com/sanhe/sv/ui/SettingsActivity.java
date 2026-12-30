@@ -325,24 +325,61 @@ public class SettingsActivity extends Activity {
         desc.setPadding(0, dp(8), 0, 0);
         card.addView(desc);
 
-        TextView st = new TextView(this);
-        if (on) {
-            long at = com.sanhe.sv.diag.LogUploader.lastOkAt();
-            String err = com.sanhe.sv.diag.LogUploader.lastError();
-            String line = "已开启";
-            if (at > 0) line += " · 最近上传：" + new java.text.SimpleDateFormat("MM-dd HH:mm:ss", java.util.Locale.CHINA).format(new java.util.Date(at));
-            else line += " · 尚无上传（开始刷视频后会自动上传）";
-            if (err != null && err.length() > 0) line += " · 上次失败，重试中";
-            st.setText(line);
-            st.setTextColor(at > 0 ? 0xFF3DDC84 : 0xFF9E9E9E);
-        } else {
-            st.setText("未开启：不写调试日志，不上传任何数据");
-            st.setTextColor(0xFF77777C);
-        }
+        final TextView st = new TextView(this);
         st.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         st.setPadding(0, dp(8), 0, 0);
+        st.setLineSpacing(dp(2), 1f);
         card.addView(st);
+
+        // v6.3: 「立即上传日志」+ 待上传 N 份 / 进度 / 失败原因（每秒刷新；页面离开后自动停）
+        final TextView nowBtn = new TextView(this);
+        nowBtn.setText("立即上传日志");
+        nowBtn.setTextColor(0xFFFFFFFF);
+        nowBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        nowBtn.setGravity(Gravity.CENTER);
+        nowBtn.setPadding(dp(12), dp(9), dp(12), dp(9));
+        nowBtn.setBackground(round(on ? 0xFF2F6FED : 0xFF3A3A3E, 10));
+        nowBtn.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) {
+            if (!com.sanhe.sv.diag.Diag.debugEnabled()) {
+                Toast.makeText(SettingsActivity.this, "请先开启「调试日志」开关", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            com.sanhe.sv.diag.LogUploader.requestUploadNow();
+            fillDbgStatus(st, true);
+        } });
+        LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        nlp.topMargin = dp(10);
+        card.addView(nowBtn, nlp);
+        fillDbgStatus(st, on);
+        final Runnable tick = new Runnable() { @Override public void run() {
+            if (!st.isAttachedToWindow()) return;
+            fillDbgStatus(st, com.sanhe.sv.diag.Diag.debugEnabled());
+            st.postDelayed(this, 1000L);
+        } };
+        st.postDelayed(tick, 1000L);
         return card;
+    }
+
+    /** v6.3: 调试日志卡片的状态文本（待上传份数 / 进度 / 最近成功 / 失败原因）。 */
+    private void fillDbgStatus(TextView st, boolean on) {
+        if (st == null) return;
+        if (!on) {
+            st.setText("未开启：不写调试日志，不上传任何数据");
+            st.setTextColor(0xFF77777C);
+            return;
+        }
+        long at = com.sanhe.sv.diag.LogUploader.lastOkAt();
+        String err = com.sanhe.sv.diag.LogUploader.lastError();
+        String pg = com.sanhe.sv.diag.LogUploader.progressText();
+        int pend = com.sanhe.sv.diag.LogUploader.pendingCount();
+        String line = "已开启 · 待上传 " + pend + " 份";
+        if (at > 0) line += " · 最近上传：" + new java.text.SimpleDateFormat("MM-dd HH:mm:ss", java.util.Locale.CHINA).format(new java.util.Date(at));
+        else line += " · 尚无上传";
+        if (pg != null && pg.length() > 0) line += " · " + pg;
+        boolean bad = err != null && err.length() > 0;
+        if (bad) line += " · 上次失败：" + err + "（自动重试中）";
+        st.setText(line);
+        st.setTextColor(bad ? 0xFFFFB74D : (at > 0 ? 0xFF3DDC84 : 0xFF9E9E9E));
     }
 
     private String loggedOrGuestNote(String p) {

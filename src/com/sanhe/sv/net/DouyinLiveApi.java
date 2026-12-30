@@ -244,14 +244,9 @@ public class DouyinLiveApi {
             JSONObject su = o.optJSONObject("stream_url");
             if (su == null) continue;
 
-            // ---- 档位收集：高 → 低 ----
-            // v4.0: HLS 优先 —— 本机 MediaPlayer 播 FLV(HEVC) 会直接报错；FLV 直链只排在后面当兜底
-            ArrayList<String> urls = new ArrayList<>();
-            ArrayList<String> labels = new ArrayList<>();
-            ArrayList<String> flvUrls = new ArrayList<>();
-            ArrayList<String> flvLabels = new ArrayList<>();
-            ArrayList<String> hlsUrls = new ArrayList<>();
-            ArrayList<String> hlsLabels = new ArrayList<>();
+            // ---- v6.3: 按线路分组收集：线路一 = HLS，线路二 = FLV；每条线路内按分辨率去重（高码率在前，同档只留第一个） ----
+            Quality.Line hlsLine = Quality.newLine("线路一");
+            Quality.Line flvLine = Quality.newLine("线路二");
             JSONObject sdk = su.optJSONObject("live_core_sdk_data");
             JSONObject pull = sdk == null ? null : sdk.optJSONObject("pull_data");
             JSONObject data = null;
@@ -265,43 +260,40 @@ public class DouyinLiveApi {
                     if (tier == null) continue;
                     JSONObject main = tier.optJSONObject("main");
                     String res = main == null ? "" : resSuffix(main.optString("sdk_params", ""), t);
+                    String label = TIER_NAMES[t] + res;
                     String flv = main == null ? "" : main.optString("flv", "");
-                    if (usableFlv(flv) && !flvUrls.contains(flv)) { flvUrls.add(flv); flvLabels.add(TIER_NAMES[t] + res); }
+                    if (usableFlv(flv)) Quality.add(flvLine, label, flv);
                     String hls = main == null ? "" : main.optString("hls", "");
-                    if (usable(hls) && !hlsUrls.contains(hls)) { hlsUrls.add(hls); hlsLabels.add(TIER_NAMES[t] + res); }
+                    if (usable(hls)) Quality.add(hlsLine, label, hls);
                 }
             }
             // 兜底：flv_pull_url（没有任何 FLV 直链时）
-            if (flvUrls.isEmpty()) {
+            if (flvLine.options.isEmpty()) {
                 JSONObject fmap = su.optJSONObject("flv_pull_url");
                 if (fmap != null) {
                     String[][] FLV_TIERS = {{"FULL_HD1", "蓝光"}, {"HD1", "超清"}, {"SD2", "高清"}, {"SD1", "标清"}};
-                    for (String[] mt : FLV_TIERS) {
-                        String flv = fmap.optString(mt[0], "");
-                        if (usableFlv(flv) && !flvUrls.contains(flv)) { flvUrls.add(flv); flvLabels.add(mt[1]); }
-                    }
+                    for (String[] mt : FLV_TIERS) Quality.add(flvLine, mt[1], fmap.optString(mt[0], ""));
                 }
             }
             // 兜底：stream_data 里没有 HLS 时，再从 hls_pull_url_map / hls_pull_url 找 HLS
-            if (hlsUrls.isEmpty()) {
+            if (hlsLine.options.isEmpty()) {
                 JSONObject map = su.optJSONObject("hls_pull_url_map");
                 if (map != null) {
-                    for (String[] mt : MAP_TIERS) {
-                        String hls = map.optString(mt[0], "");
-                        if (!usable(hls)) continue;
-                        boolean dup = false;
-                        for (String x : hlsUrls) if (x.equals(hls)) { dup = true; break; }
-                        if (dup) continue;
-                        hlsUrls.add(hls);
-                        hlsLabels.add(mt[1]);
-                    }
+                    for (String[] mt : MAP_TIERS) Quality.add(hlsLine, mt[1], map.optString(mt[0], ""));
                 }
-                String one = su.optString("hls_pull_url", "");
-                if (usable(one) && !hlsUrls.contains(one)) { hlsUrls.add(one); hlsLabels.add("直播"); }
+                Quality.add(hlsLine, "直播", su.optString("hls_pull_url", ""));
             }
-            urls.addAll(hlsUrls); labels.addAll(hlsLabels);
-            urls.addAll(flvUrls); labels.addAll(flvLabels);
-            if (urls.isEmpty()) continue;      // 没有 HLS 地址（纯 FLV / 下播 / 广告）→ 跳过
+            ArrayList<String> urls = new ArrayList<>();
+            ArrayList<String> labels = new ArrayList<>();
+            ArrayList<Quality.Line> qls = new ArrayList<>();
+            if (!hlsLine.options.isEmpty()) qls.add(hlsLine);
+            if (!flvLine.options.isEmpty()) qls.add(flvLine);
+            if (qls.isEmpty()) continue;      // 没有可用地址（下播 / 广告）→ 跳过
+            if (qls.size() == 1) qls.get(0).name = "线路一";
+            for (Quality.Line ql : qls) for (Quality.Option op : ql.options) {
+                if (!urls.contains(op.url)) { urls.add(op.url); labels.add(op.label); }
+            }
+            if (urls.isEmpty()) continue;
 
             Item it = new Item();
             it.platform = PLATFORM;
@@ -327,6 +319,7 @@ public class DouyinLiveApi {
                 for (int q = 0; q < labels.size(); q++) { if (q > 0) ql.append('\n'); ql.append(labels.get(q)); }
                 it.qualityList = ql.toString();
             }
+            it.lines = Quality.encode(qls);      // v6.3: 线路分组（线路一 / 线路二），组内已去重
             long viewers = o.optLong("user_count", 0);
             it.viewers = viewers > 0 ? fmt(viewers) + "人在看" : "";   // v3.4: shown above 很赞
             StringBuilder lb = new StringBuilder(labels.get(0));

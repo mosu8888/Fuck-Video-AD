@@ -274,6 +274,36 @@ public final class Cookies {
         return h;
     }
 
+    /**
+     * v6.3: 用户手动粘贴的 Cookie（浏览器里登录 X 后复制出来的 auth_token / ct0 那一串）。
+     * 只接受含登录字段的内容（X 必须有 auth_token）；其它平台的游客字段不会覆盖已有登录态。
+     * 返回保存后的 Cookie 头（无效时返回 ""）。
+     */
+    public static String saveText(Context ctx, String p, String raw) {
+        if (raw == null) return "";
+        String s = raw.trim();
+        if (s.toLowerCase().startsWith("cookie:")) s = s.substring(7).trim();
+        s = s.replace("\r", "").replace("\n", "; ").replace("\t", " ");
+        // 允许用户只粘了 "auth_token=...; ct0=..."，或从请求头里连名字带值一起复制
+        LinkedHashMap<String, String> parsed = parse(s);
+        LinkedHashMap<String, String> m = new LinkedHashMap<>();
+        for (Map.Entry<String, String> e : parsed.entrySet()) {
+            String k = e.getKey() == null ? "" : e.getKey().trim();
+            String v = e.getValue() == null ? "" : e.getValue().trim();
+            if (k.isEmpty() || v.isEmpty()) continue;
+            m.put(k, v);
+        }
+        if (m.isEmpty()) return "";
+        String h = join(m);
+        if (loginKeyFound(p, h) == null) return "";
+        Store st = Store.get(ctx);
+        if (st != null) st.setCookie(p, h);
+        if (DY.equals(p)) DyLogin.invalidate(ctx);
+        writeLog(ctx, p, h);
+        Diag.log("Cookies", "saveText " + p + " count=" + m.size() + " loggedIn=true");
+        return h;
+    }
+
     /** v5.0: the cookie NAMES the WebView holds right now (never values) — for the login-failure log. */
     public static String namesFromWeb(Context ctx, String p) {
         try {

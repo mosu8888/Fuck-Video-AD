@@ -128,6 +128,39 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
         try { if (prepared && !player.isPlaying()) player.start(); } catch (Throwable ignored) {}
     }
 
+    // ---- v6.3: state probes + recovery (used by FeedPage when the page/app comes back to the foreground) ----
+    public boolean hasPlayer() { return player != null; }
+    public boolean isPrepared() { return prepared; }
+    public boolean isPreparing() { return loading; }
+    public boolean hasSurface() { return surfaceReady; }
+    public boolean wantsPlay() { return wantPlay; }
+    public boolean hasSource() { return url != null && url.length() > 0; }
+    public int startPositionMs() { return startPosMs; }
+
+    /**
+     * v6.3: continue the CURRENT clip after the page/app came back to the foreground.
+     * - player alive + prepared   -> player.start() (keeps the position)
+     * - player gone / not ready   -> (re)build it at startPosMs (saved when the surface was destroyed)
+     * - prepare in flight / surface not back yet -> returns false now; onPrepared / onSurfaceTextureAvailable
+     *   will start it because wantPlay is left true.
+     */
+    public boolean recover() {
+        if (released || url == null) return false;
+        wantPlay = true;
+        if (player != null && prepared) {
+            try {
+                if (!player.isPlaying()) player.start();
+                return true;
+            } catch (Throwable t) {
+                try { player.start(); return true; } catch (Throwable ignored) {}
+            }
+        }
+        if (loading) return false;          // prepareAsync in flight -> onPrepared starts it (wantPlay=true)
+        if (!surfaceReady) return false;    // surface not back yet -> onSurfaceTextureAvailable starts it
+        startPlayer();
+        return true;
+    }
+
     public void pause() {
         wantPlay = false;
         try { if (player != null && prepared && player.isPlaying()) player.pause(); } catch (Throwable ignored) {}
@@ -182,6 +215,7 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
     /** v4.7: full teardown — only for stop(), surface loss and destroy(). */
     private void releasePlayer() {
         loading = false;
+        prepared = false;               // v6.3: a released player can never be 'prepared' (stale flag blocked surface rebuilds)
         resetAudioLevel(false);          // v6.0: release the enhancer together with the player
         final MediaPlayer p = player;
         player = null;
@@ -430,13 +464,20 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
         if (surface == null && surfaceTexture != null) {
             try { surface = new Surface(surfaceTexture); } catch (Throwable ignored) {}
         }
-        if (url != null && !prepared && !loading && wantPlay) startPlayer();
+        boolean start = url != null && !prepared && !loading && wantPlay;
+        try { com.sanhe.sv.diag.Diag.dlog("play", "surface", "available start=" + start + " hasUrl=" + (url != null) + " prepared=" + prepared + " loading=" + loading + " wantPlay=" + wantPlay + " startPos=" + startPosMs); } catch (Throwable ignored) {}
+        if (start) startPlayer();
         else applyCrop();
     }
 
     @Override public void onSurfaceTextureSizeChanged(SurfaceTexture surfaceTexture, int width, int height) { applyCrop(); }
 
     @Override public boolean onSurfaceTextureDestroyed(SurfaceTexture surfaceTexture) {
+        // v6.3: remember where the clip was so the rebuilt player resumes there (not from 0)
+        int keep = 0;
+        try { if (player != null && prepared) keep = player.getCurrentPosition(); } catch (Throwable ignored) {}
+        if (keep > 0) startPosMs = keep;
+        try { com.sanhe.sv.diag.Diag.dlog("play", "surface", "destroyed pos=" + keep + "ms startPos=" + startPosMs + " wantPlay=" + wantPlay + " loading=" + loading); } catch (Throwable ignored) {}
         surfaceReady = false;
         releasePlayer();
         return true;

@@ -34,6 +34,21 @@ public class MainActivity extends Activity implements FeedPage.Host {
     private static final String[] LABELS = com.sanhe.sv.auth.Cookies.SHOW_XHS
             ? new String[]{"小抖", "小快", "小B", "小红", "小博", "小X"} : new String[]{"小抖", "小快", "小B", "小博", "小X"};
     private static final int TAB_COUNT = PLATFORMS.length;
+    // v6.3: 底部图标行的显示顺序（只影响图标排列，不影响 PLATFORMS 下标 / 默认 tab / 各平台逻辑）
+    // 用户要求：把「抖音」图标和「B站」图标的位置对调，其余图标不动 -> 显示顺序 bv, ks, dy, wb, x(, xhs)
+    private static final int[] ORDER = buildOrder();
+    private static int[] buildOrder() {
+        int n = PLATFORMS.length;
+        int[] o = new int[n];
+        for (int i = 0; i < n; i++) o[i] = i;
+        int a = -1, b = -1;
+        for (int i = 0; i < n; i++) {
+            if ("dy".equals(PLATFORMS[i])) a = i;
+            if ("bv".equals(PLATFORMS[i])) b = i;
+        }
+        if (a >= 0 && b >= 0) { int t = o[a]; o[a] = o[b]; o[b] = t; }   // swap 抖音 <-> B站
+        return o;
+    }
 
     private final FeedPage[] pages = new FeedPage[TAB_COUNT];
     private FrameLayout bottomIcons;       // official Douyin / Kuaishou icons; v2.5: selected one centred, the other beside it
@@ -505,8 +520,9 @@ public class MainActivity extends Activity implements FeedPage.Host {
     /** v2.6: selected icon -> centre slot (1); the two others fill the left (0) then right (2) slot in platform order. */
     private int slotOf(int i) {
         if (i == cur) return 1;
+        // v6.3: 其余图标按 ORDER（显示顺序）依次填充槽位，而不是按 PLATFORMS 下标
         int n = 0;
-        for (int k = 0; k < i; k++) if (k != cur) n++;
+        for (int k : ORDER) { if (k == cur) continue; if (k == i) break; n++; }
         if (TAB_COUNT <= 3) return n == 0 ? 0 : 2;
         // v4.8: four tabs — the selected icon keeps slot 1, the others fill slots 0, 2, 3 in platform order
         // v6.2: 通用化（5 个 / 6 个 tab）：选中占 slot 1，其余依次填 0, 2, 3, 4, ...

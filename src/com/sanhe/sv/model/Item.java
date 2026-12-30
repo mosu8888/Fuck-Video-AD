@@ -25,6 +25,7 @@ public class Item {
     public String viewers = "";    // v3.4 live only: e.g. "2.3万人在看" (shown above 很赞)
     public String quality = "";    // v3.4 live only: e.g. "原画 1080P" (shown above 看直播/看视频)
     public String qualityList = ""; // v5.0 live only: "\n"-separated tier names matching playUrl + extra lines (for the quality switch)
+    public String lines = "";       // v6.3: quality lines JSON (see net.Quality) — 多条播放线路，每线路内已按清晰度去重
     // v3.3: search-result card info (B站 search list; not persisted)
     public int durationSec = 0;
     public long playCount = -1;
@@ -45,6 +46,7 @@ public class Item {
             o.put("commentCount", commentCount); o.put("topics", topics); o.put("xsecToken", xsecToken);
             o.put("extra", extra); o.put("badge", badge); o.put("viewers", viewers); o.put("quality", quality);
             if (qualityList != null && !qualityList.isEmpty()) o.put("qualityList", qualityList);
+            if (lines != null && !lines.isEmpty()) o.put("lines", lines);
             return o;
         } catch (Exception e) { return new JSONObject(); }
     }
@@ -54,7 +56,7 @@ public class Item {
         it.platform = o.optString("platform"); it.id = o.optString("id"); it.title = o.optString("title");
         it.author = o.optString("author"); it.playUrl = o.optString("playUrl"); it.coverUrl = o.optString("coverUrl"); it.avatarUrl = o.optString("avatarUrl"); it.authorId = o.optString("authorId");
         it.diggCount = o.optLong("diggCount", -1); it.commentCount = o.optLong("commentCount", -1);
-        it.topics = o.optString("topics"); it.xsecToken = o.optString("xsecToken"); it.extra = o.optString("extra"); it.badge = o.optString("badge"); it.viewers = o.optString("viewers"); it.quality = o.optString("quality"); it.qualityList = o.optString("qualityList");
+        it.topics = o.optString("topics"); it.xsecToken = o.optString("xsecToken"); it.extra = o.optString("extra"); it.badge = o.optString("badge"); it.viewers = o.optString("viewers"); it.quality = o.optString("quality"); it.qualityList = o.optString("qualityList"); it.lines = o.optString("lines");
         return it;
     }
 

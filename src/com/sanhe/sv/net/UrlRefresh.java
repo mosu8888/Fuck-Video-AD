@@ -79,6 +79,8 @@ public final class UrlRefresh {
     private static void copyLive(Item dst, Item src) {
         dst.playUrl = src.playUrl;
         dst.extra = src.extra;
+        dst.qualityList = src.qualityList;
+        dst.lines = src.lines;
         if (src.badge != null && !src.badge.isEmpty()) dst.badge = src.badge;
         if (src.viewers != null && !src.viewers.isEmpty()) dst.viewers = src.viewers;
         if (src.quality != null && !src.quality.isEmpty()) dst.quality = src.quality;
