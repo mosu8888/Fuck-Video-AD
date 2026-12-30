@@ -6,6 +6,7 @@ import com.sanhe.sv.model.Item;
 import com.sanhe.sv.net.DouyinApi;
 import com.sanhe.sv.net.KsApi;
 import com.sanhe.sv.net.MediaUrls;
+import com.sanhe.sv.net.UrlRefresh;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -97,6 +98,12 @@ public final class Prefetcher {
             if (!part.exists() || part.length() < MIN_PARTIAL) return null;
             return LocalStream.urlFor(dir, n);
         }
+    }
+
+    /** v3.5: the clip has a fresh link now — let the worker try it again. */
+    public void allowRetry(Item it) {
+        if (it == null) return;
+        synchronized (lock) { failed.remove(fileName(it)); }
     }
 
     /** Drops a cache file the player could not read, and remembers not to prefetch it again. */
@@ -225,6 +232,11 @@ public final class Prefetcher {
         final String name = fileName(it);
         final File part = new File(dir, name + ".part");
         final File out = new File(dir, name);
+        // v3.5: never download from an expired link — refresh it on this worker thread first
+        if (MediaUrls.isStale(it)) {
+            if (!UrlRefresh.fresh(it)) return false;
+            synchronized (lock) { MediaUrls.clearDirect(it); }
+        }
         List<String> urls = MediaUrls.candidates(it);
         if (urls.isEmpty()) return false;
         boolean dy = "dy".equals(it.platform);

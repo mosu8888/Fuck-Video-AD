@@ -43,9 +43,11 @@ import com.sanhe.sv.net.DouyinApi;
 import com.sanhe.sv.net.KsApi;
 import com.sanhe.sv.net.MediaUrls;
 import com.sanhe.sv.net.NetState;
+import com.sanhe.sv.net.UrlRefresh;
 
 import java.io.File;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -114,6 +116,9 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     private LinearLayout authorRow;
     private CircleImageView authorAvatar;
     private TextView titleView;
+    private boolean titleExpanded = false;          // v3.5: tapped open (whole caption) vs. folded to a few lines
+    private boolean titleScrollDrag = false;        // v3.5: dragging inside an unfolded caption that is taller than its cap
+    private float titleScrollStartY = 0, titleScrollLastY = 0;
     private TextView moreText;
     // v3.4: 很赞 / 评论 / 垃圾 / 我的 / 下载 all live on the root layer (likeBar, fixedBar, leftBar) and never move;
     // peekLikeBar is kept only for layout measurements and stays INVISIBLE.
@@ -134,7 +139,10 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     // v2.2 prefetch cache: next clips downloaded in the background, old ones deleted as we swipe on
     private Prefetcher prefetcher;
     private boolean playingCached = false;      // current clip is playing from the local prefetch file
-    private static final int AVATAR_DP = 26;
+    private static final int AVATAR_DP = 24;   // v3.5: avatar inside the 灵动岛 capsule
+    private static final int ISLAND_H_DP = 34; // v3.5: 灵动岛 capsule height (full round ends, radius = height / 2)
+    private static final int COL_ICON_DP = 26; // v3.5: side column glyph size (was 32dp)
+    private static final float COL_LABEL_SP = 10.5f;   // v3.5: side column caption size (was 12sp)
     private Item pendingDl = null;              // clip waiting for the storage permission (Android 9 and older)
     private static final int REQ_STORAGE = 41;
     private View frameMask;      // black overlay between the video surface and the cover: hides the previous clip until the new one paints
@@ -157,6 +165,12 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     private Runnable watchdog;
     private long watchdogDeadline = 0;
     private final HashSet<String> badKeys = new HashSet<>();   // clips that failed to start; never replayed
+    // v3.5: expired-link recovery (403/404, player error, stream cut -> new link, resume where it stopped)
+    private static final int MAX_URL_RETRIES = 3;              // link refreshes per clip before giving up
+    private final HashMap<String, Integer> urlRetries = new HashMap<>();
+    private boolean refreshing = false;                        // a link refresh for showingKey is in flight
+    private int resumeMs = 0;                                  // position the next setSource should start from
+    private int lastPosMs = 0;                                 // last playback position reported by the ticker
     private int skipGuard = 0;
     private ConnectivityManager.NetworkCallback netCb;
     private boolean netWatching = false;
@@ -356,17 +370,50 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         return v;
     }
 
-    /** [avatar] [author name] on one line. */
+    /**
+     * v3.5: 灵动岛-style chip at the top centre: a solid black capsule with fully rounded ends,
+     * [round avatar] + [white author name] inside. Replaces the old outlined author pill.
+     */
     private LinearLayout makeAuthorRow(Context c, CircleImageView avatar, TextView name) {
         LinearLayout row = new LinearLayout(c);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setBackground(frameBox(14));            // v3.3: hairline frame hugging the author pill
-        row.setPadding(dp(10), dp(5), dp(12), dp(5));
+        row.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable g = new GradientDrawable();
+        g.setShape(GradientDrawable.RECTANGLE);
+        g.setColor(0xF5000000);                       // near-opaque black
+        g.setCornerRadius(dp(ISLAND_H_DP) / 2f);      // pill: radius = half the height
+        g.setStroke(Math.max(1, dp(0.8f)), 0x1FFFFFFF);   // faint rim so it reads on pure black frames
+        row.setBackground(g);
+        row.setClipToOutline(true);
+        row.setMinimumWidth(dp(84));
+        // top line: [round avatar] + [white author name]
+        LinearLayout line = new LinearLayout(c);
+        line.setOrientation(LinearLayout.HORIZONTAL);
+        line.setGravity(Gravity.CENTER_VERTICAL);
+        line.setPadding(dp(5), 0, dp(13), 0);
         LinearLayout.LayoutParams avp = new LinearLayout.LayoutParams(dp(AVATAR_DP), dp(AVATAR_DP));
         avp.rightMargin = dp(7);
-        row.addView(avatar, avp);
-        row.addView(name, new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
+        line.addView(avatar, avp);
+        line.addView(name, new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
+        row.addView(line, new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(ISLAND_H_DP - 3)));
+        // v3.5: playback progress line inside the capsule, hugging its bottom edge, exactly as wide as the name
+        FrameLayout bar = new FrameLayout(c);
+        GradientDrawable trackBg = new GradientDrawable();
+        trackBg.setColor(0x55FFFFFF); trackBg.setCornerRadius(dp(1.5f));
+        bar.setBackground(trackBg);
+        bar.setClipToOutline(true);
+        View fill = new View(c);
+        GradientDrawable fillBg = new GradientDrawable();
+        fillBg.setColor(0xFFFFFFFF); fillBg.setCornerRadius(dp(1.5f));
+        fill.setBackground(fillBg);
+        LayoutParams flp = new LayoutParams(0, LayoutParams.MATCH_PARENT);
+        flp.gravity = Gravity.START | Gravity.CENTER_VERTICAL;
+        bar.addView(fill, flp);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(dp(40), dp(2.5f));
+        blp.leftMargin = dp(5 + AVATAR_DP + 7);
+        blp.bottomMargin = dp(0.5f);
+        bar.setVisibility(INVISIBLE);
+        row.addView(bar, blp);
+        row.setTag(new Object[] { bar, fill, name });
         return row;
     }
 
@@ -416,15 +463,14 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
 
         peekAuthor = new TextView(c);
         peekAuthor.setTextColor(AUTHOR_TEXT);
-        peekAuthor.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+        peekAuthor.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);   // v3.5: 灵动岛 label
         peekAuthor.setSingleLine(true);
         peekAuthor.setEllipsize(android.text.TextUtils.TruncateAt.END);
         peekAuthor.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
-        peekAuthor.setPadding(dp(4), dp(5), dp(8), dp(5));
-        peekAuthor.setShadowLayer(dp(3.5f), 0f, dp(1), 0xF0000000);
+        peekAuthor.setPadding(0, 0, 0, 0);
         peekAvatar = makeAvatar(c);
         peekAuthorRow = makeAuthorRow(c, peekAvatar, peekAuthor);
-        FrameLayout.LayoutParams palp = new FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+        FrameLayout.LayoutParams palp = new FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(ISLAND_H_DP));
         palp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
         palp.topMargin = dp(56);
         peekLayer.addView(peekAuthorRow, palp);
@@ -436,11 +482,12 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         peekTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
         peekTitle.setLineSpacing(dp(2), 1f);
         peekTitle.setPadding(dp(8), dp(5), dp(8), dp(5));
+        peekTitle.setGravity(Gravity.CENTER_HORIZONTAL);   // v3.5: mirrored with titleView
         peekTitle.setShadowLayer(dp(3f), 0f, dp(1), 0xF0000000);
         peekTitle.setBackground(frameBox(12));      // v3.2 hairline frame
         FrameLayout.LayoutParams ptl = new FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
-        ptl.gravity = Gravity.BOTTOM | Gravity.START;
-        ptl.leftMargin = dp(14); ptl.rightMargin = dp(86); ptl.bottomMargin = dp(30);
+        ptl.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;   // v3.5: centred, equal margins left / right
+        ptl.leftMargin = dp(80); ptl.rightMargin = dp(80); ptl.bottomMargin = dp(30);
         peekLayer.addView(peekTitle, ptl);
 
         peekHint = new TextView(c);
@@ -527,7 +574,8 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
                         startUrl(urlCandidates.get(urlIdx));
                         return;
                     }
-                    // every quality tier failed: treat like a 20 s stall -> toast + skip to the next clip
+                    // every quality tier failed: the link has most likely expired (403/404) -> refresh it and
+                    // resume from the last position; only a clip that keeps failing gets toasted and skipped
                     frameShown = false; buffering = false; videoError = false;
                     updateLoadingBadge();
                     notifyOrientation();
@@ -543,11 +591,13 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
                 final String keyAtEnd = showingKey;
                 main.post(new Runnable() { @Override public void run() {
                     if (!liveMode || keyAtEnd == null || !keyAtEnd.equals(showingKey) || !visible) return;
-                    skipToNextRoom(keyAtEnd);
+                    frameShown = false; buffering = false;       // v3.5: the room's stream cut mid-way
+                    if (!tryRefresh(keyAtEnd)) skipToNextRoom(keyAtEnd);   // fresh link first, otherwise next room
                 }});
             }
             @Override public void onFirstFrame() {
                 frameShown = true; buffering = false; videoError = false;
+                resumeMs = 0;                                // v3.5: the resumed position has been reached
                 cancelWatchdog();
                 if (visible) notifyOrientation();
                 frameMask.setVisibility(GONE);
@@ -562,23 +612,24 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             int dur = video.getDurationMs();
             if (dur <= 0) return;
             int pos = video.getPositionMs();
+            if (pos > 0) lastPosMs = pos;          // v3.5: remembered so an expired link can resume here
             setProgress((int) (1000L * pos / dur));
         }});
 
         // author: horizontally centred near the top, inside a translucent rounded box that hugs its text
         authorView = new TextView(c);
         authorView.setTextColor(AUTHOR_TEXT);
-        authorView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+        authorView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);   // v3.5: 灵动岛 label
         authorView.setSingleLine(true);
         authorView.setEllipsize(android.text.TextUtils.TruncateAt.END);
         authorView.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
-        authorView.setPadding(dp(4), dp(5), dp(8), dp(5));
-        authorView.setShadowLayer(dp(3.5f), 0f, dp(1), 0xF0000000);
+        authorView.setPadding(0, 0, 0, 0);
         authorAvatar = makeAvatar(c);
         authorRow = makeAuthorRow(c, authorAvatar, authorView);
+        { Object[] t = (Object[]) authorRow.getTag(); progressTrack = (FrameLayout) t[0]; progressFill = (View) t[1]; }
         authorRow.setClickable(true);
         authorRow.setOnClickListener(new OnClickListener() { @Override public void onClick(View v) { openAuthor(); } });
-        LayoutParams alp = new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+        LayoutParams alp = new LayoutParams(LayoutParams.WRAP_CONTENT, dp(ISLAND_H_DP));
         alp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
         alp.topMargin = dp(8);
         alp.leftMargin = dp(20); alp.rightMargin = dp(20);
@@ -596,28 +647,11 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         titleView.setShadowLayer(dp(3f), 0f, dp(1), 0xF0000000);
         titleView.setBackground(frameBox(12));      // v3.2 hairline frame
         LayoutParams tlp = new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
-        tlp.gravity = Gravity.BOTTOM | Gravity.START;
-        tlp.leftMargin = dp(14); tlp.rightMargin = dp(86); tlp.bottomMargin = dp(34) + dp(74);
+        // v3.5: the title box is centred on the screen with equal margins left / right (was pinned to the left margin)
+        tlp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+        tlp.leftMargin = dp(80); tlp.rightMargin = dp(80); tlp.bottomMargin = dp(34) + dp(74);
         content.addView(titleView, tlp);
 
-        // playback progress (v2.3): long hairline centred above the home gesture bar, directly under the
-        // centred 抖音/快手 icons; left end = title's left edge, right end = right edge of the action column.
-        progressTrack = new FrameLayout(c);
-        GradientDrawable trackBg = new GradientDrawable();
-        trackBg.setColor(0x55FFFFFF); trackBg.setCornerRadius(dp(2));
-        progressTrack.setBackground(trackBg);
-        progressTrack.setClipToOutline(true);
-        LayoutParams prlp = new LayoutParams(LayoutParams.MATCH_PARENT, dp(4));
-        prlp.gravity = Gravity.BOTTOM | Gravity.START;
-        prlp.leftMargin = dp(14); prlp.rightMargin = dp(4); prlp.bottomMargin = dp(10);
-        content.addView(progressTrack, prlp);
-        progressFill = new View(c);
-        GradientDrawable fillBg = new GradientDrawable();
-        fillBg.setColor(0xFFFFFFFF); fillBg.setCornerRadius(dp(2));
-        progressFill.setBackground(fillBg);
-        LayoutParams flp = new LayoutParams(0, LayoutParams.MATCH_PARENT);
-        flp.gravity = Gravity.START | Gravity.CENTER_VERTICAL;
-        progressTrack.addView(progressFill, flp);
 
 
         // small transient status at bottom centre ("正在加载更多…")
@@ -681,7 +715,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         downloadIcon = addCell(leftBar, IconView.DOWNLOAD, "下载", new OnClickListener() { @Override public void onClick(View v) { doDownload(); } });
         downloadCellL = (LinearLayout) downloadIcon.getParent();
         leftBar.setBackground(frameBox(14));        // v3.3 hairline frame around 我的 / 下载
-        leftBar.setPadding(dp(2), dp(4), dp(2), dp(4));
+        leftBar.setPadding(dp(2), dp(2), dp(2), dp(2));        // v3.5: tighter frame padding
         LayoutParams llp = new LayoutParams(dp(64), LayoutParams.WRAP_CONTENT);
         llp.gravity = Gravity.BOTTOM | Gravity.START;
         llp.leftMargin = dp(4); llp.bottomMargin = dp(28);
@@ -822,18 +856,18 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         LinearLayout cell = new LinearLayout(getContext());
         cell.setOrientation(LinearLayout.VERTICAL);
         cell.setGravity(Gravity.CENTER_HORIZONTAL);
-        cell.setPadding(dp(6), dp(9), dp(6), dp(9));
+        cell.setPadding(dp(6), dp(4), dp(6), dp(4));            // v3.5: 4dp top/bottom so the column reads as one tight stack (was 9 -> 6 -> 4)
         IconView icon = new IconView(getContext(), type);
-        cell.addView(icon, new LinearLayout.LayoutParams(dp(32), dp(32)));
+        cell.addView(icon, new LinearLayout.LayoutParams(dp(COL_ICON_DP), dp(COL_ICON_DP)));   // v3.5: 26dp (was 32dp)
         // white label with a soft dark shadow: stays legible over bright frames
         TextView tv = new TextView(getContext());
         tv.setText(label);
         tv.setTextColor(Color.WHITE);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, COL_LABEL_SP);   // v3.5: 10.5sp (was 12sp)
         tv.setGravity(Gravity.CENTER);
         tv.setShadowLayer(dp(2.8f), 0f, dp(1), 0xE6000000);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
-        lp.topMargin = dp(3);
+        lp.topMargin = dp(1);                                    // v3.5: label hugged to its icon
         cell.addView(tv, lp);
         if (l != null) {                         // display-only cells (neighbour preview) take no clicks
             cell.setClickable(true);
@@ -913,7 +947,11 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         alp.leftMargin = left + dp(20); alp.rightMargin = right + dp(20);
         authorRow.setLayoutParams(alp);
 
-        int barBottom = bottom + dp(land ? 10 : 26);
+        // v3.5: the left / right button columns are lifted so their rounded frames end 14dp ABOVE the bottom
+        // bar frame (they never cross it any more). bottomReserve = distance from the bottom inset to the
+        // top edge of the bar frame (set by the host). Landscape (bar hidden) keeps the old edge gap.
+        int barTop = (!land && bottomReserve > 0) ? bottom + bottomReserve : -1;
+        int barBottom = barTop > 0 ? barTop + dp(14) : bottom + dp(land ? 10 : 26);
         LayoutParams frlp = (LayoutParams) fixedBar.getLayoutParams();
         frlp.bottomMargin = barBottom;
         frlp.rightMargin = right + dp(4);
@@ -971,15 +1009,8 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         tlp.leftMargin = left + dp(80);
         tlp.rightMargin = right + dp(80);
         titleView.setLayoutParams(tlp);
-        titleView.setMaxLines(land ? 3 : 4);
+        applyTitleState();
 
-        // progress bar: under the centred platform icons, above the home / gesture bar
-        LayoutParams prlp = (LayoutParams) progressTrack.getLayoutParams();
-        prlp.gravity = Gravity.BOTTOM | Gravity.START;
-        prlp.leftMargin = left + dp(14);         // left end = title's left edge
-        prlp.rightMargin = right + dp(4);        // right end = right edge of the action column
-        prlp.bottomMargin = bottom + dp(land ? 6 : 10);
-        progressTrack.setLayoutParams(prlp);
 
         LayoutParams mlp = (LayoutParams) moreText.getLayoutParams();
         mlp.bottomMargin = bottom + dp(land ? 16 : 22);
@@ -1026,9 +1057,9 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     private void applyCompactBar(boolean compact) {
         if (compact == compactBar) return;
         compactBar = compact;
-        int iconPx = dp(compact ? 25 : 32);
-        int padV = dp(compact ? 4 : 9);
-        float labelSp = compact ? 10.5f : 12f;
+        int iconPx = dp(compact ? 21 : COL_ICON_DP);     // v3.5: base 26dp, compact landscape 21dp
+        int padV = dp(compact ? 2 : 4);                       // v3.5: 4dp cell padding (compact 2dp)
+        float labelSp = compact ? 9.5f : COL_LABEL_SP;
         for (int i = 0; i < cells.size(); i++) {
             LinearLayout cell = cells.get(i);
             cell.setPadding(dp(6), padV, dp(6), padV);
@@ -1039,7 +1070,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             TextView tv = (TextView) cell.getChildAt(1);
             tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, labelSp);
             LinearLayout.LayoutParams tlp = (LinearLayout.LayoutParams) tv.getLayoutParams();
-            tlp.topMargin = dp(compact ? 1 : 3);
+            tlp.topMargin = dp(1);
             tv.setLayoutParams(tlp);
         }
     }
@@ -1050,7 +1081,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         if (w <= 0) return;
         int authorMax = Math.max(dp(120), w - dp(40));
         int titleMax = Math.max(dp(120), w - leftInset - rightInset - dp(160));   // v3.3: 80dp clear on both sides
-        int nameMax = Math.max(dp(60), authorMax - dp(38) - dp(AVATAR_DP) - dp(11));   // v3.2: room for the frame padding
+        int nameMax = Math.max(dp(60), authorMax - dp(52) - dp(AVATAR_DP));   // v3.5: capsule padding 5+13, avatar gap 7, 1dp slack
         authorView.setMaxWidth(nameMax);
         titleView.setMaxWidth(titleMax - dp(16));
         peekAuthor.setMaxWidth(nameMax);
@@ -1070,10 +1101,21 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
 
     // ---------------- playback progress ----------------
     /** Called from the player about every 200 ms. */
+    /** v3.5: the bar lives inside the author capsule -> exactly as wide as the author name. */
+    private void syncProgressWidth() {
+        if (progressTrack == null || authorRow == null || authorView == null) return;
+        int nw = authorView.getWidth();
+        if (nw <= 0) return;
+        LayoutParams lp = (LayoutParams) progressTrack.getLayoutParams();
+        if (lp != null && lp.width != nw) { lp.width = nw; progressTrack.setLayoutParams(lp); }
+    }
+
     private void updateProgressUi() {
         if (progressFill == null || progressTrack == null) return;
         boolean has = mgr != null && mgr.current() != null && !liveMode;      // v3.2: live has no progress bar
-        progressTrack.setVisibility(landscapeNow ? GONE : (has ? VISIBLE : INVISIBLE));   // v2.5: hidden sideways
+        progressTrack.setVisibility(landscapeNow || !has ? INVISIBLE : VISIBLE);   // v2.5: hidden sideways
+        if (landscapeNow || !has) return;
+        syncProgressWidth();
         int trackW = progressTrack.getWidth();
         if (trackW <= 0) return;                 // not laid out yet: onSizeChanged posts another update
         int fill = (int) (trackW * (progressPct / 1000f) + 0.5f);
@@ -1090,7 +1132,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         if (pct > 1000) pct = 1000;
         progressPct = pct;
         if (progressTrack != null) {
-            if (!landscapeNow) progressTrack.setVisibility(VISIBLE);
+            if (!landscapeNow) { progressTrack.setVisibility(VISIBLE); syncProgressWidth(); }
             int trackW = progressTrack.getWidth();
             if (trackW > 0) {
             int fill = (int) (trackW * (progressPct / 1000f) + 0.5f);
@@ -1477,9 +1519,74 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         main.postDelayed(r, liveMode ? LIVE_WATCHDOG_MS : WATCHDOG_MS);
     }
 
-    /** 20 s passed without a first frame: tell the viewer and move on to the next clip. */
+    // ---------------- v3.5: expired link -> fresh link, resume at the same spot ----------------
+
+    /** Where to pick up when a link is refreshed: only mid-clip (past 1.5 s, at least 1 s before the end). */
+    private int resumePosition() {
+        if (liveMode) return 0;
+        int pos = lastPosMs;
+        if (pos < 1500) return 0;
+        int dur = video.getDurationMs();
+        if (dur > 0 && pos > dur - 1000) return 0;
+        return pos;
+    }
+
+    /** Tries to give the clip a fresh link. Returns true when a refresh is running (or already was). */
+    private boolean tryRefresh(final String key) {
+        if (key == null || !key.equals(showingKey)) return false;
+        if (refreshing) { armWatchdog(); return true; }
+        Integer used = urlRetries.get(key);
+        if (used != null && used >= MAX_URL_RETRIES) return false;
+        urlRetries.put(key, used == null ? 1 : used + 1);
+        refreshAndStart(key, resumePosition());
+        return true;
+    }
+
+    /** Refreshes the link on a worker thread, then restarts the player from resumeAt (0 = from the top). */
+    private void refreshAndStart(final String key, final int resumeAt) {
+        final Item cur = mgr.current();
+        if (cur == null || key == null || !key.equals(showingKey)) return;
+        refreshing = true;
+        frameShown = false; buffering = false; videoError = false;
+        frameMask.setVisibility(VISIBLE);
+        updateLoadingBadge();
+        notifyOrientation();
+        armWatchdog();
+        new Thread(new Runnable() { @Override public void run() {
+            final boolean ok = UrlRefresh.fresh(cur);
+            main.post(new Runnable() { @Override public void run() {
+                refreshing = false;
+                if (showingKey == null || !key.equals(showingKey)) return;
+                if (!ok) { failedRefresh(key); return; }
+                if (prefetcher != null) prefetcher.allowRetry(cur);
+                urlCandidates = liveMode ? MediaUrls.candidates(cur) : MediaUrls.playOrder(cur);
+                urlIdx = 0;
+                resumeMs = liveMode ? 0 : resumeAt;
+                lastPosMs = resumeMs;
+                if (urlCandidates.isEmpty()) { failedRefresh(key); return; }
+                startUrl(urlCandidates.get(0));
+                armWatchdog();
+            }});
+        }}, "url-refresh").start();
+    }
+
+    private void failedRefresh(final String key) {
+        if (showingKey == null || !key.equals(showingKey)) return;
+        if (liveMode) { skipToNextRoom(key); return; }
+        giveUpClip(key);
+    }
+
+    /** 20 s passed without a first frame (or every tier failed): refresh the link, or move on to the next clip. */
     private void onClipUnplayable(final String key) {
         if (showingKey == null || !key.equals(showingKey) || frameShown) return;
+        if (tryRefresh(key)) return;                       // v3.5: expired link -> new link, resume at the same spot
+        giveUpClip(key);
+    }
+
+    /** No fresh link could be had: drop the clip and glide on to the next one. */
+    private void giveUpClip(final String key) {
+        if (showingKey == null || !key.equals(showingKey)) return;
+        resumeMs = 0; lastPosMs = 0;
         badKeys.add(key);
         Item cur = mgr.current();
         if (cur != null && prefetcher != null) prefetcher.invalidate(cur);   // drop a bad prefetched file if any
@@ -1602,12 +1709,61 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         return true;
     }
 
+    /**
+     * v3.5: folded = at most 4 lines with an ellipsis; unfolded = every line, box grows upwards
+     * (same width, still clear of both side columns) up to ~60% of the screen and never touching
+     * the author capsule. Anything taller than that cap can be dragged.
+     */
+    private void applyTitleState() {
+        if (titleView == null) return;
+        boolean land = landscapeNow;
+        if (land) titleExpanded = false;
+        int w = contentW > 0 ? contentW : getWidth();
+        int titleMax = w > 0 ? Math.max(dp(120), w - leftInset - rightInset - dp(160)) : 0;
+        if (!titleExpanded) {
+            titleView.setMaxHeight(Integer.MAX_VALUE);
+            if (titleMax > 0) titleView.setMaxWidth(titleMax - dp(16));
+            titleView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            titleView.setMaxLines(land ? 3 : 4);
+            titleView.scrollTo(0, 0);
+            titleScrollDrag = false;
+            return;
+        }
+        int maxH = (int) (getHeight() * 0.60f);
+        if (authorRow != null && authorRow.getVisibility() == VISIBLE && authorRow.getBottom() > 0 && titleView.getBottom() > 0) {
+            int room = titleView.getBottom() - authorRow.getBottom() - dp(8);
+            if (room > dp(80)) maxH = Math.min(maxH, room);
+        }
+        int lineH = Math.max(1, titleView.getLineHeight());
+        int textRoom = Math.max(lineH, maxH - titleView.getPaddingTop() - titleView.getPaddingBottom());
+        if (titleMax > 0) titleView.setMaxWidth(titleMax - dp(16));
+        titleView.setMaxHeight(maxH);
+        titleView.setEllipsize(null);
+        titleView.setMaxLines(Math.max(4, textRoom / lineH));
+        titleView.scrollTo(0, 0);
+    }
+
+    private boolean titleCanScroll() {
+        return titleExpanded && titleView != null && titleView.getVisibility() == VISIBLE
+                && (titleView.getLayout() != null && titleView.getLayout().getHeight() > titleView.getHeight());
+    }
+
+    /** v3.5: single tap on the caption unfolds it / folds it back. */
+    private void toggleTitleExpand() {
+        if (!titleHasText || landscapeNow || titleView == null) return;
+        titleExpanded = !titleExpanded;
+        applyTitleState();
+        try { performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP); } catch (Throwable ignored) {}
+    }
+
     /** v3.4: set the title; an empty title hides the whole box (text + hairline frame). */
     private void setTitleText(String t) {
         String v = t == null ? "" : t.trim();
         titleHasText = !blankTitle(v);
+        titleExpanded = false;
         titleView.setText(titleHasText ? v : "");
         titleView.setVisibility(landscapeNow || !titleHasText ? GONE : VISIBLE);
+        applyTitleState();
     }
 
     private void setPeekTitleText(String t) {
@@ -1680,6 +1836,20 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         // server straight out of the .part file (same download feeds playback, no second fetch).
         String partial = (cached == null && prefetcher != null) ? prefetcher.streamUrl(it) : null;
         playingCached = cached != null || partial != null;
+        resumeMs = 0; lastPosMs = 0;
+        // v3.5: the link we are about to hand to the player has expired (or is about to): ask for a fresh
+        // one first instead of waiting for the 403 to come back as a playback error
+        if (!playingCached && !refreshing && MediaUrls.isStale(it)) {
+            video.setLooping(!liveMode);
+            frameMask.setVisibility(VISIBLE);
+            updateZoomUi();
+            refreshPrefetch();
+            Integer used = urlRetries.get(showingKey);
+            if (used != null && used >= MAX_URL_RETRIES) { giveUpClip(showingKey); return; }
+            urlRetries.put(showingKey, used == null ? 1 : used + 1);
+            refreshAndStart(showingKey, 0);
+            return;
+        }
         String first;
         if (cached != null) {
             first = "file://" + cached.getAbsolutePath();   // prefetched earlier: opens from disk
@@ -1703,6 +1873,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         playingCached = false;
         frameMask.setVisibility(VISIBLE);
         moreText.setVisibility(GONE);
+        video.setStartPositionMs(resumeMs);          // v3.5: resume position (0 for a normal start)
         video.setSource(url, videoHeaders());
         if (visible && !userPaused && !blocked()) video.play();
         updateLoadingBadge();
@@ -2028,12 +2199,24 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             downX = e.getX(); downY = e.getY(); downT = System.currentTimeMillis();
             dragging = false;
             pendingAdvance = false;
+            titleScrollDrag = false;
+            if (titleCanScroll() && pointIn(titleView, downX, downY)) {   // v3.5: drag inside a very long unfolded caption
+                titleScrollDrag = true;
+                titleScrollStartY = downY;
+                titleScrollLastY = downY;
+            }
             if (vt == null) vt = VelocityTracker.obtain();
             vt.clear();
             vt.addMovement(e);
             return true;
         }
         if (action == MotionEvent.ACTION_MOVE) {
+            if (titleScrollDrag) {
+                float ny = e.getY();
+                titleView.scrollBy(0, Math.round(titleScrollLastY - ny));
+                titleScrollLastY = ny;
+                return true;
+            }
             if (vt != null) vt.addMovement(e);
             if (animating) return true;
             float dx = e.getX() - downX, dy = e.getY() - downY;
@@ -2048,6 +2231,12 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
             float dx = e.getX() - downX, dy = e.getY() - downY;
             long dt = System.currentTimeMillis() - downT;
+            if (titleScrollDrag) {
+                titleScrollDrag = false;
+                if (vt != null) { try { vt.recycle(); } catch (Throwable ignored) {} vt = null; }
+                if (action == MotionEvent.ACTION_UP && Math.abs(dy) < touchSlop && dt < 350) toggleTitleExpand();
+                return true;
+            }
             float vy = 0;
             if (vt != null) {
                 vt.addMovement(e);
@@ -2061,7 +2250,9 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
                 if (action == MotionEvent.ACTION_CANCEL) springBack(); else settle(vy);
             } else if (action == MotionEvent.ACTION_UP) {
                 if (Math.abs(dx) < touchSlop && Math.abs(dy) < touchSlop && dt < 350) {
-                    if (mgr.current() != null) togglePause();
+                    if (titleView != null && titleView.getVisibility() == VISIBLE && pointIn(titleView, e.getX(), e.getY())) {
+                        toggleTitleExpand();               // v3.5: tap the caption → unfold / fold it (never a pause tap)
+                    } else if (mgr.current() != null) togglePause();
                 }
             }
             return true;

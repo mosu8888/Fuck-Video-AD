@@ -34,6 +34,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
     private final FeedPage[] pages = new FeedPage[TAB_COUNT];
     private FrameLayout bottomIcons;       // official Douyin / Kuaishou icons; v2.5: selected one centred, the other beside it
     private final ImageView[] iconViews = new ImageView[TAB_COUNT];
+    private final ImageView[] ringViews = new ImageView[TAB_COUNT];   // v3.5: highlight ring sits behind / outside the selected icon
     // v2.5 smooth switcher state: the two icons keep fixed slots (抖音 left, 快手 right) and the
     // selected one is translated to the centre slot; everything (position, alpha, scale, ring) is
     // driven by one animator so both icons glide together instead of jumping.
@@ -45,11 +46,15 @@ public class MainActivity extends Activity implements FeedPage.Host {
     private android.animation.ValueAnimator iconAnim;
     private static final long ICON_ANIM_MS = 280;
     private static final float ICON_IDLE_ALPHA = 0.5f;
-    private static final float ICON_IDLE_SCALE = 0.86f;
+    private static final float ICON_IDLE_SCALE = 1f;     // v3.5: all three icons keep the same square size (no shrink on the side slots)
     private static final int ICON_DP = 46;
     private static final int CELL_DP = ICON_DP + 20;       // icon slot: icon (46dp) + 10dp side margins
+    private static final int BAR_VPAD_DP = 6;             // v3.5: equal air above / below the icons inside the bar frame
+    private static final int BAR_H_DP = ICON_DP + BAR_VPAD_DP * 2;   // 58dp tall bottom bar: 46dp icon + 6dp top + 6dp bottom
+    private static final int RING_EXPAND_DP = 4;          // v3.5: selected highlight ring is drawn 4dp OUTSIDE the 46dp icon square
+    private static final int RING_DP = ICON_DP + RING_EXPAND_DP * 2;
     private static final int ICON_BOTTOM_GAP_DP = 22;   // icons sit above the progress bar (10dp gap + 4dp bar + 8dp to the nav bar)
-    private static final int ICON_RESERVE_DP = ICON_DP + ICON_BOTTOM_GAP_DP + 6;   // space reserved for the icons + progress bar
+    private static final int ICON_RESERVE_DP = BAR_H_DP + ICON_BOTTOM_GAP_DP;   // v3.5: space reserved above the bottom inset (= top edge of the bar frame)
     private FrameLayout host;
     private ImageView searchBtn;
     private FrameLayout rootView;
@@ -94,6 +99,20 @@ public class MainActivity extends Activity implements FeedPage.Host {
         // v3.2: quiet hairline frame around the whole bottom tab row (three platform icons)
         bottomIcons.setBackground(FeedPage.frameBox(20, getResources().getDisplayMetrics().density));
         final int[] iconRes = {R.drawable.ic_tab_douyin, R.drawable.ic_tab_kuaishou, R.drawable.ic_tab_bilibili};
+        // v3.5: three identical 46dp squares on one baseline (vertically centred in the 58dp bar), the
+        // selected one gets a white ring drawn 4dp outside its square (same square size, never scaled).
+        for (int i = 0; i < TAB_COUNT; i++) {
+            GradientDrawable ring = iconRing();
+            ring.setAlpha(0);
+            iconRings[i] = ring;
+            ImageView rv = new ImageView(this);
+            rv.setBackground(ring);
+            rv.setClickable(false);
+            FrameLayout.LayoutParams rlp = new FrameLayout.LayoutParams(dp(RING_DP), dp(RING_DP), Gravity.CENTER_VERTICAL);
+            rlp.leftMargin = dp(10 - RING_EXPAND_DP);
+            bottomIcons.addView(rv, rlp);
+            ringViews[i] = rv;
+        }
         for (int i = 0; i < TAB_COUNT; i++) {
             final int idx = i;
             ImageView iv = new ImageView(this);
@@ -104,14 +123,9 @@ public class MainActivity extends Activity implements FeedPage.Host {
             iv.setClickable(true);
             iv.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { select(idx); } });
             // v2.6: every icon lives in slot 0 as its base position and is translated to its slot
-            FrameLayout.LayoutParams ilp = new FrameLayout.LayoutParams(dp(ICON_DP), dp(ICON_DP));
+            FrameLayout.LayoutParams ilp = new FrameLayout.LayoutParams(dp(ICON_DP), dp(ICON_DP), Gravity.CENTER_VERTICAL);
             ilp.leftMargin = dp(10);
             bottomIcons.addView(iv, ilp);
-            iconViews[i] = iv;
-            GradientDrawable ring = iconRing();
-            ring.setAlpha(0);
-            iconRings[i] = ring;
-            iv.setBackground(ring);
             iconViews[i] = iv;
         }
         // opening state (no animation): selected icon centred and bright, the others dimmed on either side
@@ -120,34 +134,32 @@ public class MainActivity extends Activity implements FeedPage.Host {
             boolean sel = i == 0;
             iconTx[i] = targetTx(i);
             iconAlpha[i] = sel ? 1f : ICON_IDLE_ALPHA;
-            iconScale[i] = sel ? 1f : ICON_IDLE_SCALE;
+            iconScale[i] = 1f;
             iconRingA[i] = sel ? 1f : 0f;
         }
         for (int i = 0; i < TAB_COUNT; i++) {
             if (iconViews[i] == null) continue;
             iconViews[i].setTranslationX(iconTx[i]);
             iconViews[i].setAlpha(iconAlpha[i]);
-            iconViews[i].setScaleX(iconScale[i]); iconViews[i].setScaleY(iconScale[i]);
+            if (ringViews[i] != null) ringViews[i].setTranslationX(iconTx[i]);
             if (iconRings[i] != null) iconRings[i].setAlpha(Math.round(iconRingA[i] * 255));
         }
         // v2.9: the loading spinner is drawn on the selected (centre) icon slot of the bottom row, on top of the icons
         tabSpinner = new SpinnerView(this);
         tabSpinner.setClickable(false);
         tabSpinner.setVisibility(View.GONE);
-        FrameLayout.LayoutParams splp = new FrameLayout.LayoutParams(dp(ICON_DP), dp(ICON_DP));
-        splp.gravity = Gravity.CENTER_HORIZONTAL;
+        FrameLayout.LayoutParams splp = new FrameLayout.LayoutParams(dp(ICON_DP), dp(ICON_DP), Gravity.CENTER);
         bottomIcons.addView(tabSpinner, splp);
 
         // v3.0: pause mark on the same selected-icon slot (dark translucent disc + two white bars)
         tabPaused = new PauseBadge(this);
         tabPaused.setClickable(false);
         tabPaused.setVisibility(View.GONE);
-        FrameLayout.LayoutParams pplp = new FrameLayout.LayoutParams(dp(ICON_DP), dp(ICON_DP));
-        pplp.gravity = Gravity.CENTER_HORIZONTAL;
+        FrameLayout.LayoutParams pplp = new FrameLayout.LayoutParams(dp(ICON_DP), dp(ICON_DP), Gravity.CENTER);
         bottomIcons.addView(tabPaused, pplp);
 
         // three slots wide, centred along the bottom edge; the playback progress bar sits right underneath (inside FeedPage)
-        FrameLayout.LayoutParams bilp = new FrameLayout.LayoutParams(dp(CELL_DP * 3), FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        FrameLayout.LayoutParams bilp = new FrameLayout.LayoutParams(dp(CELL_DP * 3), dp(BAR_H_DP), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
         bilp.bottomMargin = dp(ICON_BOTTOM_GAP_DP);
         root.addView(bottomIcons, bilp);
         // v3.4: on narrow screens the tab bar shrinks so it never touches the left / right columns (always >= 12dp clear)
@@ -155,7 +167,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
             @Override public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
                 int w = r - l, h = b - t;
                 if (w <= 0 || bottomIcons == null) return;
-                boolean land = h > w;
+                boolean land = w > h;     // v3.5: was inverted (portrait counted as landscape)
                 int full = dp(CELL_DP * 3), avail = Math.max(dp(CELL_DP), w - dp(160));
                 float sc = (land || avail >= full) ? 1f : (avail / (float) full);
                 if (Math.abs(bottomIcons.getScaleX() - sc) > 0.001f) {
@@ -312,7 +324,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
         GradientDrawable g = new GradientDrawable();
         g.setShape(GradientDrawable.RECTANGLE);
         g.setColor(0x33000000);
-        g.setCornerRadius(dp(14));
+        g.setCornerRadius(dp(18));    // v3.5: drawn 4dp outside the 14dp-rounded icon square (18 = 14 + 4)
         g.setStroke(Math.max(2, dp(2.5f)), 0xFFFFFFFF);
         return g;
     }
@@ -432,8 +444,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
             iv.setAlpha(iconAlpha[i]);
             iv.setScaleX(iconScale[i]);
             iv.setScaleY(iconScale[i]);
-            iv.setPivotX(iv.getWidth() / 2f);
-            iv.setPivotY(iv.getHeight() / 2f);
+            if (ringViews[i] != null) ringViews[i].setTranslationX(iconTx[i]);
             if (iconRings[i] != null) iconRings[i].setAlpha(Math.max(0, Math.min(255, Math.round(iconRingA[i] * 255))));
         }
     }
@@ -490,6 +501,58 @@ public class MainActivity extends Activity implements FeedPage.Host {
     @Override public void onOrientationHint(boolean landscape) {
         wantLandscape = landscape;
         Orientation.apply(this, landscape);
+    }
+
+
+    // ---------------- v3.5: clipboard link -> play right away ----------------
+    private boolean clipChecked = false;
+
+    @Override public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) checkClipboardOnce();
+    }
+
+    /**
+     * v3.5: at launch (first time the window has focus, which is what Android 10+ requires before an
+     * app may read the clipboard) look for a shared 抖音 / 快手 / B站 video link. A link opens straight
+     * in the portrait player; no link, nothing readable, or a link that cannot be resolved leaves the
+     * normal main screen in place. The same link is never handled twice.
+     */
+    private void checkClipboardOnce() {
+        if (clipChecked) return;
+        clipChecked = true;
+        String text = "";
+        try {
+            android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            android.content.ClipData cd = cm == null ? null : cm.getPrimaryClip();
+            if (cd != null && cd.getItemCount() > 0) {
+                CharSequence cs = cd.getItemAt(0).coerceToText(this);
+                text = cs == null ? "" : cs.toString();
+            }
+        } catch (Throwable ignored) { return; }
+        if (text.isEmpty()) return;
+        final com.sanhe.sv.net.ClipLink.Found f = com.sanhe.sv.net.ClipLink.detect(text);
+        if (f == null) return;
+        String u = f.url == null ? "" : f.url;
+        int q = u.indexOf('?');
+        if (q >= 0) u = u.substring(0, q);
+        while (u.endsWith("/")) u = u.substring(0, u.length() - 1);
+        final String sig = f.platform + ":" + (f.id == null || f.id.isEmpty() ? "" : f.id) + ":" + u;
+        final android.content.SharedPreferences sp = getSharedPreferences("clip_link", MODE_PRIVATE);
+        if (sig.equals(sp.getString("last", ""))) return;      // this very link was already handled
+        sp.edit().putString("last", sig).apply();
+        new Thread(new Runnable() { @Override public void run() {
+            final com.sanhe.sv.model.Item it = com.sanhe.sv.net.ClipLink.resolve(f);
+            runOnUiThread(new Runnable() { @Override public void run() {
+                if (isFinishing() || isDestroyed()) return;
+                if (it == null) {
+                    android.widget.Toast.makeText(MainActivity.this, "链接解析失败，已进入主界面", android.widget.Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                try { PlayDialog.show(MainActivity.this, it); }
+                catch (Throwable t) { android.widget.Toast.makeText(MainActivity.this, "链接解析失败，已进入主界面", android.widget.Toast.LENGTH_SHORT).show(); }
+            }});
+        }}, "clip-link").start();
     }
 
     @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {

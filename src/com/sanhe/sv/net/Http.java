@@ -30,23 +30,28 @@ public final class Http {
     }
 
     public static Resp get(String url, Map<String, String> headers) throws Exception {
-        return req("GET", url, headers, null);
+        return req("GET", url, headers, null, true);
+    }
+
+    /** v3.5: GET without following redirects, so the caller can read the hop's Location / Set-Cookie. */
+    public static Resp getNoRedirect(String url, Map<String, String> headers) throws Exception {
+        return req("GET", url, headers, null, false);
     }
 
     public static Resp post(String url, Map<String, String> headers, String body) throws Exception {
-        return req("POST", url, headers, body == null ? new byte[0] : body.getBytes(StandardCharsets.UTF_8));
+        return req("POST", url, headers, body == null ? new byte[0] : body.getBytes(StandardCharsets.UTF_8), true);
     }
 
     public static Resp postBytes(String url, Map<String, String> headers, byte[] body) throws Exception {
-        return req("POST", url, headers, body);
+        return req("POST", url, headers, body, true);
     }
 
-    private static Resp req(String method, String url, Map<String, String> headers, byte[] body) throws Exception {
+    private static Resp req(String method, String url, Map<String, String> headers, byte[] body, boolean follow) throws Exception {
         HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
         c.setRequestMethod(method);
         c.setConnectTimeout(10000);
         c.setReadTimeout(15000);
-        c.setInstanceFollowRedirects(true);
+        c.setInstanceFollowRedirects(follow);
         c.setRequestProperty("Accept-Language", "zh-CN,zh;q=0.9");
         if (headers != null) for (Map.Entry<String, String> e : headers.entrySet()) c.setRequestProperty(e.getKey(), e.getValue());
         if (body != null) {

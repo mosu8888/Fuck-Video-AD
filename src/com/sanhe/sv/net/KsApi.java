@@ -30,8 +30,16 @@ public class KsApi {
         if (!warmed) {
             warmed = true;
             try {
-                Http.Resp r = Http.get("https://www.kuaishou.com/", Http.map("User-Agent", UA));
+                // v3.5: the bare home page often answers from cache with no Set-Cookie at all (and then
+                // the short-video page carries no signed photoUrl); ?isHome=1 hands out did/clientid…
+                // (the cache-buster t= matters: a cached home page hands out no fresh did, and a did that the
+                // server did not issue itself makes the short-video page come back without its photoUrl)
+                Http.Resp r = Http.get("https://www.kuaishou.com/?isHome=1&t=" + System.nanoTime(), Http.map("User-Agent", UA, "Accept", "text/html,application/xhtml+xml"));
                 String sc = r.headers.get("set-cookie");
+                if (sc == null || !sc.contains("did=")) {
+                    r = Http.get("https://www.kuaishou.com/short-video/x?t=" + System.nanoTime(), Http.map("User-Agent", UA, "Accept", "text/html,application/xhtml+xml"));
+                    sc = r.headers.get("set-cookie");
+                }
                 if (sc != null) {
                     StringBuilder sb = new StringBuilder();
                     for (String line : sc.split("\n")) {
@@ -162,6 +170,39 @@ public class KsApi {
             res.comments.add(new Comment(c.optString("authorName", ""), c.optString("content", ""), c.optLong("likedCount", 0)));
         }
         return res;
+    }
+
+    // ---------------- v3.5: refresh an expired play url ----------------
+    private static final Pattern PHOTO_URL = Pattern.compile("\"photoUrl\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)+)\"");
+
+    private static String unescapeJs(String s) {
+        return s.replace("\\u002F", "/").replace("\\u002F".toLowerCase(), "/").replace("\\/", "/").replace("\\u0026", "&").replace("\\u003D", "=");
+    }
+
+    /**
+     * v3.5: asks the public short-video page for a fresh signed photoUrl of one clip.
+     * Returns "" when the page no longer carries a playable url. No login needed (guest cookie + UA).
+     */
+    public String refreshUrl(String photoId) {
+        if (photoId == null || photoId.isEmpty()) return "";
+        for (int attempt = 0; attempt < 4; attempt++) {
+            try {
+                Http.Resp r = Http.getNoRedirect("https://www.kuaishou.com/short-video/" + photoId,
+                        Http.map("User-Agent", UA, "Cookie", cookieHeader(), "Accept", "text/html,application/xhtml+xml", "Referer", "https://www.kuaishou.com/"));
+                if (r.code == 200 && r.body != null) {
+                    Matcher m = PHOTO_URL.matcher(r.body);
+                    while (m.find()) {
+                        String u = unescapeJs(m.group(1));
+                        if (u.startsWith("http") && u.contains(".mp4")) return u;
+                    }
+                }
+            } catch (Throwable ignored) {}
+            // the page sometimes answers without the signed url (guest cookie not settled / hiccup):
+            // drop the warmed cookie so the next attempt fetches a fresh did, and try again
+            synchronized (this) { warmed = false; guestCookie = ""; }
+            if (attempt < 3) { try { Thread.sleep(attempt == 0 ? 250 : (attempt == 1 ? 700 : 1400)); } catch (InterruptedException ie) { break; } }
+        }
+        return "";
     }
 
     static final Pattern HASH = Pattern.compile("#([^#\\s\\u00a0]+)");

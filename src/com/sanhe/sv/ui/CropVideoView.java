@@ -43,6 +43,7 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
     private boolean released = false;
     private boolean frameFired = false;  // onFirstFrame already reported for the current source
     private boolean looping = true;      // v3.3: live rooms never loop
+    private int startPosMs = 0;          // v3.5: resume position applied as soon as the new source is prepared
     private int videoW = 0, videoH = 0;
     private final Handler main = new Handler(Looper.getMainLooper());
     private Runnable progressTick;
@@ -77,6 +78,9 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
 
     /** v3.3: loop short clips (default) or stop at the end (live rooms). */
     public void setLooping(boolean b) { looping = b; try { if (player != null) player.setLooping(b); } catch (Throwable ignored) {} }
+
+    /** v3.5: start the next source at this position (ms) instead of 0 — used when resuming after a link refresh. */
+    public void setStartPositionMs(int ms) { this.startPosMs = ms < 0 ? 0 : ms; }
 
     public void setSource(String url, Map<String, String> headers) {
         this.url = url;
@@ -183,6 +187,9 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
                     prepared = true;
                     try { if (m.getVideoWidth() > 0) { videoW = m.getVideoWidth(); videoH = m.getVideoHeight(); } } catch (Throwable ignored) {}
                     applyCrop();
+                    if (startPosMs > 0) {        // v3.5: resume where the expired link left off
+                        try { m.seekTo(startPosMs); } catch (Throwable ignored) {}
+                    }
                     if (wantPlay) { try { m.start(); } catch (Throwable ignored) {} }
                     // Safety net: if the rendering callback never arrives shortly after start,
                     // reveal the surface anyway so the UI can never stay stuck on the spinner.

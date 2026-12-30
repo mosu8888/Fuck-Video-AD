@@ -21,7 +21,8 @@ public class IconView extends View {
         super(c);
         this.type = type;
         p.setStyle(Paint.Style.FILL);
-        if (type == POOP) { inactiveColor = 0xF2FFFFFF; activeColor = 0xFFFF5A2D; }   // v3.4: broken heart, glows red-orange when active
+        if (type == POOP) { inactiveColor = 0xFFFFFFFF; activeColor = 0xFFFF5A2D; }   // v3.5: same plain white as 评论; glows red-orange when active
+        if (type == HEART) inactiveColor = 0xFFFFFFFF;                                  // v3.5: same plain white as 评论
         if (type == COMMENT || type == PERSON || type == DOWNLOAD || type == LIVE || type == VIDEO) inactiveColor = 0xFFFFFFFF;
     }
 
@@ -63,12 +64,7 @@ public class IconView extends View {
             if (glyph.isEmpty()) glyph = heart;
         }
         p.setStyle(Paint.Style.FILL);
-        // soft shadow: same glyph, slightly lower, translucent black (no hard outline)
-        cv.save();
-        cv.translate(0f, h * 0.045f);
-        p.setColor(0x4D000000);
-        cv.drawPath(glyph, p);
-        cv.restore();
+        // v3.5: flat glyph like 评论 (no drop shadow / outline) — plain white, red when active
         p.setColor(active ? activeColor : inactiveColor);
         cv.drawPath(glyph, p);
     }
@@ -237,9 +233,47 @@ public class IconView extends View {
         p.setColor(saved);
     }
 
+    /**
+     * v3.5: minimal line-art person (我的) — a thick plain-white ring for the head above a wide thick
+     * arch for the shoulders, whose two ends are cut on a slant. No outline; a soft drop shadow sits
+     * underneath. Proportions were measured off the reference picture.
+     */
     private void drawPerson(Canvas cv, float w, float h) {
-        cv.drawCircle(w * 0.5f, h * 0.28f, w * 0.19f, p);
-        RectF body = new RectF(w * 0.12f, h * 0.52f, w * 0.88f, h * 1.10f);
-        cv.drawRoundRect(body, w * 0.36f, w * 0.36f, p);
+        float cx = w * 0.50f;
+        // head ring
+        float headCy = h * 0.356f, headR = w * 0.206f, headSw = w * 0.1212f;
+        // shoulders: annulus sector of a circle centred just below the box
+        float archCy = h * 1.020f, ro = w * 0.4745f, ri = w * 0.349f;
+        float outA0 = 205.5f, outA1 = 334.5f, inA0 = 342.6f, inA1 = 197.4f;
+        Path arch = new Path();
+        arch.moveTo(cx + ro * cosd(outA0), archCy + ro * sind(outA0));
+        arch.arcTo(new RectF(cx - ro, archCy - ro, cx + ro, archCy + ro), outA0, outA1 - outA0, false);
+        arch.lineTo(cx + ri * cosd(inA0), archCy + ri * sind(inA0));
+        arch.arcTo(new RectF(cx - ri, archCy - ri, cx + ri, archCy + ri), inA0, inA1 - inA0, false);
+        arch.close();
+
+        // soft drop shadow (two faint offset copies)
+        p.setColor(0x30000000);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(headSw);
+        cv.drawCircle(cx, headCy + h * 0.034f, headR, p);
+        p.setColor(0x22000000);
+        cv.drawCircle(cx, headCy + h * 0.058f, headR, p);
+        p.setColor(0x30000000);
+        p.setStyle(Paint.Style.FILL);
+        cv.save(); cv.translate(0f, h * 0.034f); cv.drawPath(arch, p); cv.restore();
+        p.setColor(0x22000000);
+        cv.save(); cv.translate(0f, h * 0.058f); cv.drawPath(arch, p); cv.restore();
+
+        // the glyph itself: plain white, red when active
+        p.setColor(active ? activeColor : inactiveColor);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(headSw);
+        cv.drawCircle(cx, headCy, headR, p);
+        p.setStyle(Paint.Style.FILL);
+        cv.drawPath(arch, p);
     }
+
+    private static float cosd(float deg) { return (float) Math.cos(Math.toRadians(deg)); }
+    private static float sind(float deg) { return (float) Math.sin(Math.toRadians(deg)); }
 }

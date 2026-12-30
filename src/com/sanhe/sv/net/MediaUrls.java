@@ -79,4 +79,75 @@ public final class MediaUrls {
         for (String u : c) if (!out.contains(u)) out.add(u);
         return out;
     }
+
+    // ---------------- v3.5: link expiry ----------------
+
+    /** Forgets the post-redirect CDN link of this clip (its signature has expired -> ask the gateway again). */
+    public static void clearDirect(Item it) {
+        if (it == null || it.id == null) return;
+        try { direct.remove(it.platform + ":" + it.id); } catch (Throwable ignored) {}
+    }
+
+    private static long paramLong(String url, String key) {
+        int i = url.indexOf(key);
+        if (i < 0) return 0;
+        int s = i + key.length(), e = s;
+        while (e < url.length() && url.charAt(e) >= '0' && url.charAt(e) <= '9') e++;
+        if (e == s || e - s > 12) return 0;
+        try { return Long.parseLong(url.substring(s, e)); } catch (Throwable t) { return 0; }
+    }
+
+    private static boolean isHex(char ch) {
+        return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F');
+    }
+
+    /** Epoch ms at which the signature inside this url expires; 0 when the url carries no readable expiry. */
+    public static long expiresAtMs(String url) {
+        if (url == null || url.isEmpty()) return 0;
+        try {
+            long v;
+            if (url.contains("auth_key=")) { v = paramLong(url, "auth_key="); if (v > 1500000000L && v < 2500000000L) return v * 1000L; }
+            if (url.contains("deadline=")) { v = paramLong(url, "deadline="); if (v > 1500000000L && v < 2500000000L) return v * 1000L; }
+            if (url.contains("expires=")) { v = paramLong(url, "expires="); if (v > 1500000000L && v < 2500000000L) return v * 1000L; }
+            if (url.contains("expire=")) { v = paramLong(url, "expire="); if (v > 1500000000L && v < 2500000000L) return v * 1000L; }
+            if (url.contains("txTime=")) {
+                int i = url.indexOf("txTime=") + 7, e = i;
+                while (e < url.length() && isHex(url.charAt(e)) && e - i < 8) e++;
+                if (e - i == 8) { v = Long.parseLong(url.substring(i, e), 16); if (v > 1500000000L && v < 2500000000L) return v * 1000L; }
+            }
+            // 抖音 CDN: https://<host>/<request-hex>/<expiry-hex>/video/tos/...
+            if (url.contains("douyinvod") || url.contains("douyin")) {
+                int p1 = url.indexOf("://");
+                int slash = p1 < 0 ? -1 : url.indexOf('/', p1 + 3);
+                if (slash > 0) {
+                    int s1 = slash + 1, e1 = url.indexOf('/', s1);
+                    int s2 = e1 + 1, e2 = e1 < 0 ? -1 : url.indexOf('/', s2);
+                    if (e1 - s1 == 8 && e2 - s2 == 8) {
+                        long t = Long.parseLong(url.substring(s2, e2), 16);
+                        if (t > 1500000000L && t < 2500000000L) return t * 1000L;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return 0;
+    }
+
+    /**
+     * v3.5: true when the link we would hand to the player is already expired or expires within the next
+     * 60 s (checked before playback / prefetch). Clips we have no expiry for are treated as valid.
+     */
+    public static boolean isStale(Item it) {
+        if (it == null) return false;
+        long now = System.currentTimeMillis();
+        long exp = 0;
+        try {
+            String d = it.id == null ? null : direct.get(it.platform + ":" + it.id);
+            if (d != null) exp = expiresAtMs(d);
+        } catch (Throwable ignored) {}
+        if (exp == 0) exp = expiresAtMs(it.playUrl);
+        if (exp == 0 && it.extra != null && ("dylive".equals(it.platform) || "kslive".equals(it.platform) || "bvlive".equals(it.platform))) {
+            for (String u : it.extra.split("\n")) { long e2 = expiresAtMs(u.trim()); if (e2 > 0) { exp = e2; break; } }
+        }
+        return exp > 0 && exp - now < 60000L;
+    }
 }
