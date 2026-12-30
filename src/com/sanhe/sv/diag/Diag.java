@@ -30,13 +30,13 @@ import java.util.concurrent.atomic.AtomicLong;
  * so the file can simply be copied off the phone and sent over for analysis. Everything here is
  * wrapped in try/catch — logging must never become a second reason to crash.
  *
- * Crash file:  上滑_crash_yyyyMMdd_HHmmss.txt
- * ANR file:    上滑_anr_yyyyMMdd_HHmmss.txt
+ * v3.7: everything goes into one folder named "sherror":
+ *   crash_yyyyMMdd_HHmmss.txt / anr_yyyyMMdd_HHmmss.txt / error_yyyyMMdd_HHmmss.txt
  *
- * Where: first the shared storage root (/storage/emulated/0/), which works up to Android 9 (and
- * Android 10 with legacy storage); if that is refused, the public Download folder (Android 10+,
- * shows up in the file manager); then the app's own external folder; finally internal storage.
- * The chosen path is shown in a toast.
+ * Where: first /storage/emulated/0/sherror/ (works up to Android 9, and Android 10 with legacy
+ * storage); if that is refused, Download/sherror/ through MediaStore (Android 10+); then the app's
+ * own external folder .../files/sherror/; finally internal files/sherror/. The chosen path is
+ * shown in a toast (crash/anr) or kept in the in-memory log (errors).
  */
 public final class Diag {
     private Diag() {}
@@ -100,9 +100,10 @@ public final class Diag {
                     String path = null;
                     try {
                         String body = buildCrashReport(t, e);
-                        String name = "上滑_crash_" + stamp() + ".txt";
+                        String name = "crash_" + stamp() + ".txt";
                         path = saveReport(appCtx, name, body);
                         toastFromAnyThread(path == null ? "崩溃报告写入失败" : "崩溃报告已保存: " + path);
+                        log("Diag", "crash saved -> " + path);
                         if (path != null) { try { Thread.sleep(1400); } catch (Throwable ignored) {} }
                     } catch (Throwable ignored) {}
                     if (prev != null) {
@@ -143,8 +144,9 @@ public final class Diag {
                                 if (!reported) {
                                     reported = true;
                                     String body = buildAnrReport(stall);
-                                    String name = "上滑_anr_" + stamp() + ".txt";
+                                    String name = "anr_" + stamp() + ".txt";
                                     String path = saveReport(appCtx, name, body);
+                                    log("Diag", "anr saved -> " + path);
                                     toastFromAnyThread(path == null ? "卡顿报告写入失败" : "主线程卡住 " + (stall / 1000) + " 秒，报告已保存: " + path);
                                 }
                             } else if (reported && stall < 1500) {
@@ -267,6 +269,45 @@ public final class Diag {
         }
     }
 
+    // ---------------- v3.7: error logs -> sherror/error_*.txt ----------------
+
+    private static final java.util.concurrent.ConcurrentHashMap<String, Long> ERR_LAST = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final AtomicLong ERR_FILES = new AtomicLong(0);
+    private static final int ERR_FILE_CAP = 60;          // per run: never let a failing loop fill the folder
+
+    /**
+     * v3.7: records one error (network failure, bad API answer, parse failure, playback error ...) as
+     * sherror/error_yyyyMMdd_HHmmss.txt. Never throws, never blocks the caller for long; the same tag
+     * is throttled to one file every 2 s so a retry loop cannot flood the folder.
+     */
+    public static void error(String tag, String msg) {
+        try { error(tag, msg, null); } catch (Throwable ignored) {}
+    }
+
+    public static void error(String tag, String msg, Throwable t) {
+        try {
+            log(tag, msg + (t == null ? "" : (" | " + t)));
+            if (appCtx == null) return;
+            long now = System.currentTimeMillis();
+            Long last = ERR_LAST.get(tag);
+            if (last != null && now - last < 2000L) return;
+            if (ERR_FILES.get() >= ERR_FILE_CAP) return;
+            ERR_LAST.put(tag, now);
+            StringBuilder sb = new StringBuilder(header("错误 [error]"));
+            sb.append("类型: ").append(tag).append('\n');
+            sb.append("\n---- 错误 ----\n");
+            sb.append(msg == null ? "(null)" : msg).append('\n');
+            if (t != null) {
+                java.io.StringWriter sw = new java.io.StringWriter();
+                t.printStackTrace(new java.io.PrintWriter(sw));
+                sb.append(sw.toString()).append('\n');
+            }
+            sb.append("\n---- 最近日志 ----\n").append(recentLogs());
+            String path = saveReport(appCtx, "error_" + stamp() + ".txt", sb.toString());
+            if (path != null) ERR_FILES.incrementAndGet();
+        } catch (Throwable ignored) {}
+    }
+
     // ---------------- where the report goes ----------------
 
     /**
@@ -276,20 +317,29 @@ public final class Diag {
     static String saveReport(Context ctx, String name, String body) {
         if (ctx == null) return null;
         byte[] data = body.getBytes(StandardCharsets.UTF_8);
-
-        // 1) shared storage root: /storage/emulated/0/上滑_crash_xxx.txt
+        String kind = name.startsWith("crash_") ? "崩溃" : (name.startsWith("anr_") ? "卡顿" : "错误");
+        // v3.7: every report goes into a "sherror" folder
+        //   1) /storage/emulated/0/sherror/            (shared storage root; Android 10 with legacy storage and below)
+        //   2) Download/sherror/ via MediaStore        (Android 10+ where the root is refused)
+        //   3) Android/data/com.sanhe.sv/files/sherror (app's own external folder)
+        //   4) internal files/sherror                  (last resort, adb only)
+        // 1) shared storage root: /storage/emulated/0/sherror/
         try {
             File root = Environment.getExternalStorageDirectory();
             if (root != null && root.exists()) {
-                File f = new File(root, name);
-                if (writeBytes(f, data) && f.length() > 0) {
-                    try { MediaScannerConnection.scanFile(ctx, new String[]{f.getAbsolutePath()}, new String[]{"text/plain"}, null); } catch (Throwable ignored) {}
-                    return f.getAbsolutePath();
+                File dir = new File(root, "sherror");
+                if (!dir.exists()) dir.mkdirs();
+                if (dir.isDirectory()) {
+                    File f = new File(dir, name);
+                    if (writeBytes(f, data) && f.length() > 0) {
+                        try { MediaScannerConnection.scanFile(ctx, new String[]{f.getAbsolutePath()}, new String[]{"text/plain"}, null); } catch (Throwable ignored) {}
+                        return f.getAbsolutePath();
+                    }
                 }
             }
         } catch (Throwable ignored) {}
 
-        // 2) public Download folder through MediaStore (Android 10+): shows up in 文件管理
+        // 2) public Download/sherror via MediaStore (Android 10+)
         if (Build.VERSION.SDK_INT >= 29) {
             OutputStream os = null;
             Uri uri = null;
@@ -297,7 +347,7 @@ public final class Diag {
                 ContentValues v = new ContentValues();
                 v.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
                 v.put(MediaStore.MediaColumns.MIME_TYPE, "text/plain");
-                v.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/");
+                v.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/sherror/");
                 uri = ctx.getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
                 if (uri != null) {
                     os = ctx.getContentResolver().openOutputStream(uri);
@@ -306,7 +356,7 @@ public final class Diag {
                         os.flush();
                         os.close();
                         os = null;
-                        return "Download/" + name + " (存储根目录不可写，已放到“下载”文件夹)";
+                        return "Download/sherror/" + name + "（根目录不可写，已放到下载文件夹的 sherror 里）";
                     }
                 }
             } catch (Throwable ignored) {
@@ -315,25 +365,27 @@ public final class Diag {
             }
         }
 
-        // 3) the app's own external folder: Android/data/com.sanhe.sv/files/
+        // 3) the app's own external folder: Android/data/com.sanhe.sv/files/sherror/
         try {
-            File dir = ctx.getExternalFilesDir(null);
-            if (dir != null) {
+            File base = ctx.getExternalFilesDir(null);
+            if (base != null) {
+                File dir = new File(base, "sherror");
                 if (!dir.exists()) dir.mkdirs();
                 File f = new File(dir, name);
                 if (writeBytes(f, data) && f.length() > 0) return f.getAbsolutePath();
             }
         } catch (Throwable ignored) {}
 
-        // 4) internal storage: /data/data/com.sanhe.sv/files/ (only reachable via adb / root)
+        // 4) internal storage: /data/data/com.sanhe.sv/files/sherror/ (only reachable via adb / root)
         try {
-            File dir = ctx.getFilesDir();
-            if (dir != null) {
+            File base = ctx.getFilesDir();
+            if (base != null) {
+                File dir = new File(base, "sherror");
+                if (!dir.exists()) dir.mkdirs();
                 File f = new File(dir, name);
                 if (writeBytes(f, data) && f.length() > 0) return f.getAbsolutePath();
             }
         } catch (Throwable ignored) {}
-
         return null;
     }
 

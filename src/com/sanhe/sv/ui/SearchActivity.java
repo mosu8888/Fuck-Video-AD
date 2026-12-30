@@ -273,6 +273,7 @@ public class SearchActivity extends Activity implements FeedPage.Host {
                     bvList.addCards(got);
                 }});
             } catch (final Throwable t) {
+                com.sanhe.sv.diag.Diag.error("search-bv", "kw=" + kw + " " + t, t);   // v3.7: sherror/error_*.txt
                 runOnUiThread(new Runnable() { @Override public void run() {
                     if (bvList == null || !kw.equals(bvKeyword)) return;
                     bvList.setError(FeedManager.friendly(t));

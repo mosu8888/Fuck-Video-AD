@@ -120,7 +120,7 @@ public class KsApi {
                 + ",\"page\":\"profile\",\"webPageArea\":\"profile\"}";
         String body = gql("visionProfilePhotoList", vars, PROFILE_QUERY);
         JSONObject d;
-        try { d = new JSONObject(body); } catch (Exception e) { throw new Exception("快手主页返回异常 (len=" + body.length() + ")"); }
+        try { d = new JSONObject(body); } catch (Exception e) { throw new Exception("这位博主的主页暂时打不开，点下面重试或返回"); }
         JSONObject rec = d.optJSONObject("data") == null ? null : d.optJSONObject("data").optJSONObject("visionProfilePhotoList");
         if (rec == null) throw new Exception("快手返回异常: " + body.substring(0, Math.min(120, body.length())));
         PostsResult res = new PostsResult();

@@ -25,20 +25,38 @@ public class DouyinApi {
     private final Random rnd = new Random();
     private String userCookie = "";
     private String ttwid = "";
+    private String uifid = "";      // v3.7: UIFID_TEMP — ArgusSecurityPlugin wants it on author-post calls
     private String msToken = "";
     private String verifyFp = "";
 
     public void setCookie(String c) { this.userCookie = c == null ? "" : c.trim(); }
 
     public synchronized void ensureGuest() {
-        if (!ttwid.isEmpty()) return;
-        try {
-            Http.Resp r = Http.post("https://ttwid.bytedance.com/ttwid/union/register/",
-                    Http.map("Content-Type", "application/json"),
-                    "{\"region\":\"cn\",\"aid\":1768,\"needFid\":false,\"service\":\"www.ixigua.com\",\"migrate_info\":{\"ticket\":\"\",\"source\":\"node\"},\"cbUrlProtocol\":\"https\",\"union\":true}");
-            String t = r.cookie("ttwid");
-            if (t != null) ttwid = t;
-        } catch (Exception ignored) {}
+        if (ttwid.isEmpty()) {
+            try {
+                Http.Resp r = Http.post("https://ttwid.bytedance.com/ttwid/union/register/",
+                        Http.map("Content-Type", "application/json"),
+                        "{\"region\":\"cn\",\"aid\":1768,\"needFid\":false,\"service\":\"www.ixigua.com\",\"migrate_info\":{\"ticket\":\"\",\"source\":\"node\"},\"cbUrlProtocol\":\"https\",\"union\":true}");
+                String t = r.cookie("ttwid");
+                if (t != null) ttwid = t;
+            } catch (Exception ignored) {}
+        }
+        // v3.7: /aweme/v1/web/aweme/post/ answers 403 "Blocked by ArgusSecurityPlugin Uifid Not Found"
+        // unless the request carries an anonymous UIFID. live.douyin.com hands out ttwid + UIFID_TEMP
+        // in Set-Cookie; only the first 2 KB of the page are requested, the cookies arrive on the headers.
+        if (uifid.isEmpty()) {
+            try {
+                Http.Resp r = Http.get("https://live.douyin.com/?from_nav=1",
+                        Http.map("User-Agent", UA, "Range", "bytes=0-2047"));
+                String u = r.cookie("UIFID_TEMP");
+                if (u == null) u = r.cookie("UIFID");
+                if (u != null && !u.isEmpty()) uifid = u;
+                if (ttwid.isEmpty()) {
+                    String t = r.cookie("ttwid");
+                    if (t != null) ttwid = t;
+                }
+            } catch (Exception ignored) {}
+        }
         if (msToken.isEmpty()) msToken = rand(107, TOKEN);
         if (verifyFp.isEmpty()) verifyFp = "verify_" + Long.toString(System.currentTimeMillis(), 36) + "_" + rand(8, ALNUM) + "_" + rand(4, ALNUM) + "_" + rand(4, ALNUM) + "_" + rand(4, ALNUM) + "_" + rand(12, ALNUM);
     }
@@ -46,6 +64,7 @@ public class DouyinApi {
     public String cookieHeader() {
         StringBuilder sb = new StringBuilder();
         if (!ttwid.isEmpty()) sb.append("ttwid=").append(ttwid).append("; ");
+        if (!uifid.isEmpty()) sb.append("UIFID_TEMP=").append(uifid).append("; ");
         if (!userCookie.isEmpty()) sb.append(userCookie);
         String s = sb.toString().trim();
         if (s.endsWith(";")) s = s.substring(0, s.length() - 1);
@@ -59,8 +78,15 @@ public class DouyinApi {
         if (extra != null && !extra.isEmpty()) q += "&" + extra;
         if (!q.contains("msToken=")) q += "&msToken=" + enc(msToken);
         q += "&a_bogus=" + enc(signer.sign(q, ""));
-        Http.Resp r = Http.get("https://www.douyin.com" + path + "?" + q, Http.map("User-Agent", UA, "Referer", "https://www.douyin.com/", "Cookie", cookieHeader()));
+        Http.Resp r = Http.get("https://www.douyin.com" + path + "?" + q, webHeaders());
         return r.body;
+    }
+
+    /** Headers shared by every web call. v3.7: x-tt-argus carries the anonymous UIFID the post endpoint demands. */
+    private Map<String, String> webHeaders() {
+        Map<String, String> h = Http.map("User-Agent", UA, "Referer", "https://www.douyin.com/", "Cookie", cookieHeader());
+        if (!uifid.isEmpty()) h.put("x-tt-argus", "{\"uifid\":\"" + uifid + "\"}");
+        return h;
     }
 
     public String post(String path, String extra, String body) throws Exception {
@@ -70,8 +96,9 @@ public class DouyinApi {
         if (extra != null && !extra.isEmpty()) q += "&" + extra;
         if (!q.contains("msToken=")) q += "&msToken=" + enc(msToken);
         q += "&a_bogus=" + enc(signer.sign(q, body));
-        Http.Resp r = Http.post("https://www.douyin.com" + path + "?" + q,
-                Http.map("User-Agent", UA, "Referer", "https://www.douyin.com/", "Cookie", cookieHeader(), "Content-Type", "application/x-www-form-urlencoded; charset=UTF-8"), body);
+        Map<String, String> h = webHeaders();
+        h.put("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8");
+        Http.Resp r = Http.post("https://www.douyin.com" + path + "?" + q, h, body);
         return r.body;
     }
 
@@ -90,7 +117,10 @@ public class DouyinApi {
         JSONObject d = new JSONObject(body);
         JSONArray list = d.optJSONArray("aweme_list");
         if (list == null) {
-            throw new Exception("抖音返回异常 (status=" + d.optInt("status_code", -1) + ", len=" + body.length() + ")");
+            // v3.7: never show raw status / byte counts to the viewer
+            int sc = d.optInt("status_code", -1);
+            com.sanhe.sv.diag.Diag.error("dy-feed", "status=" + sc + " len=" + body.length() + " head=" + body.substring(0, Math.min(120, body.length())));
+            throw new Exception(sc == 8 ? "抖音要求登录才能继续，稍后再试" : "抖音暂时没有返回视频，稍后再试");
         }
         return parseAwemeList(list);
     }
@@ -183,15 +213,41 @@ public class DouyinApi {
         String sec = authorId == null ? "" : authorId;
         if (sec.startsWith("uid:")) throw new Exception("抖音没有给出这位博主的 sec_uid，暂时打不开他的主页");
         if (sec.isEmpty()) throw new Exception("缺少博主信息");
-        String body = get("/aweme/v1/web/aweme/post/", "sec_user_id=" + enc(sec) + "&max_cursor=" + cursor
-                + "&locate_query=false&show_live_replay_strategy=1&need_time_list=1&time_list_query=0&whale_cut_token=&cut_version=1&count=18&publish_video_strategy_type=2");
+        String extra = "sec_user_id=" + enc(sec) + "&max_cursor=" + cursor
+                + "&locate_query=false&show_live_replay_strategy=1&need_time_list=1&time_list_query=0&whale_cut_token=&cut_version=1&count=18&publish_video_strategy_type=2";
+        String body = null;
+        Exception last = null;
+        for (int attempt = 0; attempt < 2 && body == null; attempt++) {   // v3.7: one quiet retry on a network hiccup
+            try {
+                body = get("/aweme/v1/web/aweme/post/", extra);
+            } catch (Exception e) {
+                last = e;
+                if (attempt == 0) { try { Thread.sleep(600); } catch (InterruptedException ignored) { break; } }
+            }
+        }
+        if (body == null) {
+            com.sanhe.sv.diag.Diag.error("dy-posts", "network error: " + last, last);
+            throw new Exception("网络不太好，这位博主的主页没打开，点下面重试或返回");
+        }
         JSONObject d;
-        try { d = new JSONObject(body); } catch (Exception e) { throw new Exception("抖音主页返回异常 (len=" + body.length() + ")"); }
+        try { d = new JSONObject(body); } catch (Exception e) {
+            com.sanhe.sv.diag.Diag.error("dy-posts", "non-json len=" + body.length() + " head=" + body.substring(0, Math.min(120, body.length())));
+            // v3.7: the endpoint sometimes answers a plain-text block page — tell the viewer, not the byte count
+            throw new Exception("这位博主的主页暂时被抖音限制了，先返回刷刷别的吧");
+        }
         JSONArray list = d.optJSONArray("aweme_list");
         if (list == null) {
             int sc = d.optInt("status_code", -1);
-            if (sc == 8) throw new Exception("抖音接口要求登录，暂时打不开这位博主的主页");
-            throw new Exception("抖音返回异常 (status=" + sc + ", len=" + body.length() + ")");
+            if (sc == 8) throw new Exception("抖音要求登录才能看这位博主的主页，暂时打不开");
+            if (sc == 0) {
+                // v3.7: past the last page Douyin answers {"status_code":0} with no list and no has_more -> that is the end
+                PostsResult end = new PostsResult();
+                end.hasMore = false;
+                end.maxCursor = cursor;
+                return end;
+            }
+            com.sanhe.sv.diag.Diag.error("dy-posts", "status=" + sc + " len=" + body.length() + " head=" + body.substring(0, Math.min(120, body.length())));
+            throw new Exception("这位博主的主页暂时打不开，点下面重试或返回");
         }
         PostsResult res = new PostsResult();
         res.items = parseAwemeList(list);
@@ -229,7 +285,7 @@ public class DouyinApi {
                         + "&offset=" + offset + "&count=10&need_filter_settings=0&list_type=single"
                         + "&search_id=" + (searchId == null ? "" : searchId));
         JSONObject d;
-        try { d = new JSONObject(body); } catch (Exception e) { throw new Exception("搜索失败：抖音返回异常 (len=" + body.length() + ")"); }
+        try { d = new JSONObject(body); } catch (Exception e) { throw new Exception("搜索失败：抖音暂时没有返回内容，稍后再试"); }
         int sc = d.optInt("status_code", 0);
         res.statusCode = sc;
         if (sc != 0) {

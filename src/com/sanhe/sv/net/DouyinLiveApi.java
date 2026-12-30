@@ -57,8 +57,41 @@ public class DouyinLiveApi {
         return sb.toString();
     }
 
+    // ---- v3.7: 进直播间后在后台先把下一批房间拉好（含 FLV/HLS 地址），刷到最后一间时几乎立刻能起播 ----
+    private static final java.util.concurrent.atomic.AtomicBoolean PREFETCHING = new java.util.concurrent.atomic.AtomicBoolean(false);
+    private static volatile List<Item> PREFETCHED = null;
+    private static volatile long PREFETCHED_AT = 0L;
+    private static final long PREFETCH_TTL_MS = 90 * 1000L;
+
     /** 一个推荐批次：最多 6 个直播房间。 */
     public List<Item> feed() throws Exception {
+        // 后台预取好的下一批还新鲜 → 直接交出去，同时在后台再拉下下批
+        List<Item> pre = PREFETCHED;
+        if (pre != null && !pre.isEmpty() && System.currentTimeMillis() - PREFETCHED_AT < PREFETCH_TTL_MS) {
+            PREFETCHED = null;
+            prefetchNext();
+            return pre;
+        }
+        List<Item> items = fetchBatch();
+        prefetchNext();
+        return items;
+    }
+
+    /** v3.7: 在后台线程把下一批房间拉好、解析好（不阻塞当前播放）。 */
+    private void prefetchNext() {
+        if (!PREFETCHING.compareAndSet(false, true)) return;
+        Thread th = new Thread(new Runnable() { @Override public void run() {
+            try {
+                List<Item> l = fetchBatch();
+                if (l != null && !l.isEmpty()) { PREFETCHED = l; PREFETCHED_AT = System.currentTimeMillis(); }
+            } catch (Throwable ignored) {
+            } finally { PREFETCHING.set(false); }
+        }}, "dylive-prefetch");
+        th.setDaemon(true);
+        th.start();
+    }
+
+    private List<Item> fetchBatch() throws Exception {
         String body = "";
         for (int attempt = 0; attempt < 2; attempt++) {
             Http.Resp r = Http.get(FEED, Http.map("User-Agent", UA, "Referer", REFERER, "Accept", "application/json, text/plain, */*", "Cookie", cookie()));
@@ -114,7 +147,10 @@ public class DouyinLiveApi {
         }
     }
 
-    /** v3.4: waits only for the FIRST room (max 1.5 s); the rest keep resolving in the background (next room pre-warmed). */
+    /**
+     * v3.7: 只对 m3u8 主列表做解析（FLV 直链直接播，不再等）；只等第一间最多 700ms，
+     * 没等到最高档就先用现有地址起播，其余仍在后台解析（下一间预热）。
+     */
     private void resolveMasters(final List<Item> items) {
         if (items == null || items.isEmpty()) return;
         final long now = System.currentTimeMillis();
@@ -122,7 +158,8 @@ public class DouyinLiveApi {
         final java.util.concurrent.CountDownLatch first = new java.util.concurrent.CountDownLatch(1);
         for (int idx = 0; idx < items.size(); idx++) {
             final Item it = items.get(idx);
-            if (it == null || it.playUrl == null || it.playUrl.isEmpty()) { if (idx == 0) first.countDown(); continue; }
+            String u = it == null ? null : it.playUrl;
+            if (u == null || u.isEmpty() || u.indexOf(".m3u8") < 0) { if (idx == 0) first.countDown(); continue; }
             String hit = cachedUrl(it.id, now);
             if (!hit.isEmpty()) { it.playUrl = hit; if (idx == 0) first.countDown(); continue; }   // cache hit: starts at once
             final boolean isFirst = idx == 0;
@@ -138,7 +175,7 @@ public class DouyinLiveApi {
             }});
         }
         ex.shutdown();
-        try { first.await(1500, java.util.concurrent.TimeUnit.MILLISECONDS); } catch (Throwable ignored) {}
+        try { first.await(700, java.util.concurrent.TimeUnit.MILLISECONDS); } catch (Throwable ignored) {}
     }
 
     /** GET 一个 m3u8：如果是主列表，返回带宽最高的那个变体地址（绝对地址）；否则返回 ""。 */
@@ -194,8 +231,13 @@ public class DouyinLiveApi {
             if (su == null) continue;
 
             // ---- 档位收集：高 → 低 ----
+            // v3.7: FLV 直链优先（不经 m3u8 主列表，起播快），HLS 档位排在后面做降级候选
             ArrayList<String> urls = new ArrayList<>();
             ArrayList<String> labels = new ArrayList<>();
+            ArrayList<String> flvUrls = new ArrayList<>();
+            ArrayList<String> flvLabels = new ArrayList<>();
+            ArrayList<String> hlsUrls = new ArrayList<>();
+            ArrayList<String> hlsLabels = new ArrayList<>();
             JSONObject sdk = su.optJSONObject("live_core_sdk_data");
             JSONObject pull = sdk == null ? null : sdk.optJSONObject("pull_data");
             JSONObject data = null;
@@ -208,13 +250,26 @@ public class DouyinLiveApi {
                     JSONObject tier = data.optJSONObject(TIERS[t]);
                     if (tier == null) continue;
                     JSONObject main = tier.optJSONObject("main");
+                    String res = main == null ? "" : resSuffix(main.optString("sdk_params", ""), t);
+                    String flv = main == null ? "" : main.optString("flv", "");
+                    if (usableFlv(flv) && !flvUrls.contains(flv)) { flvUrls.add(flv); flvLabels.add(TIER_NAMES[t] + res); }
                     String hls = main == null ? "" : main.optString("hls", "");
-                    if (!usable(hls)) continue;
-                    if (urls.contains(hls)) continue;
-                    urls.add(hls);
-                    labels.add(TIER_NAMES[t] + resSuffix(main.optString("sdk_params", ""), t));
+                    if (usable(hls) && !hlsUrls.contains(hls)) { hlsUrls.add(hls); hlsLabels.add(TIER_NAMES[t] + res); }
                 }
             }
+            // 兜底：flv_pull_url（没有任何 FLV 直链时）
+            if (flvUrls.isEmpty()) {
+                JSONObject fmap = su.optJSONObject("flv_pull_url");
+                if (fmap != null) {
+                    String[][] FLV_TIERS = {{"FULL_HD1", "蓝光"}, {"HD1", "超清"}, {"SD2", "高清"}, {"SD1", "标清"}};
+                    for (String[] mt : FLV_TIERS) {
+                        String flv = fmap.optString(mt[0], "");
+                        if (usableFlv(flv) && !flvUrls.contains(flv)) { flvUrls.add(flv); flvLabels.add(mt[1]); }
+                    }
+                }
+            }
+            urls.addAll(flvUrls); labels.addAll(flvLabels);
+            urls.addAll(hlsUrls); labels.addAll(hlsLabels);
             // 兜底：hls_pull_url_map（stream_data 里没有可用地址时）
             if (urls.isEmpty()) {
                 JSONObject map = su.optJSONObject("hls_pull_url_map");
@@ -267,6 +322,13 @@ public class DouyinLiveApi {
         if (u == null) return false;
         u = u.trim();
         return (u.startsWith("http://") || u.startsWith("https://")) && (u.contains(".m3u8") || u.contains("pull-hls"));
+    }
+
+    /** v3.7: FLV 直链（http(s)://.../xxx.flv?...）。 */
+    private static boolean usableFlv(String u) {
+        if (u == null) return false;
+        u = u.trim();
+        return (u.startsWith("http://") || u.startsWith("https://")) && (u.contains(".flv") || u.contains("pull-flv"));
     }
 
     private static String firstUrl(JSONObject img) {

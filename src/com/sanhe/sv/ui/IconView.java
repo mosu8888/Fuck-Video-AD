@@ -21,7 +21,8 @@ public class IconView extends View {
         super(c);
         this.type = type;
         p.setStyle(Paint.Style.FILL);
-        if (type == POOP) { inactiveColor = 0xFFFFFFFF; activeColor = 0xFFFF5A2D; }   // v3.5: same plain white as 评论; glows red-orange when active
+        // v3.7: 垃圾 uses exactly the same colours as 评论 / 很赞 — plain white normally, the same active red (was orange-red)
+        if (type == POOP) { inactiveColor = 0xFFFFFFFF; activeColor = 0xFFFF2D55; }
         if (type == HEART) inactiveColor = 0xFFFFFFFF;                                  // v3.5: same plain white as 评论
         if (type == COMMENT || type == PERSON || type == DOWNLOAD || type == LIVE || type == VIDEO) inactiveColor = 0xFFFFFFFF;
     }

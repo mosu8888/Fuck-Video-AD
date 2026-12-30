@@ -53,7 +53,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
     private static final int BAR_H_DP = ICON_DP + BAR_VPAD_DP * 2;   // 58dp tall bottom bar: 46dp icon + 6dp top + 6dp bottom
     private static final int RING_EXPAND_DP = 4;          // v3.5: selected highlight ring is drawn 4dp OUTSIDE the 46dp icon square
     private static final int RING_DP = ICON_DP + RING_EXPAND_DP * 2;
-    private static final int ICON_BOTTOM_GAP_DP = 22;   // icons sit above the progress bar (10dp gap + 4dp bar + 8dp to the nav bar)
+    private static final int ICON_BOTTOM_GAP_DP = 8;    // v3.7: bar frame sits close to the home indicator (~half a character of air)
     private static final int ICON_RESERVE_DP = BAR_H_DP + ICON_BOTTOM_GAP_DP;   // v3.5: space reserved above the bottom inset (= top edge of the bar frame)
     private FrameLayout host;
     private ImageView searchBtn;
@@ -236,7 +236,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
                     }
                     for (FeedPage p : pages) if (p != null) {
                         p.setInsets(topInset, bottomInset, leftInset, rightInset);
-                        p.setBottomReserve(dp(ICON_RESERVE_DP));
+                        p.setBottomBar(dp(ICON_RESERVE_DP), dp(ICON_BOTTOM_GAP_DP));
                     }
                 }
                 return in;

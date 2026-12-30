@@ -42,6 +42,11 @@ public class FeedManager {
      * batch is only pulled when the viewer actually swipes past the last queued room (demandMore()).
      */
     public boolean manual = false;
+    /**
+     * v3.7: manual mode + aheadLookahead (live rooms): while the viewer is one room away from the end of the
+     * queue, the next batch is fetched quietly in the background so the next room opens almost at once.
+     */
+    public boolean aheadLookahead = false;
 
     public FeedManager(String platform, Source source, Callback cb) {
         this.platform = platform; this.source = source; this.cb = cb;
@@ -71,7 +76,11 @@ public class FeedManager {
     /** 6 -> 3 prefetch rhythm. Call whenever index changes or a load finishes. */
     public void ensurePrefetch() {
         if (loading || error != null || ended) return;
-        if (manual) return;                      // v3.2 live rooms: never load ahead
+        if (manual) {
+            // v3.7: live rooms — line up the next batch one room ahead (never more than one batch in flight)
+            if (aheadLookahead && items.size() - 1 - index <= 1) load(3);
+            return;
+        }
         if (items.isEmpty()) { load(6); return; }
         int remaining = items.size() - 1 - index;
         if (remaining <= 3) load(3);     // v3.3: 6 -> 3 rhythm: the next batch starts as soon as the viewer reaches the 3rd-to-last clip
@@ -187,6 +196,8 @@ public class FeedManager {
             }
         } catch (Throwable t) {
             err = friendly(t);
+            // v3.7: every batch failure lands in sherror/error_*.txt
+            try { com.sanhe.sv.diag.Diag.error("feed-" + platform, "rawBatch failed (want=" + want + "): " + err, t); } catch (Throwable ignored) {}
         }
         if (err == null && timedOut && added == 0 && items.isEmpty()) err = "加载超时了，点这里重试";
         final String ferr = err;

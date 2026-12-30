@@ -186,6 +186,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     private int leftInset = 0;
     private int rightInset = 0;
     private int bottomReserve = 0;   // extra space kept clear at the lower-left for the host's platform icons
+    private int bottomBarGap = -1;   // v3.7: host's bottom bar frame starts this far above the bottom inset (-1 = unknown)
     // right-hand action column, kept so it can shrink into a compact column on a landscape screen
     private final List<LinearLayout> cells = new ArrayList<>();
     private boolean compactBar = false;
@@ -270,7 +271,8 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             }, new FeedManager.Callback() {
                 @Override public void onUpdate() { if (mgr == liveMgr) FeedPage.this.onUpdate(); }
             });
-            liveMgr.manual = true;      // v3.2: 直播不预加载下一条 —— 刷到最后一间再拉
+            liveMgr.manual = true;
+            liveMgr.aheadLookahead = true;   // v3.7: 下一批直播在后台先拉好      // v3.2: 直播不预加载下一条 —— 刷到最后一间再拉
         } else if ("ks".equals(platform) && liveTab) {
             // v3.4: 小快 看直播 — 快手网页版直播推荐（游客）
             final com.sanhe.sv.net.KuaishouLiveApi lapi = new com.sanhe.sv.net.KuaishouLiveApi();
@@ -280,6 +282,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
                 @Override public void onUpdate() { if (mgr == liveMgr) FeedPage.this.onUpdate(); }
             });
             liveMgr.manual = true;
+            liveMgr.aheadLookahead = true;   // v3.7: 下一批直播在后台先拉好
         } else if ("bv".equals(platform) && liveTab) {
             // v3.4: 小B 看直播 — B站直播推荐（游客）
             final com.sanhe.sv.net.BiliLiveApi lapi = new com.sanhe.sv.net.BiliLiveApi();
@@ -289,6 +292,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
                 @Override public void onUpdate() { if (mgr == liveMgr) FeedPage.this.onUpdate(); }
             });
             liveMgr.manual = true;
+            liveMgr.aheadLookahead = true;   // v3.7: 下一批直播在后台先拉好
         }
         prefetcher = new Prefetcher(getContext(), platform, prefetchNs);
         if (seed != null) {
@@ -383,7 +387,9 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         g.setCornerRadius(dp(ISLAND_H_DP) / 2f);      // pill: radius = half the height
         g.setStroke(Math.max(1, dp(0.8f)), 0x1FFFFFFF);   // faint rim so it reads on pure black frames
         row.setBackground(g);
-        row.setClipToOutline(true);
+        // v3.7: no outline clip any more — the bar now starts at the avatar's left edge, and the pill's
+        // rounded bottom-left corner would otherwise shave its first ~11dp off.
+        row.setClipToOutline(false);
         row.setMinimumWidth(dp(84));
         // top line: [round avatar] + [white author name]
         LinearLayout line = new LinearLayout(c);
@@ -409,7 +415,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         flp.gravity = Gravity.START | Gravity.CENTER_VERTICAL;
         bar.addView(fill, flp);
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(dp(40), dp(2.5f));
-        blp.leftMargin = dp(5 + AVATAR_DP + 7);
+        blp.leftMargin = dp(5);                 // v3.7: left edge aligned with the avatar (line padding 5dp)
         blp.bottomMargin = dp(0.5f);
         bar.setVisibility(INVISIBLE);
         row.addView(bar, blp);
@@ -556,6 +562,13 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             }
             @Override public void onError(final String message) {
                 final String keyAtError = showingKey;
+                // v3.7: playback errors go to sherror/error_*.txt too (throttled inside Diag)
+                try {
+                    Item ce = mgr == null ? null : mgr.current();
+                    com.sanhe.sv.diag.Diag.error("play", "player error: " + message + " | " + (ce == null ? "-" : (ce.platform + ":" + ce.id))
+                            + " url=" + shortUrl(urlCandidates.isEmpty() ? "" : urlCandidates.get(Math.min(urlIdx, urlCandidates.size() - 1)))
+                            + " live=" + liveMode);
+                } catch (Throwable ignored) {}
                 // Try the next lower quality tier first (e.g. 1080p -> 720p -> 540p);
                 // only complain when every tier failed. Posted so the old player is fully
                 // torn down before the retry replaces it.
@@ -888,6 +901,14 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     }
 
     /** Height (px) to keep clear above the bottom inset, so the title sits above the host's platform icons. */
+    /** v3.7: bottomReserve = distance from the bottom inset up to the TOP edge of the host's bar frame;
+     *  barGap = distance from the bottom inset up to its BOTTOM edge. Side column frames end level with it. */
+    public void setBottomBar(int reservePx, int barGapPx) {
+        bottomReserve = Math.max(0, reservePx);
+        bottomBarGap = barGapPx;
+        post(new Runnable() { @Override public void run() { applyLayout(); } });
+    }
+
     public void setBottomReserve(int px) {
         bottomReserve = Math.max(0, px);
         applyLayout();
@@ -951,7 +972,12 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         // bar frame (they never cross it any more). bottomReserve = distance from the bottom inset to the
         // top edge of the bar frame (set by the host). Landscape (bar hidden) keeps the old edge gap.
         int barTop = (!land && bottomReserve > 0) ? bottom + bottomReserve : -1;
-        int barBottom = barTop > 0 ? barTop + dp(14) : bottom + dp(land ? 10 : 26);
+        // v3.7: the left / right button columns drop down so their frames end level with the bottom bar
+        // frame (same bottom edge). Landscape or pages without a host bar keep the old edge gap.
+        int barBottom;
+        if (barTop <= 0) barBottom = bottom + dp(land ? 10 : 26);
+        else if (bottomBarGap >= 0) barBottom = Math.max(0, bottom + bottomBarGap - dp(1));   // 1dp: the side frames have a 1dp outer stroke, so the visible edges match
+        else barBottom = barTop + dp(14);
         LayoutParams frlp = (LayoutParams) fixedBar.getLayoutParams();
         frlp.bottomMargin = barBottom;
         frlp.rightMargin = right + dp(4);
@@ -1101,16 +1127,19 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
 
     // ---------------- playback progress ----------------
     /** Called from the player about every 200 ms. */
-    /** v3.5: the bar lives inside the author capsule -> exactly as wide as the author name. */
+    /** v3.7: the bar starts at the avatar's left edge and ends at the right edge of the author name. */
     private void syncProgressWidth() {
         if (progressTrack == null || authorRow == null || authorView == null) return;
         int nw = authorView.getWidth();
         if (nw <= 0) return;
+        // capsule line: [5dp pad][avatar AVATAR_DP][7dp gap][name nw][13dp pad]
+        // bar: left = 5dp (avatar left), right = 5 + AVATAR_DP + 7 + nw (= name right)
+        int target = dp(AVATAR_DP + 7) + nw;
         // v3.6 CRASH FIX: the bar lives inside the author capsule, which is a LINEAR layout, so its
         // LayoutParams are LinearLayout.LayoutParams — casting them to FrameLayout.LayoutParams threw
         // ClassCastException the moment the first clip started (v3.5 crash on launch).
         android.view.ViewGroup.LayoutParams lp = progressTrack.getLayoutParams();
-        if (lp != null && lp.width != nw) { lp.width = nw; progressTrack.setLayoutParams(lp); }
+        if (lp != null && lp.width != target) { lp.width = target; progressTrack.setLayoutParams(lp); }
     }
 
     private void updateProgressUi() {
@@ -1871,6 +1900,13 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         armWatchdog();                            // 20 s without a first frame -> "视频无法播放" + skip
     }
 
+    /** v3.7: url with the query string cut off, for the error log. */
+    private static String shortUrl(String u) {
+        if (u == null) return "";
+        int q = u.indexOf('?');
+        return (q > 0 ? u.substring(0, q) : u);
+    }
+
     /** (Re)starts the player on one quality tier of the current clip. */
     private void startUrl(String url) {
         frameShown = false; buffering = false; videoError = false;
@@ -2035,6 +2071,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         resetPosition();
         render();
         refreshPrefetch();
+        if (mgr.manual && mgr.aheadLookahead) mgr.ensurePrefetch();   // v3.7: 开下一间时同时预取下一批直播
         // v3.2: live rooms never load ahead — the next batch is only requested in settle()/goNext()
         // when the viewer actually swipes up from the last queued room.
         if (dir < 0 && !mgr.manual) mgr.ensurePrefetch();
