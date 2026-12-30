@@ -66,12 +66,13 @@ public class MainActivity extends Activity implements FeedPage.Host {
     private static final long ICON_ANIM_MS = 280;
     private static final float ICON_IDLE_ALPHA = 0.5f;
     private static final float ICON_IDLE_SCALE = 1f;     // v3.5: all three icons keep the same square size (no shrink on the side slots)
+    private static final float ICON_SEL_SCALE = 1.28f;   // v6.5: 选中的平台图标放大显示（未选中的保持 1.0）
     private static final int ICON_DP = 46;
     private static final int CELL_DP = ICON_DP + 20;       // icon slot: icon (46dp) + 10dp side margins
-    private static final int BAR_VPAD_DP = 6;             // v3.5: equal air above / below the icons inside the bar frame
-    private static final int BAR_H_DP = ICON_DP + BAR_VPAD_DP * 2;   // 58dp tall bottom bar: 46dp icon + 6dp top + 6dp bottom
     private static final int RING_EXPAND_DP = 4;          // v3.5: selected highlight ring is drawn 4dp OUTSIDE the 46dp icon square
     private static final int RING_DP = ICON_DP + RING_EXPAND_DP * 2;
+    private static final int BAR_VPAD_DP = 8;             // v3.5: equal air above / below the icons inside the bar frame
+    private static final int BAR_H_DP = 72;              // v6.5: 条高按「选中的放大图标(46*1.28≈59dp)+圆环(54*1.28≈69dp)」留量，避免被裁掉
     private static final int ICON_BOTTOM_GAP_DP = 8;    // v3.7: bar frame sits close to the home indicator (~half a character of air)
     private static final int ICON_RESERVE_DP = BAR_H_DP + ICON_BOTTOM_GAP_DP;
     // v4.2: the v4.0 experiment (frames stretched down to the very bottom edge, ignoring the nav-bar inset)
@@ -170,14 +171,20 @@ public class MainActivity extends Activity implements FeedPage.Host {
             boolean sel = i == 0;
             iconTx[i] = targetTx(i);
             iconAlpha[i] = sel ? 1f : ICON_IDLE_ALPHA;
-            iconScale[i] = 1f;
+            iconScale[i] = sel ? ICON_SEL_SCALE : ICON_IDLE_SCALE;
             iconRingA[i] = sel ? 1f : 0f;
         }
         for (int i = 0; i < TAB_COUNT; i++) {
             if (iconViews[i] == null) continue;
             iconViews[i].setTranslationX(iconTx[i]);
             iconViews[i].setAlpha(iconAlpha[i]);
-            if (ringViews[i] != null) ringViews[i].setTranslationX(iconTx[i]);
+            iconViews[i].setScaleX(iconScale[i]);
+            iconViews[i].setScaleY(iconScale[i]);
+            if (ringViews[i] != null) {
+                ringViews[i].setTranslationX(iconTx[i]);
+                ringViews[i].setScaleX(iconScale[i]);
+                ringViews[i].setScaleY(iconScale[i]);
+            }
             if (iconRings[i] != null) iconRings[i].setAlpha(Math.round(iconRingA[i] * 255));
         }
         // v2.9: the loading spinner is drawn on the selected (centre) icon slot of the bottom row, on top of the icons
@@ -187,7 +194,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
         FrameLayout.LayoutParams splp = new FrameLayout.LayoutParams(dp(ICON_DP), dp(ICON_DP), Gravity.CENTER);
         bottomIcons.addView(tabSpinner, splp);
         // v4.8: with four tabs the selected icon sits in slot 1 (half a cell left of the bar centre)
-        if (TAB_COUNT > 3) tabSpinner.setTranslationX(-((TAB_COUNT - 1) / 2f - 1f) * dp(CELL_DP));   // v6.2: 选中图标在 slot 1，相对整条居中位置算偏移
+        tabSpinner.setTranslationX(slotDx(slotOf(cur)));   // v6.5: 加载圈跟着「当前选中」那一格（固定槽位）
 
         // v3.0: pause mark on the same selected-icon slot (dark translucent disc + two white bars)
         tabPaused = new PauseBadge(this);
@@ -195,7 +202,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
         tabPaused.setVisibility(View.GONE);
         FrameLayout.LayoutParams pplp = new FrameLayout.LayoutParams(dp(ICON_DP), dp(ICON_DP), Gravity.CENTER);
         bottomIcons.addView(tabPaused, pplp);
-        if (TAB_COUNT > 3) tabPaused.setTranslationX(-((TAB_COUNT - 1) / 2f - 1f) * dp(CELL_DP));
+        tabPaused.setTranslationX(slotDx(slotOf(cur)));
 
         // three slots wide, centred along the bottom edge; the playback progress bar sits right underneath (inside FeedPage)
         FrameLayout.LayoutParams bilp = new FrameLayout.LayoutParams(dp(CELL_DP * TAB_COUNT), dp(BAR_H_DP), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
@@ -517,20 +524,20 @@ public class MainActivity extends Activity implements FeedPage.Host {
         uiTick.postDelayed(this, 600);
     }};
 
-    /** v2.6: selected icon -> centre slot (1); the two others fill the left (0) then right (2) slot in platform order. */
+    /**
+     * v6.5: 图标位置固定 —— 每个平台永远待在 ORDER（显示顺序）里的那一格，不再因为「被选中」而挪到中间。
+     * 默认 ORDER = bv, ks, dy, wb, x(, xhs) -> 抖音固定第 3 格；选中的那格只是放大 + 亮 + 白圈。
+     */
     private int slotOf(int i) {
-        if (i == cur) return 1;
-        // v6.3: 其余图标按 ORDER（显示顺序）依次填充槽位，而不是按 PLATFORMS 下标
         int n = 0;
-        for (int k : ORDER) { if (k == cur) continue; if (k == i) break; n++; }
-        if (TAB_COUNT <= 3) return n == 0 ? 0 : 2;
-        // v4.8: four tabs — the selected icon keeps slot 1, the others fill slots 0, 2, 3 in platform order
-        // v6.2: 通用化（5 个 / 6 个 tab）：选中占 slot 1，其余依次填 0, 2, 3, 4, ...
-        int slot = n == 0 ? 0 : n + 1;
-        return Math.min(slot, TAB_COUNT - 1);
+        for (int k : ORDER) { if (k == i) return n; n++; }
+        return 0;
     }
 
     private float targetTx(int i) { return slotOf(i) * dp(CELL_DP); }
+
+    /** 槽位相对底栏中心的水平偏移（用于加载圈 / 暂停标记定位到「当前选中」那一格）。 */
+    private float slotDx(int slot) { return (slot - (TAB_COUNT - 1) / 2f) * dp(CELL_DP); }
 
     /** v2.5: glides both icons (position + brightness + scale + highlight ring) to the new tab. */
     private void animateIcons() {
@@ -543,9 +550,9 @@ public class MainActivity extends Activity implements FeedPage.Host {
             fromTx[i] = iconTx[i]; fromA[i] = iconAlpha[i]; fromS[i] = iconScale[i]; fromR[i] = iconRingA[i];
             toTx[i] = targetTx(i);
             toA[i] = sel ? 1f : ICON_IDLE_ALPHA;
-            toS[i] = sel ? 1f : ICON_IDLE_SCALE;
+            toS[i] = sel ? ICON_SEL_SCALE : ICON_IDLE_SCALE;
             toR[i] = sel ? 1f : 0f;
-            if (Math.abs(toTx[i] - fromTx[i]) > 0.5f || Math.abs(toA[i] - fromA[i]) > 0.005f || Math.abs(toR[i] - fromR[i]) > 0.005f) moved = true;
+            if (Math.abs(toTx[i] - fromTx[i]) > 0.5f || Math.abs(toA[i] - fromA[i]) > 0.005f || Math.abs(toS[i] - fromS[i]) > 0.002f || Math.abs(toR[i] - fromR[i]) > 0.005f) moved = true;
         }
         if (iconAnim != null) { iconAnim.cancel(); iconAnim = null; }
         if (!moved) { applyIconFrame(0f, fromTx, fromA, fromS, fromR, toTx, toA, toS, toR); return; }
@@ -573,9 +580,17 @@ public class MainActivity extends Activity implements FeedPage.Host {
             iv.setAlpha(iconAlpha[i]);
             iv.setScaleX(iconScale[i]);
             iv.setScaleY(iconScale[i]);
-            if (ringViews[i] != null) ringViews[i].setTranslationX(iconTx[i]);
+            if (ringViews[i] != null) {
+                ringViews[i].setTranslationX(iconTx[i]);
+                ringViews[i].setScaleX(iconScale[i]);   // v6.5: 白圈跟着选中图标一起放大（同心）
+                ringViews[i].setScaleY(iconScale[i]);
+            }
             if (iconRings[i] != null) iconRings[i].setAlpha(Math.max(0, Math.min(255, Math.round(iconRingA[i] * 255))));
         }
+        // v6.5: 加载圈 / 暂停标记固定贴在最靠近当前选中格的位置（槽位固定之后不能再写死 slot 1）
+        float curDx = iconTx[cur] - ((TAB_COUNT - 1) / 2f) * dp(CELL_DP);
+        if (tabSpinner != null) tabSpinner.setTranslationX(curDx);
+        if (tabPaused != null) tabPaused.setTranslationX(curDx);
     }
 
     @Override public void onUserInteraction() {
