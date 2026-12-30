@@ -34,6 +34,9 @@ import java.util.concurrent.atomic.AtomicLong;
  *
  * v3.7: everything goes into one folder named "sherror":
  *   crash_yyyyMMdd_HHmmss.txt / anr_yyyyMMdd_HHmmss.txt / error_yyyyMMdd_HHmmss.txt
+ * v4.3: the version is part of the file name so a report shows at a glance which build wrote it:
+ *   crash_v42_yyyyMMdd_HHmmss.txt / anr_v42_yyyyMMdd_HHmmss.txt / error_v42_yyyyMMdd_HHmmss.txt
+ *   ("v42" is the versionName 4.2 with its dots removed; the folder and time format are unchanged)
  *
  * Where: first /storage/emulated/0/sherror/ (works up to Android 9, and Android 10 with legacy
  * storage); if that is refused, Download/sherror/ through MediaStore (Android 10+); then the app's
@@ -103,7 +106,7 @@ public final class Diag {
                     String path = null;
                     try {
                         String body = buildCrashReport(t, e);
-                        String name = "crash_" + stamp() + ".txt";
+                        String name = reportName("crash");
                         path = saveReport(appCtx, name, body);
                         toastFromAnyThread(path == null ? "崩溃报告写入失败" : "崩溃报告已保存: " + path);
                         log("Diag", "crash saved -> " + path);
@@ -158,7 +161,7 @@ public final class Diag {
                                 if (!reported) {
                                     reported = true;
                                     String body = buildAnrReport(stall);
-                                    String name = "anr_" + stamp() + ".txt";
+                                    String name = reportName("anr");
                                     String path = saveReport(appCtx, name, body);
                                     log("Diag", "anr saved -> " + path);
                                     toastFromAnyThread(path == null ? "卡顿报告写入失败" : "主线程卡住 " + (stall / 1000) + " 秒，报告已保存: " + path);
@@ -195,6 +198,32 @@ public final class Diag {
 
     private static String stamp() {
         synchronized (FILE_TS) { return FILE_TS.format(new Date()); }
+    }
+
+    /** v4.3: cached short version tag for report file names — versionName "4.2" -> "v42". */
+    private static volatile String VER_TAG = null;
+
+    private static String verTag() {
+        String v = VER_TAG;
+        if (v != null) return v;
+        String out = "v0";
+        try {
+            PackageInfo pi = appCtx.getPackageManager().getPackageInfo(appCtx.getPackageName(), 0);
+            String n = pi.versionName == null ? "" : pi.versionName.trim();
+            StringBuilder sb = new StringBuilder("v");
+            for (int i = 0; i < n.length(); i++) {
+                char ch = n.charAt(i);
+                if ((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')) sb.append(ch);
+            }
+            if (sb.length() > 1) out = sb.toString();
+        } catch (Throwable ignored) {}
+        VER_TAG = out;
+        return out;
+    }
+
+    /** v4.3: report file name: <prefix>_<vNN>_<yyyyMMdd_HHmmss>.txt */
+    private static String reportName(String prefix) {
+        return prefix + "_" + verTag() + "_" + stamp() + ".txt";
     }
 
     private static void toastFromAnyThread(final String msg) {
@@ -336,7 +365,7 @@ public final class Diag {
                 sb.append(sw.toString()).append('\n');
             }
             sb.append("\n---- 最近日志 ----\n").append(recentLogs());
-            String path = saveReport(appCtx, "error_" + stamp() + ".txt", sb.toString());
+            String path = saveReport(appCtx, reportName("error"), sb.toString());
             if (path != null) ERR_FILES.incrementAndGet();
         } catch (Throwable ignored) {}
     }
@@ -379,7 +408,7 @@ public final class Diag {
                 for (int i = 0; i < Math.min(st.length, 40); i++) sb.append("    at ").append(st[i]).append('\n');
             } catch (Throwable t) { sb.append("  (读取失败: ").append(t).append(")\n"); }
             sb.append("\n---- 最近日志 ----\n").append(recentLogs());
-            return saveReport(appCtx, "error_" + stamp() + ".txt", sb.toString());
+            return saveReport(appCtx, reportName("error"), sb.toString());
         } catch (Throwable t) {
             return null;
         }
