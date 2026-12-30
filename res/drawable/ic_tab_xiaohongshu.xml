@@ -1,11 +1,28 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 小红书 style app icon: red rounded square with a white rounded "note card" and a red play mark (vector) -->
+<!-- 小红书 style app icon (v5.0): red notebook — dark-red spine on the left, #C81E2B cover, a red bookmark tab
+     sticking out of the top, two light lines on the cover, cream page edges showing on the right and bottom -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="48dp"
     android:height="48dp"
     android:viewportWidth="48"
     android:viewportHeight="48">
-    <path android:fillColor="#FFFF2442" android:pathData="M12,0 L36,0 A12,12 0 0 1 48,12 L48,36 A12,12 0 0 1 36,48 L12,48 A12,12 0 0 1 0,36 L0,12 A12,12 0 0 1 12,0 Z" />
-    <path android:fillColor="#FFFFFFFF" android:pathData="M14,11 L34,11 A4,4 0 0 1 38,15 L38,33 A4,4 0 0 1 34,37 L14,37 A4,4 0 0 1 10,33 L10,15 A4,4 0 0 1 14,11 Z" />
-    <path android:fillColor="#FFFF2442" android:pathData="M21,17.5 L31.5,24 L21,30.5 Z" />
+    <group android:translateX="-1.76" android:translateY="-0.38" android:scaleX="1.15" android:scaleY="1.15">
+        <!-- bookmark tab -->
+        <path android:fillColor="#FFC81E2B"
+            android:pathData="M23.25,5.3 A0.3,0.3 0 0 1 23.55,5.0 L25.11,5.0 A0.3,0.3 0 0 1 25.41,5.3 L25.41,9.8 L23.25,9.8 Z" />
+        <!-- cream page block (shows on the right and the bottom of the cover) -->
+        <path android:fillColor="#FFEBE5D9"
+            android:pathData="M12.2,11.0 L33.1,11.0 A1.3,1.3 0 0 1 34.4,12.3 L34.4,36.1 A1.3,1.3 0 0 1 33.1,37.4 L12.2,37.4 A1.3,1.3 0 0 1 10.9,36.1 L10.9,12.3 A1.3,1.3 0 0 1 12.2,11.0 Z" />
+        <!-- dark-red spine -->
+        <path android:fillColor="#FF9E1423"
+            android:pathData="M11.4,9.2 L12.7,9.2 L12.7,35.5 L11.4,35.5 A1.0,1.0 0 0 1 10.4,34.5 L10.4,10.2 A1.0,1.0 0 0 1 11.4,9.2 Z" />
+        <!-- red cover -->
+        <path android:fillColor="#FFC81E2B"
+            android:pathData="M12.7,9.2 L31.6,9.2 A0.8,0.8 0 0 1 32.4,10.0 L32.4,34.7 A0.8,0.8 0 0 1 31.6,35.5 L12.7,35.5 Z" />
+        <!-- two light lines on the cover (top one longer) -->
+        <path android:strokeColor="#FFFBECF1" android:strokeWidth="1.05" android:strokeLineCap="round"
+            android:pathData="M16.9,21.5 L27.6,21.5" />
+        <path android:strokeColor="#FFFBECF1" android:strokeWidth="1.05" android:strokeLineCap="round"
+            android:pathData="M16.9,23.75 L23.4,23.75" />
+    </group>
 </vector>

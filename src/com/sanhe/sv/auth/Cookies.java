@@ -55,17 +55,31 @@ public final class Cookies {
      */
     public static String loginUrl(String p) {
         if (DY.equals(p)) return "https://www.douyin.com/login_page";
-        if (KS.equals(p)) return "https://passport.kuaishou.com/pc/account/login/?sid=kuaishou.web.cp.api";
+        // v5.0: 快手 passport 直连（带 redirect/sid）被风控判「跳转地址不合法」-> 改从移动版首页 m.kuaishou.com 进入，
+        // 页面里自己点登录，回跳地址由快手页面自己生成，我们不再拼任何参数
+        if (KS.equals(p)) return "https://m.kuaishou.com/";
         if (BV.equals(p)) return "https://passport.bilibili.com/login";
         if (XHS.equals(p)) return "https://www.xiaohongshu.com/explore";
         return "about:blank";
     }
 
+    /** v5.0: 快手首页被拦或空页面时的第二个入口（电脑版首页，页头有登录按钮）。 */
+    public static String fallbackUrl(String p) {
+        if (KS.equals(p)) return "https://www.kuaishou.com/";
+        if (DY.equals(p)) return "https://www.douyin.com/";
+        if (XHS.equals(p)) return "https://www.xiaohongshu.com/";
+        return "";
+    }
+
+    /** v5.0: Chrome 手机 UA（快手/B站 的移动页面在手机 UA 下才是正常网页，而不是下载落地页）。 */
+    public static final String UA_MOBILE = "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36";
+
     /** v4.9: 电脑版 UA (抖音/快手/小红书 的登录页在手机上都能正常显示)；B站继续用手机版。 */
     public static final String UA_DESKTOP = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
 
     public static boolean wantsDesktopUa(String p) {
-        return DY.equals(p) || KS.equals(p) || XHS.equals(p);
+        // v5.0: 快手 改用手机版首页 + Chrome 手机 UA；抖音/小红书 继续电脑 UA
+        return DY.equals(p) || XHS.equals(p);
     }
 
     /** The cookie name the manual "已登录，保存并返回" button requires before it will save. */
@@ -76,17 +90,21 @@ public final class Cookies {
 
     /** Home pages whose cookie jar holds this platform's login cookies. */
     public static String[] domains(String p) {
-        if (DY.equals(p)) return new String[]{"https://www.douyin.com/", "https://douyin.com/", "https://m.douyin.com/"};
-        if (KS.equals(p)) return new String[]{"https://www.kuaishou.com/", "https://m.kuaishou.com/"};
+        // v5.0: 登录字段可能写在任一相关域上（passport / sso / ies / m 站），全部扫一遍
+        if (DY.equals(p)) return new String[]{"https://www.douyin.com/", "https://douyin.com/", "https://m.douyin.com/",
+                "https://www.iesdouyin.com/", "https://passport.douyin.com/", "https://sso.douyin.com/", "https://www.douyin.com/login_page"};
+        if (KS.equals(p)) return new String[]{"https://www.kuaishou.com/", "https://m.kuaishou.com/", "https://v.m.kuaishou.com/",
+                "https://passport.kuaishou.com/", "https://id.kuaishou.com/", "https://live.kuaishou.com/"};
         if (BV.equals(p)) return new String[]{"https://www.bilibili.com/", "https://passport.bilibili.com/", "https://m.bilibili.com/"};
-        if (XHS.equals(p)) return new String[]{"https://www.xiaohongshu.com/", "https://www.xiaohongshu.com/login", "https://edith.xiaohongshu.com/"};
+        if (XHS.equals(p)) return new String[]{"https://www.xiaohongshu.com/", "https://www.xiaohongshu.com/explore", "https://edith.xiaohongshu.com/", "https://m.xiaohongshu.com/"};
         return new String[0];
     }
 
     /** Cookie names that only exist after a real sign-in (first non-empty one decides). */
     static String[] loginKeys(String p) {
-        if (DY.equals(p)) return new String[]{"sessionid", "sessionid_ss"};
-        if (KS.equals(p)) return new String[]{"kuaishou.server.web_st", "kuaishou.server.web_ph"};
+        // v5.0: 抖音认 sessionid/sessionid_ss/sid_tt/uid_tt 任一；快手认 web_st/web_ph/userId/passToken 任一
+        if (DY.equals(p)) return new String[]{"sessionid", "sessionid_ss", "sid_tt", "uid_tt"};
+        if (KS.equals(p)) return new String[]{"kuaishou.server.web_st", "kuaishou.server.web_ph", "userId", "passToken"};
         if (BV.equals(p)) return new String[]{"SESSDATA"};
         if (XHS.equals(p)) return new String[]{"web_session"};
         return new String[0];
@@ -94,8 +112,8 @@ public final class Cookies {
 
     /** Cookie names worth showing on the settings page. */
     static String[] keyNames(String p) {
-        if (DY.equals(p)) return new String[]{"sessionid", "sessionid_ss", "sid_tt", "ttwid", "passport_csrf_token"};
-        if (KS.equals(p)) return new String[]{"kuaishou.server.web_st", "kuaishou.server.web_ph", "userId", "did"};
+        if (DY.equals(p)) return new String[]{"sessionid", "sessionid_ss", "sid_tt", "uid_tt", "ttwid", "odin_tt", "passport_csrf_token"};
+        if (KS.equals(p)) return new String[]{"kuaishou.server.web_st", "kuaishou.server.web_ph", "userId", "passToken", "did", "kuaishou.smart_captcha"};
         if (BV.equals(p)) return new String[]{"SESSDATA", "bili_jct", "DedeUserID", "buvid3"};
         if (XHS.equals(p)) return new String[]{"web_session", "a1", "webId", "xsecuid"};
         return new String[0];
@@ -191,6 +209,36 @@ public final class Cookies {
         String path = writeLog(ctx, p, h);
         Diag.log("Cookies", "saved " + p + " count=" + m.size() + " loggedIn=" + (loginKeyFound(p, h) != null) + " log=" + path);
         return h;
+    }
+
+    /** v5.0: the cookie NAMES the WebView holds right now (never values) — for the login-failure log. */
+    public static String namesFromWeb(Context ctx, String p) {
+        try {
+            LinkedHashMap<String, String> m = collectFromWeb(ctx, p);
+            StringBuilder sb = new StringBuilder();
+            for (String k : m.keySet()) { if (sb.length() > 0) sb.append(", "); sb.append(k); }
+            return sb.length() == 0 ? "(无)" : sb.toString();
+        } catch (Throwable t) { return "(读取失败)"; }
+    }
+
+    /** v5.0: a sign-in attempt that ended without a login cookie -> sherror/login_fail_<tag>_....txt (URL + cookie names only). */
+    public static void writeFailLog(Context ctx, String p, String url, String why) {
+        try {
+            String name = "login_fail_" + tag(p) + "_" + Diag.verTagNow() + "_" + Diag.stampNow() + ".txt";
+            SimpleDateFormat f = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA);
+            StringBuilder sb = new StringBuilder();
+            sb.append("上滑 登录未完成记录（不含 cookie 值）\n");
+            sb.append("版本: " + Diag.versionNameNow() + "\n");
+            sb.append("平台: " + label(p) + " (" + tag(p) + ")\n");
+            sb.append("时间: " + f.format(new Date()) + "\n");
+            sb.append("当前页面: " + (url == null ? "" : url) + "\n");
+            sb.append("原因: " + (why == null ? "" : why) + "\n");
+            sb.append("登录判定字段: " + primaryKey(p) + "\n");
+            sb.append("页面里现有的 cookie 名: " + namesFromWeb(ctx, p) + "\n");
+            sb.append("已保存的 cookie 名: " + keyFields(p, header(p)) + "\n");
+            String path = Diag.saveCookieLog(name, sb.toString());
+            Diag.log("Cookies", "fail log " + name + " -> " + path + " url=" + url);
+        } catch (Throwable t) { Diag.log("Cookies", "writeFailLog failed " + t); }
     }
 
     /** Writes sherror/cookie_<tag>_vNN_yyyyMMdd_HHmmss.txt (replacing this platform's previous file). */

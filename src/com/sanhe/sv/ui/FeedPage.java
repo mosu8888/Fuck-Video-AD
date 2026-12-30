@@ -88,6 +88,13 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     private TextView liveLabel;
     // v3.4: live-room info split out of the title — viewer count above 很赞 (right column), quality above 看直播/看视频 (left column)
     private TextView liveCountView, liveQualityView;
+    // v5.0: 清晰度切换 —— 文字 + 切换图标一行，点击循环切换清晰度
+    private LinearLayout liveQualityRow;
+    private IconView liveQualitySwitch;
+    private List<String> urlLabels = new ArrayList<>();
+    private boolean liveQualitySwitchable = false;
+    private boolean liveUserSwitch = false;
+    private int liveSwitchTries = 0;
     private String liveCountText = "", liveQualityText = "";
     private int leftBarH = 0;
     private final Host host;
@@ -110,6 +117,8 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     // current page views
     private ImageView cover;
     private CropVideoView video;
+    private VideoReflectionView refl;      // v5.0: blurred mirror under a landscape clip (portrait window only)
+    private boolean reflRunning = false;
     private LinearLayout stateBox;
     private String xhsLastCookie = "";      // v4.8: cookie seen on the last 小红书 onShow()
     private TextView stateText;
@@ -171,17 +180,27 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     private boolean loadTimeoutLogged = false;
     private long loadStartedAt = 0;
     private String lastPlayerError = "";
-    // v4.9 cellular-data guard: on mobile data EVERY playback is confirmed first (not once per session)
-    private boolean mobileBlocked = false;      // no consent for this playback (declined or not asked yet): paused, prefetch stopped
+    // v5.0 cellular-data guard: ONE 是 per mobile session — after that no more questions until Wi-Fi → mobile again.
+    // 否 / no answer at all (back key, tap outside, tab hidden, timeout) = no playback, no prefetch, no feed request.
+    private boolean mobileBlocked = false;      // no consent yet / declined: paused, prefetch stopped, feed on hold
     private boolean mobileAsking = false;       // question dialog is on screen
-    private boolean mobileOk = false;           // viewer tapped 是 for the playback that is running now (expires on pause / next clip / hide / Wi-Fi→mobile)
+    private boolean mobileOk = false;           // viewer tapped 是 on mobile data: stays true for the rest of this mobile session
     private boolean mobileHoldAtStart = false;  // held before any source was handed to the player (nothing loaded / parsed yet)
     private boolean lastMobile = false;         // previous transport state, to notice a Wi-Fi → mobile switch
     private boolean pausedByGate = false;       // pause came from the guard, not from a tap
     private AlertDialog mobileDialog;
+    private static final long MOBILE_ASK_TIMEOUT_MS = 15000L;   // v5.0: no answer in 15 s = not agreed
+    private final Runnable mobileAskTimeout = new Runnable() { @Override public void run() {
+        if (!mobileAsking) return;
+        mobileAsking = false;
+        AlertDialog d = mobileDialog;
+        mobileDialog = null;
+        if (d != null) { try { d.dismiss(); } catch (Throwable ignored) {} }
+        denyMobile();                                    // v5.0: unanswered = no playback, no prefetch
+    }};
     // v2.4 unplayable watchdog: 20 s without a first frame -> toast and skip to the next clip
     private static final long WATCHDOG_MS = 20000L;
-    private static final long LIVE_WATCHDOG_MS = 12000L;   // v3.3: live rooms get 12 s before we give up and hop to the next room
+    private static final long LIVE_WATCHDOG_MS = 7000L;    // v5.0: 直播 7s 还没出首帧就跳下一间（原来是 12s）
     private Runnable watchdog;
     private long watchdogDeadline = 0;
     private final HashSet<String> badKeys = new HashSet<>();   // clips that failed to start; never replayed
@@ -192,6 +211,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     private int resumeMs = 0;                                  // position the next setSource should start from
     private int lastPosMs = 0;                                 // last playback position reported by the ticker
     private int skipGuard = 0;
+    private final HashMap<String, Integer> resumeByKey = new HashMap<>();   // v5.0: 剪贴板插入后，回到上一条时接着上次的进度
     private ConnectivityManager.NetworkCallback netCb;
     private boolean netWatching = false;
 
@@ -282,7 +302,27 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             // v4.8: cookie captured by the in-app WebView login (empty string = guest)
             api.setCookie(com.sanhe.sv.auth.Cookies.header("dy"));
             dyApi = api;
-            src = new FeedManager.Source() { @Override public List<Item> rawBatch() throws Exception { return api.feed(); } };
+            src = new FeedManager.Source() { @Override public List<Item> rawBatch() throws Exception {
+                // v5.0: 登录后优先用隐藏 WebView 打开已登录的抖音推荐页，截获页面自己签名的 tab/feed 响应
+                //（跟账号兴趣相关）；截不到/超时就退回下面的通用 tab/feed，并写日志。
+                if (com.sanhe.sv.net.DouyinWebFeed.usable()) {
+                    try {
+                        for (int k = 0; k < 2; k++) {
+                            String body = com.sanhe.sv.net.DouyinWebFeed.nextFeedJson(k == 0 ? 14000L : 7000L);
+                            if (body == null) break;
+                            List<Item> got = com.sanhe.sv.net.DouyinApi.parseWebBody(body);
+                            if (got != null && !got.isEmpty()) {
+                                com.sanhe.sv.diag.Diag.log("DyWeb", "feed ok items=" + got.size());
+                                return got;
+                            }
+                        }
+                        com.sanhe.sv.diag.Diag.log("sherror", "dy web feed empty/timeout, fallback to generic tab/feed");
+                    } catch (Throwable t) {
+                        com.sanhe.sv.diag.Diag.log("sherror", "dy web feed failed: " + t + ", fallback to generic tab/feed");
+                    }
+                }
+                return api.feed();
+            } };
         } else if ("ks".equals(platform)) {
             final KsApi api = new KsApi();
             api.setCookie(com.sanhe.sv.auth.Cookies.header("ks"));
@@ -494,11 +534,10 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     private TextView makeLiveCaption(Context c) {
         TextView tv = new TextView(c);
         tv.setTextColor(0xFFFFFFFF);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, COL_LABEL_SP);   // v5.0: 和「看直播/看视频」按钮文字同一字号
         tv.setGravity(Gravity.CENTER);
         tv.setSingleLine(true);
-        tv.setEllipsize(android.text.TextUtils.TruncateAt.START);
-        tv.setShadowLayer(dp(2.6f), 0f, dp(0.8f), 0xF0000000);
+        tv.setShadowLayer(dp(2.8f), 0f, dp(1), 0xE6000000);          // v5.0: 同一白色文字 + 阴影样式
         tv.setVisibility(GONE);
         tv.setClickable(false);
         tv.setFocusable(false);
@@ -589,6 +628,10 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         video = new CropVideoView(c);
         content.addView(video, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
 
+        // v5.0: 横屏视频下方的高斯模糊倒影（叠在视频之上、黑色遮罩之下：加载中/黑屏时自然被盖住）
+        refl = new VideoReflectionView(c, video);
+        content.addView(refl, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+
         // black mask directly above the video surface: hides the previous clip's last frame
         // until the new clip reports its first frame (replaces the old "hide the TextureView" trick,
         // which stopped the player from ever delivering frame callbacks).
@@ -633,7 +676,20 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
                 main.post(new Runnable() { @Override public void run() {
                     if (keyAtError == null || !keyAtError.equals(showingKey)) return;
                     // v4.0: a live room that fails (HLS/FLV unsupported or cut) is skipped right away — no tier loop, no slow refresh
-                    if (liveMode && !frameShown) { skipToNextRoom(keyAtError); return; }
+                    if (liveMode && !frameShown) {
+                        // v5.0: 用户手动切的清晰度播不了 → 先把其余档位试完，全失败才跳过这个直播间
+                        if (liveUserSwitch && !urlCandidates.isEmpty() && liveSwitchTries + 1 < urlCandidates.size()) {
+                            liveSwitchTries++;
+                            urlIdx = (urlIdx + 1) % urlCandidates.size();
+                            updateQualityCaption();
+                            frameShown = false; buffering = false; videoError = false;
+                            startUrl(urlCandidates.get(urlIdx));
+                            armLoadTimeout();
+                            return;
+                        }
+                        liveUserSwitch = false;
+                        skipToNextRoom(keyAtError); return;
+                    }
                     if (playingCached) {
                         // the prefetched file was unreadable: drop it and stream the network url instead
                         playingCached = false;
@@ -657,6 +713,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             }
             @Override public void onVideoSize(int w, int h) {
                 if (visible) notifyOrientation();
+                main.post(new Runnable() { @Override public void run() { if (!landscapeNow) updateReflection(false); } });
             }
             @Override public void onCompletion() {
                 // v3.3: a live room ended (host went offline / stream cut): quietly move to the next room
@@ -671,6 +728,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             @Override public void onFirstFrame() {
                 com.sanhe.sv.diag.Diag.boot("first frame");
                 frameShown = true; buffering = false; videoError = false;
+                liveUserSwitch = false; liveSwitchTries = 0;
                 resumeMs = 0;                                // v3.5: the resumed position has been reached
                 cancelWatchdog();
                 cancelLoadTimeout();                         // v4.0: painted in time -> no timeout report
@@ -839,11 +897,25 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         lcvp.gravity = Gravity.BOTTOM | Gravity.END;
         lcvp.rightMargin = dp(4); lcvp.bottomMargin = dp(28);
         addView(liveCountView, lcvp);
+        // v5.0: 清晰度 = 白色文字（同 看直播/看视频 样式）+ 右侧切换图标；点击整行循环切换
+        liveQualityRow = new LinearLayout(c);
+        liveQualityRow.setOrientation(LinearLayout.HORIZONTAL);
+        liveQualityRow.setGravity(Gravity.CENTER_VERTICAL);
         liveQualityView = makeLiveCaption(c);
-        FrameLayout.LayoutParams lqvp = new FrameLayout.LayoutParams(dp(64), LayoutParams.WRAP_CONTENT);
+        liveQualityView.setEllipsize(null);
+        liveQualityRow.addView(liveQualityView, new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
+        liveQualitySwitch = new IconView(c, IconView.SWITCH);
+        liveQualitySwitch.setVisibility(GONE);
+        LinearLayout.LayoutParams qslp = new LinearLayout.LayoutParams(dp(14), dp(14));
+        qslp.leftMargin = dp(2);
+        liveQualityRow.addView(liveQualitySwitch, qslp);
+        liveQualityRow.setVisibility(GONE);
+        liveQualityRow.setClickable(true);
+        liveQualityRow.setOnClickListener(new OnClickListener() { @Override public void onClick(View v) { cycleLiveQuality(); } });
+        FrameLayout.LayoutParams lqvp = new FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
         lqvp.gravity = Gravity.BOTTOM | Gravity.START;
         lqvp.leftMargin = dp(4); lqvp.bottomMargin = dp(28);
-        addView(liveQualityView, lqvp);
+        addView(liveQualityRow, lqvp);
         leftBar.addOnLayoutChangeListener(new OnLayoutChangeListener() {
             @Override public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
                 final int lh = b - t - leftFrameExtra;      // v4.0: ignore the part stretched to the screen bottom
@@ -1029,6 +1101,28 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     }
 
     /** Tell the host whether the screen may turn sideways for the clip that is on screen now. */
+    // ---------------- v5.0: blurred reflection under a landscape clip ----------------
+    private final Runnable reflTick = new Runnable() { @Override public void run() {
+        reflRunning = false;
+        if (refl != null && visible && refl.isAllowed()) {
+            if (frameShown && !liveMode && !landscapeNow) refl.tick();
+            scheduleReflTick();
+        }
+    }};
+
+    private void scheduleReflTick() {
+        if (reflRunning) return;
+        reflRunning = true;
+        main.postDelayed(reflTick, 620);
+    }
+
+    private void updateReflection(boolean land) {
+        if (refl == null) return;
+        boolean on = !land && visible && !liveMode && !profileMode && video != null && video.isLandscape();
+        refl.setAllowed(on);
+        if (on) scheduleReflTick();
+    }
+
     private void notifyOrientation() {
         if (visible && host != null) host.onOrientationHint(wantsLandscape());
     }
@@ -1044,6 +1138,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         int w = getWidth(), h = getHeight();
         boolean land = w > 0 && h > 0 && w > h;
         landscapeNow = land;
+        updateReflection(land);
         int top = topInset, bottom = bottomInset, left = leftInset, right = rightInset;
 
         // v2.5 landscape: the picture is kept clear of the status bar (top) and the home / gesture bar
@@ -1139,12 +1234,19 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             liveCountView.setLayoutParams(lcvp);
             liveCountView.setVisibility(!land && liveMode && !liveCountText.isEmpty() ? VISIBLE : GONE);
         }
-        if (liveQualityView != null) {
-            FrameLayout.LayoutParams lqvp = (FrameLayout.LayoutParams) liveQualityView.getLayoutParams();
+        if (liveQualityRow != null) {
+            FrameLayout.LayoutParams lqvp = (FrameLayout.LayoutParams) liveQualityRow.getLayoutParams();
             lqvp.bottomMargin = barBottom + leftBarH + dp(1);
-            lqvp.leftMargin = left + dp(4);
-            liveQualityView.setLayoutParams(lqvp);
-            liveQualityView.setVisibility(!land && liveMode && !liveQualityText.isEmpty() ? VISIBLE : GONE);
+            // v5.0: 整行在左列（64dp）上方水平居中；文字带切换图标时可略宽于左列，向左补一点避免超出屏幕
+            int iconW = liveQualitySwitchable ? dp(16) : 0;
+            int tw = liveQualityText.isEmpty() ? 0 : (int) Math.ceil(liveQualityView.getPaint().measureText(liveQualityText));
+            int rowW = tw + iconW;
+            int colLeft = left + dp(4);
+            int lm = colLeft + Math.max(0, (dp(64) - rowW) / 2);
+            lqvp.leftMargin = Math.max(dp(2), lm);
+            liveQualityRow.setLayoutParams(lqvp);
+            liveQualityRow.setVisibility(!land && liveMode && !liveQualityText.isEmpty() ? VISIBLE : GONE);
+            liveQualityRow.setClickable(liveQualitySwitchable);
         }
 
         LayoutParams tlp = (LayoutParams) titleView.getLayoutParams();
@@ -1455,6 +1557,8 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             if (loadTimeoutLogged) return;
             loadTimeoutLogged = true;
             final Item ce = mgr == null ? null : mgr.current();
+            // v5.0: 10 秒还没出首帧 —— 不再只写日志干等：先换下一个候选线路，不行就强制刷新链接再来一次
+            if (ce != null && recoverLoadTimeout(ce)) return;
             String u = urlCandidates.isEmpty() ? "" : urlCandidates.get(Math.min(Math.max(urlIdx, 0), urlCandidates.size() - 1));
             final String detail = "key=" + key
                     + "\n平台=" + (ce == null ? platform : ce.platform) + "  类型=" + (liveMode ? "直播" : "视频")
@@ -1475,18 +1579,40 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             }}, "load-timeout").start();
         }};
         loadTimeoutTask = r;
-        main.postDelayed(r, LOAD_TIMEOUT_MS);
+        // v5.0: 直播 5s 没首帧就主动恢复/换房，视频仍是 10s
+        main.postDelayed(r, liveMode ? 5000L : LOAD_TIMEOUT_MS);
+    }
+
+    /** v5.0: 加载超时的主动恢复 —— 下一个候选线路 → 强制刷新链接；都没得试返回 false（走原来的超时提示）。 */
+    private boolean recoverLoadTimeout(Item ce) {
+        if (ce == null) return false;
+        String key = showingKey;
+        if (key == null) return false;
+        if (urlIdx + 1 < urlCandidates.size()) {
+            urlIdx++;
+            com.sanhe.sv.diag.Diag.log("Feed", "load-timeout -> next candidate " + urlIdx + "/" + urlCandidates.size() + " " + shortUrl(urlCandidates.get(urlIdx)));
+            startUrl(urlCandidates.get(urlIdx));
+            armLoadTimeout();
+            return true;
+        }
+        if (liveMode) return false;
+        Integer used = urlRetries.get(key);
+        if (used != null && used >= MAX_URL_RETRIES) return false;
+        com.sanhe.sv.diag.Diag.log("Feed", "load-timeout -> refresh link " + ce.platform + ":" + ce.id);
+        MediaUrls.clearDirect(ce);
+        return tryRefresh(key);
     }
 
     // ---------------- lifecycle ----------------
     public void onShow() {
         visible = true; userPaused = false;
         setPausedUi(false);
-        // v4.9: coming back from the background / switching tabs → the cellular question is asked again
-        mobileOk = false; mobileBlocked = false; pausedByGate = false;   // mobileHoldAtStart stays: a clip held before its source still has no source
+        // v5.0: a 是 given on mobile data keeps this page quiet for the whole mobile session (only Wi-Fi → mobile resets it)
+        mobileBlocked = false; pausedByGate = false;   // mobileHoldAtStart stays: a clip held before its source still has no source
         com.sanhe.sv.diag.Diag.boot("onShow " + platform);
-        boolean deferFeed = NetState.isMobile(getContext()) && mgr.current() == null && !liveMode;
-        if (!deferFeed) {
+        boolean mobileNoConsent = NetState.isMobile(getContext()) && !mobileOk;
+        boolean deferFeed = mobileNoConsent && mgr.current() == null;
+        if (!mobileNoConsent) {          // v5.0: without a 是 on mobile data the feed is not started or topped up here
             setFeedHold(false);
             mgr.start();
             if (!profileMode) mgr.pruneWatchedAhead(store);
@@ -1519,6 +1645,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         if (!frameShown && videoError && showingKey != null && !refreshing && !mgr.loading) onClipUnplayable(showingKey);
         if (!frameShown && watchdog == null && showingKey != null) { watchdogDeadline = SystemClock.uptimeMillis() + (liveMode ? LIVE_WATCHDOG_MS : WATCHDOG_MS); scheduleWatchdog(); }
         notifyOrientation();
+        updateReflection(landscapeNow);
     }
 
     /** v3.2: re-push spinner / pause state to the host (called after a tab switch and by the host's safety tick). */
@@ -1531,6 +1658,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     /** v3.4 splash: true once the first clip is on screen, or the feed failed / ran out (nothing more to wait for). */
     public boolean isFirstScreenReady() {
         if (mgr == null) return false;
+        if (NetState.isMobile(getContext()) && !mobileOk) return true;   // v5.0: the cellular question is on screen — leave the launch screen
         return (mgr.current() != null && (frameShown || videoError)) || mgr.error != null || mgr.ended;
     }
 
@@ -1564,7 +1692,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         showingKey = null;
         pendingAdvance = false;
         userPaused = false;
-        mobileOk = false; mobileBlocked = false; mobileHoldAtStart = false; pausedByGate = false;   // v4.9
+        mobileBlocked = false; mobileHoldAtStart = false; pausedByGate = false;   // v5.0: consent is per mobile session, not per mode
         frameShown = false; buffering = false; videoError = false; progressPct = 0;
         prefetchGateOpen = false; cancelPrefetchGate(); cancelLoadTimeout(); hideProgressBar();   // v4.0
         if (liveIcon != null) liveIcon.setType(on ? IconView.VIDEO : IconView.LIVE);
@@ -1595,12 +1723,13 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     public void onHide() {
         boolean was = visible;
         visible = false;
-        mobileOk = false; mobileBlocked = false; pausedByGate = false;   // v4.9: next show asks again
+        mobileBlocked = false; pausedByGate = false;   // v5.0: mobileOk survives a tab switch / trip to the background
         // v3.2: only a page that was actually on screen may clear the host's indicators — otherwise
         // hiding tab B after showing tab A wiped A's loading spinner (black first screen, no spinner).
         if (was && host != null) { host.onLoadingState(false); host.onPausedState(false); }
         clearHintState();
         video.pause();
+        main.removeCallbacks(reflTick); reflRunning = false;   // v5.0: no captures while the tab is hidden
         watchNetwork(false);
         dismissMobileDialog();
         // v2.5: keep the prefetch window (current + next two) when leaving the tab so returning is instant;
@@ -1614,13 +1743,15 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         watchNetwork(false);
         dismissMobileDialog();
         if (prefetcher != null) prefetcher.clearAll();
+        main.removeCallbacks(reflTick); reflRunning = false;
+        if (refl != null) refl.setAllowed(false);
         video.destroy();
     }
 
     // ---------------- cellular-data guard (v4.9: confirm every playback on mobile data) ----------------
     private boolean blocked() { return mobileBlocked || mobileAsking; }
 
-    /** True while this device is on cellular data and the playback at hand has not been OK'd yet. */
+    /** True while this device is on cellular data and the viewer has not tapped 是 in this mobile session. */
     private boolean needMobileConsent() { return NetState.isMobile(getContext()) && !mobileOk; }
 
     private void watchNetwork(boolean on) {
@@ -1725,42 +1856,57 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         mobileAsking = true;
         pausedByGate = true;
         userPaused = true;
-        if (mobileHoldAtStart) video.stop(); else video.pause();
+        if (mobileHoldAtStart) video.stop(); else video.pause();   // v5.0: nothing plays behind the question
+        if (mgr != null) mgr.hold = true;                          // v5.0: no feed / prefetch while the question is open
+        prefetchGateOpen = false;
+        if (prefetcher != null) { Item c = mgr.current(); if (c != null) prefetcher.stop(c); }
         updateLoadingBadge();
         updatePauseUi();
-        if (prefetcher != null) { Item c = mgr.current(); if (c != null) prefetcher.stop(c); }
         try {
             mobileDialog = new AlertDialog.Builder(getContext())
                     .setMessage("目前是移动网络是否继续播放")
-                    .setCancelable(false)
+                    .setCancelable(true)                           // v5.0: 返回键 / 点外部 = 没同意
                     .setPositiveButton("是", new DialogInterface.OnClickListener() { @Override public void onClick(DialogInterface di, int w) {
+                        if (!mobileAsking) return;
                         mobileAsking = false;
                         mobileDialog = null;
+                        main.removeCallbacks(mobileAskTimeout);
                         grantMobile();
                     }})
                     .setNegativeButton("否", new DialogInterface.OnClickListener() { @Override public void onClick(DialogInterface di, int w) {
+                        if (!mobileAsking) return;
                         mobileAsking = false;
                         mobileDialog = null;
+                        main.removeCallbacks(mobileAskTimeout);
                         denyMobile();
                     }})
                     .create();
+            mobileDialog.setOnCancelListener(new DialogInterface.OnCancelListener() { @Override public void onCancel(DialogInterface di) {
+                if (mobileAsking) { mobileAsking = false; mobileDialog = null; main.removeCallbacks(mobileAskTimeout); denyMobile(); }
+            }});
+            mobileDialog.setOnDismissListener(new DialogInterface.OnDismissListener() { @Override public void onDismiss(DialogInterface di) {
+                if (mobileAsking) { mobileAsking = false; mobileDialog = null; main.removeCallbacks(mobileAskTimeout); denyMobile(); }
+            }});
             mobileDialog.show();
+            main.removeCallbacks(mobileAskTimeout);
+            main.postDelayed(mobileAskTimeout, MOBILE_ASK_TIMEOUT_MS);   // v5.0: no answer in 15 s = not agreed
         } catch (Throwable t) {
             mobileAsking = false;
             mobileDialog = null;
             mobileBlocked = true;
+            if (mgr != null) mgr.hold = true;
             updateLoadingBadge();
         }
     }
 
-    /** 「是」: only now may this playback load, prefetch and start. */
+    /** 「是」: consent for the whole mobile session — from here on this page plays and prefetches without asking again. */
     private void grantMobile() {
         mobileOk = true; mobileBlocked = false; pausedByGate = false;
         Item it = mgr.current();
-        if (!visible) { return; }
+        if (!visible) return;
+        setFeedHold(false);
         if (it == null) {
             // first launch on mobile data: the feed itself was held back until this 是
-            setFeedHold(false);
             userPaused = false;
             mgr.start();
             mgr.ensurePrefetch();
@@ -1768,14 +1914,13 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             refreshPrefetch();
             return;
         }
-        setFeedHold(false);
         userPaused = false;
         if (mobileHoldAtStart) { mobileHoldAtStart = false; bind(it); }
         else resumeFromPause();
         refreshPrefetch();
     }
 
-    /** 「否」: stay paused on the current frame (or cover), no loading, no prefetch, no sound. */
+    /** 「否」/ no answer: stay paused on the current frame (or cover), no loading, no prefetch, no sound. */
     private void denyMobile() {
         mobileOk = false;
         mobileBlocked = true;
@@ -1795,6 +1940,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             try { mobileDialog.dismiss(); } catch (Throwable ignored) {}
             mobileDialog = null;
         }
+        main.removeCallbacks(mobileAskTimeout);
         mobileAsking = false;
     }
 
@@ -1817,7 +1963,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         if (cur == null) { prefetcher.setWindow(null, null); return; }
         ArrayList<Item> ahead = new ArrayList<>();
         int idx = mgr.index;
-        for (int i = idx + 1; i <= idx + Prefetcher.AHEAD && i < mgr.items.size(); i++) ahead.add(mgr.items.get(i));
+        for (int i = idx + 1; i <= idx + Prefetcher.aheadNow() && i < mgr.items.size(); i++) ahead.add(mgr.items.get(i));
         Item prev = (idx > 0 && idx - 1 < mgr.items.size()) ? mgr.items.get(idx - 1) : null;   // v4.7: keep the previous file for an instant swipe-back
         prefetcher.setWindow(prev, cur, ahead);
     }
@@ -1919,8 +2065,8 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             showingKey = it.key();
             skipGuard = 0;
             userPaused = false;
-            // v4.9: every new clip asks again on mobile data
-            mobileOk = false; mobileBlocked = false; mobileHoldAtStart = false; pausedByGate = false;
+            // v5.0: consent is per mobile session — a new clip plays straight away after 是, and asks again after 否
+            mobileBlocked = false; mobileHoldAtStart = false; pausedByGate = false;
             updatePauseUi();
             bind(it);
         }
@@ -2010,8 +2156,8 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
                 if (showingKey == null || !key.equals(showingKey)) return;
                 if (!ok) { failedRefresh(key); return; }
                 if (prefetcher != null) prefetcher.allowRetry(cur);
-                urlCandidates = liveMode ? MediaUrls.candidates(cur) : MediaUrls.playOrder(cur);
-                urlIdx = 0;
+                if (liveMode) { liveCandidates(cur); urlIdx = 0; }
+                else { urlCandidates = MediaUrls.playOrder(cur); urlLabels = new ArrayList<>(); urlIdx = 0; }
                 resumeMs = liveMode ? 0 : resumeAt;
                 lastPosMs = resumeMs;
                 if (urlCandidates.isEmpty()) { failedRefresh(key); return; }
@@ -2114,8 +2260,6 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     private void openAuthor() {
         if (profileMode) return;
         if (liveMode) { toast("直播暂不支持进主播主页"); return; }
-        if ("bv".equals(platform)) { toast("B站暂时看不了博主主页"); return; }
-        if ("xhs".equals(platform)) { toast("小红书暂时看不了博主主页"); return; }
         Item it = mgr.current();
         if (it == null) return;
         Context c = getContext();
@@ -2208,8 +2352,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     private void toggleTitleExpand() {
         if (!titleHasText || landscapeNow || titleView == null) return;
         titleExpanded = !titleExpanded;
-        applyTitleState();
-        try { performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP); } catch (Throwable ignored) {}
+        applyTitleState();                                   // v5.0: 点标题不再震动
     }
 
     /** v3.4: set the title; an empty title hides the whole box (text + hairline frame). */
@@ -2229,13 +2372,57 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         peekTitle.setVisibility(landscapeNow || !peekTitleHasText ? GONE : VISIBLE);
     }
 
+    /**
+     * v5.0: 直播清晰度候选 —— 第一档默认挪到末尾，第二档成为 index 0（默认清晰度），其余档位依次兜底。
+     * urlLabels 与 urlCandidates 一一对应；对不上（如 B站多条 CDN 同画质）时不提供切换。
+     */
+    private void liveCandidates(Item it) {
+        urlCandidates = MediaUrls.candidates(it);
+        urlLabels = new ArrayList<>();
+        String ql = it == null || it.qualityList == null ? "" : it.qualityList.trim();
+        if (!ql.isEmpty()) for (String l : ql.split("\n")) urlLabels.add(l.trim());
+        if (urlLabels.size() != urlCandidates.size()) urlLabels.clear();
+        if (urlCandidates.size() > 1 && urlLabels.size() == urlCandidates.size()) {
+            urlCandidates.add(urlCandidates.remove(0));
+            urlLabels.add(urlLabels.remove(0));
+        }
+    }
+
+    private String liveTierLabel(Item it) {
+        if (it == null) return "";
+        if (urlLabels.size() == urlCandidates.size() && urlIdx >= 0 && urlIdx < urlLabels.size()) return urlLabels.get(urlIdx);
+        return it.quality == null ? "" : it.quality.trim();
+    }
+
+    private void updateQualityCaption() {
+        Item cur = mgr == null ? null : mgr.current();
+        if (cur == null) return;
+        liveQualityText = liveTierLabel(cur);
+        if (liveQualityView != null) liveQualityView.setText(liveQualityText);
+        applyLayout();
+    }
+
+    /** v5.0: 点击清晰度文字/切换图标 → 在房间的档位之间循环切换（并切到该档位重新起播）。 */
+    private void cycleLiveQuality() {
+        if (!liveMode || mgr == null) return;
+        if (urlCandidates.size() <= 1 || urlLabels.size() != urlCandidates.size()) return;
+        urlIdx = (urlIdx + 1) % urlCandidates.size();
+        liveUserSwitch = true; liveSwitchTries = 0;
+        updateQualityCaption();
+        frameShown = false; buffering = false; videoError = false;
+        frameMask.setVisibility(VISIBLE);
+        cancelWatchdog();
+        startUrl(urlCandidates.get(urlIdx));
+        armLoadTimeout();
+    }
+
     /** v3.4: fill the two small live captions (人数 / 清晰度) from the room currently bound. */
     private void setLiveCaptions(Item it) {
         if (it == null) {
             liveCountText = ""; liveQualityText = "";
         } else {
             liveCountText = it.viewers == null ? "" : it.viewers.trim();
-            liveQualityText = it.quality == null ? "" : it.quality.trim();
+            liveQualityText = liveTierLabel(it);
             // older saved rooms only carry the combined badge ("原画 1080P · 2.3万人在看")
             if (liveCountText.isEmpty() && it.badge != null && it.badge.contains("人在看")) {
                 int k = it.badge.indexOf(" · ");
@@ -2248,6 +2435,9 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         }
         if (liveCountView != null) { liveCountView.setText(liveCountText); liveCountView.setVisibility(GONE); }
         if (liveQualityView != null) { liveQualityView.setText(liveQualityText); liveQualityView.setVisibility(GONE); }
+        // v5.0: 只有一个清晰度（或无档位名）时只显示文字、不显示切换图标
+        liveQualitySwitchable = it != null && urlCandidates.size() > 1 && urlLabels.size() == urlCandidates.size();
+        if (liveQualitySwitch != null) liveQualitySwitch.setVisibility(liveQualitySwitchable ? VISIBLE : GONE);
         applyLayout();
     }
 
@@ -2269,6 +2459,9 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         else authorView.setText(an.isEmpty() ? "未知作者" : an);
         if (!it.avatarUrl.isEmpty()) loadAvatar(it, authorAvatar); else authorAvatar.setImageDrawable(null);
         String ti = it.title == null ? "" : it.title.trim();
+        liveUserSwitch = false; liveSwitchTries = 0;
+        if (liveMode) liveCandidates(it);          // v5.0: 默认从第二档清晰度起播（原画排最后兜底）
+        urlIdx = 0;
         if (liveMode) {
             // v3.4: no "直播 · 原画 · N人在看" prefix in the title; the two captions carry that info
             setTitleText(ti);
@@ -2295,9 +2488,9 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         hideProgressBar();                       // v4.0: the bar stays hidden until this clip paints its first frame
         lastPlayerError = "";
         frameMask.setVisibility(VISIBLE);        // black out the old clip's frame until the new one paints
+        if (refl != null) { refl.clear(); updateReflection(landscapeNow); }   // v5.0: drop the old clip's reflection until the new size is known
         setProgress(0);                           // new clip starts from the left edge
-        urlCandidates = liveMode ? MediaUrls.candidates(it) : MediaUrls.playOrder(it);   // v3.3: 抖音 playback opens on 720p, best tier as fallback
-        urlIdx = 0;
+        if (!liveMode) { urlCandidates = MediaUrls.playOrder(it); urlLabels = new ArrayList<>(); }   // v3.3: 抖音 playback opens on 720p, best tier as fallback
         File cached = prefetcher == null ? null : prefetcher.completed(it);
         // v4.0: the in-progress .part loopback stream is no longer handed to the player. Streaming a file
         // that is still being written could stall mid-clip (rec40 froze at the buffered edge), so a clip that
@@ -2305,6 +2498,10 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         String partial = null;
         playingCached = cached != null;
         resumeMs = 0; lastPosMs = 0;
+        {
+            Integer saved = resumeByKey.remove(it.key());
+            if (saved != null && saved > 0) { resumeMs = saved; lastPosMs = saved; video.setStartPositionMs(saved); }
+        }
         // v4.9: on mobile data nothing is handed to the player (and no link is refreshed) before the viewer taps 是
         if (needMobileConsent()) { mobileHoldAtStart = true; holdForMobile(); return; }
         mobileHoldAtStart = false;
@@ -2363,6 +2560,27 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         if (visible && !userPaused && !blocked()) video.play();
         updateLoadingBadge();
     }
+
+    /**
+     * v5.0: 剪贴板链接插入。正在播（已出首帧）时：当前这条保留为「上一条」（并记住进度），
+     * 剪贴板视频插到当前位置直接播；没有正在播就不接（返回 false，由调用方直接打开）。
+     */
+    public boolean insertClipAndPlay(final Item it) {
+        if (it == null || !visible || mgr == null || liveMode) return false;
+        if (dragging || animating) return false;
+        if (!frameShown || showingKey == null) return false;
+        Item cur = mgr.current();
+        if (cur == null) return false;
+        if (cur.key().equals(it.key())) return false;
+        int pos = lastPosMs > 0 ? lastPosMs : 0;
+        if (pos > 0) resumeByKey.put(showingKey, pos);
+        if (!mgr.insertAfterCurrent(it)) return false;
+        previewInserted = it.key();
+        pendingAdvance = true;
+        onUpdate();
+        return true;
+    }
+    private String previewInserted = "";
 
     // ---------------- download ----------------
     private void doDownload() {
@@ -2510,7 +2728,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     private void darkenChrome(float q) {
         if (chromeViews == null) {
             // v4.7: the title box is not colour-deepened any more — it fades out by alpha instead
-            chromeViews = new View[] { authorRow, likeBar, fixedBar, leftBar, rightFrame, liveCountView, liveQualityView };
+            chromeViews = new View[] { authorRow, likeBar, fixedBar, leftBar, rightFrame, liveCountView, liveQualityRow };
             chromePaints = new Paint[chromeViews.length];
             for (int i = 0; i < chromeViews.length; i++) chromePaints[i] = new Paint();
         }
@@ -2553,7 +2771,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         if (leftBar != null) leftBar.setAlpha(1f);
         if (rightFrame != null) rightFrame.setAlpha(1f);
         if (liveCountView != null) liveCountView.setAlpha(1f);
-        if (liveQualityView != null) liveQualityView.setAlpha(1f);
+        if (liveQualityRow != null) liveQualityRow.setAlpha(1f);
         if (peekAuthorRow != null) peekAuthorRow.setAlpha(1f);
         if (peekTitle != null) peekTitle.setAlpha(1f);
         darkenChrome(0f);
@@ -2703,8 +2921,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         }
         if (text != null && !text.isEmpty()) {
             lpFired = true;
-            copyText(text);
-            try { performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS); } catch (Throwable ignored) {}
+            copyText(text);                                  // v5.0: 长按复制不再震动（只弹「文字已复制」提示）
             // drop any child's press so no click fires on finger-up
             if (lpDownEv != null) {
                 try {
@@ -2996,7 +3213,6 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     /** Paused: no caption at the bottom, just a translucent play badge in the middle of the clip. */
     private void pauseByUser() {
         userPaused = true;
-        mobileOk = false;          // v4.9: the next play on mobile data asks again
         video.pause();
         moreText.setVisibility(GONE);
         updateLoadingBadge();

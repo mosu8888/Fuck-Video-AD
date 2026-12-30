@@ -99,9 +99,22 @@ public class FeedManager {
 
     /** Force another attempt after reaching the end. */
     public void retry() {
+        if (hold) return;                 // v5.0: 移动网络等待「是/否」时不允许重试去拉推荐列表
         if (loading) return;
         error = null; ended = false;
         if (items.isEmpty()) load(6); else load(3);
+    }
+
+    /** v5.0: 剪贴板链接插入 —— 放在当前这条后面，成为下一条；当前这条仍留在上一条的位置。 */
+    public synchronized boolean insertAfterCurrent(Item it) {
+        if (it == null) return false;
+        int at = index + 1;
+        if (at < 0) at = 0;
+        if (at > items.size()) at = items.size();
+        items.add(at, it);
+        seen.add(it.key());
+        notifyUpdate();
+        return true;
     }
 
     public synchronized boolean hasNext() { return index + 1 < items.size(); }

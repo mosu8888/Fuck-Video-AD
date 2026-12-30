@@ -108,6 +108,10 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
     /** True when the loaded clip is a landscape video (wider than tall). False until its size is known. */
     public boolean isLandscape() { return videoW > 0 && videoH > 0 && videoW > videoH; }
 
+    // v5.0: picture size of the clip on screen (0,0 until the player reports it) — used by the landscape reflection
+    public int getVideoWidth() { return videoW; }
+    public int getVideoHeight() { return videoH; }
+
     public void play() {
         wantPlay = true;
         if (player == null || !prepared) {

@@ -175,7 +175,8 @@ public class DouyinLiveApi {
             }});
         }
         ex.shutdown();
-        try { first.await(700, java.util.concurrent.TimeUnit.MILLISECONDS); } catch (Throwable ignored) {}
+        // v5.0: 第一间房最多等 220ms（原来是 700ms）—— 主列表解析没赶上就先用原地址起播，剩下仍在后台继续解析
+        try { first.await(220, java.util.concurrent.TimeUnit.MILLISECONDS); } catch (Throwable ignored) {}
     }
 
     /** GET 一个 m3u8：如果是主列表，返回带宽最高的那个变体地址（绝对地址）；否则返回 ""。 */
@@ -198,7 +199,7 @@ public class DouyinLiveApi {
                     }
                     pendingBr = br;
                 } else if (!line.startsWith("#") && pendingBr >= 0) {
-                    if (pendingBr > bestBr) { bestBr = pendingBr; best = line; }
+                    if (bestBr < 0 || pendingBr > bestBr) { bestBr = pendingBr; best = line; }
                     pendingBr = -1;
                 }
             }
@@ -308,6 +309,11 @@ public class DouyinLiveApi {
             for (int u = 1; u < urls.size(); u++) { if (fx.length() > 0) fx.append('\n'); fx.append(urls.get(u)); }
             it.extra = fx.toString();           // 其余档位：播放失败时依次降级
             it.quality = labels.get(0);          // v3.4: shown on its own line above 看直播 / 看视频
+            {   // v5.0: 档位名列表（与 playUrl + extra 一一对应），供清晰度切换显示；默认播第二档由播放页决定
+                StringBuilder ql = new StringBuilder();
+                for (int q = 0; q < labels.size(); q++) { if (q > 0) ql.append('\n'); ql.append(labels.get(q)); }
+                it.qualityList = ql.toString();
+            }
             long viewers = o.optLong("user_count", 0);
             it.viewers = viewers > 0 ? fmt(viewers) + "人在看" : "";   // v3.4: shown above 很赞
             StringBuilder lb = new StringBuilder(labels.get(0));

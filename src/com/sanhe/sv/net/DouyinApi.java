@@ -203,6 +203,22 @@ public class DouyinApi {
         }
     }
 
+    /**
+     * v5.0: parse a tab/feed JSON body captured from the logged-in web page (DouyinWebFeed).
+     * Returns null when the body has no usable aweme list.
+     */
+    public static List<Item> parseWebBody(String body) {
+        try {
+            JSONObject d = new JSONObject(body);
+            JSONArray list = d.optJSONArray("aweme_list");
+            if (list == null || list.length() == 0) return null;
+            List<Item> got = parseAwemeList(list);
+            return got.isEmpty() ? null : got;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
     /** Converts a list of aweme objects; image posts and entries without a playable video are skipped. */
     private static List<Item> parseAwemeList(JSONArray list) {
         List<Item> out = new ArrayList<>();

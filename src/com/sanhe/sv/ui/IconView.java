@@ -10,7 +10,7 @@ import android.view.View;
 
 /** Hand-drawn icons so the APK needs no image resources: heart / broken heart / comment / person. */
 public class IconView extends View {
-    public static final int HEART = 0, POOP = 1, COMMENT = 2, PERSON = 3, PLAY = 4, DOWNLOAD = 5, LIVE = 6, VIDEO = 7;
+    public static final int HEART = 0, POOP = 1, COMMENT = 2, PERSON = 3, PLAY = 4, DOWNLOAD = 5, LIVE = 6, VIDEO = 7, SWITCH = 8;
     private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
     private int type = HEART;
     private boolean active = false;
@@ -24,7 +24,7 @@ public class IconView extends View {
         // v3.7: 垃圾 uses exactly the same colours as 评论 / 很赞 — plain white normally, the same active red (was orange-red)
         if (type == POOP) { inactiveColor = 0xFFFFFFFF; activeColor = 0xFFFF2D55; }
         if (type == HEART) inactiveColor = 0xFFFFFFFF;                                  // v3.5: same plain white as 评论
-        if (type == COMMENT || type == PERSON || type == DOWNLOAD || type == LIVE || type == VIDEO) inactiveColor = 0xFFFFFFFF;
+        if (type == COMMENT || type == PERSON || type == DOWNLOAD || type == LIVE || type == VIDEO || type == SWITCH) inactiveColor = 0xFFFFFFFF;
     }
 
     public void setActive(boolean a) { if (active != a) { active = a; invalidate(); } }
@@ -127,6 +127,7 @@ public class IconView extends View {
             case DOWNLOAD: drawDownload(cv, w, h); break;
             case LIVE: drawLive(cv, w, h); break;
             case VIDEO: drawVideo(cv, w, h); break;
+            case SWITCH: drawSwitch(cv, w, h); break;
             default: drawPerson(cv, w, h); break;
         }
     }
@@ -190,6 +191,29 @@ public class IconView extends View {
     }
 
     /** Video camera: rounded body with the lens triangle on the right. */
+    /** v5.0: 清晰度切换图标 —— 上下两支反向箭头（⇄）。 */
+    private void drawSwitch(Canvas cv, float w, float h) {
+        float t = h * 0.135f;
+        // top arrow: shaft left -> right, head on the right
+        float ty = h * 0.30f;
+        cv.drawRoundRect(new RectF(w * 0.10f, ty - t / 2f, w * 0.76f, ty + t / 2f), t / 2f, t / 2f, p);
+        Path top = new Path();
+        top.moveTo(w * 0.92f, ty);
+        top.lineTo(w * 0.63f, ty - h * 0.21f);
+        top.lineTo(w * 0.63f, ty + h * 0.21f);
+        top.close();
+        cv.drawPath(top, p);
+        // bottom arrow: shaft right -> left, head on the left
+        float by = h * 0.70f;
+        cv.drawRoundRect(new RectF(w * 0.24f, by - t / 2f, w * 0.90f, by + t / 2f), t / 2f, t / 2f, p);
+        Path bot = new Path();
+        bot.moveTo(w * 0.08f, by);
+        bot.lineTo(w * 0.37f, by - h * 0.21f);
+        bot.lineTo(w * 0.37f, by + h * 0.21f);
+        bot.close();
+        cv.drawPath(bot, p);
+    }
+
     private void drawVideo(Canvas cv, float w, float h) {
         RectF body = new RectF(w * 0.07f, h * 0.27f, w * 0.66f, h * 0.73f);
         float rad = w * 0.11f;

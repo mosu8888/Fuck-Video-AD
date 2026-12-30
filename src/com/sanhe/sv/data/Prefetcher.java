@@ -33,6 +33,8 @@ import java.util.Locale;
  */
 public final class Prefetcher {
     public static final int AHEAD = 2;                                   // prefetch the next 2 clips
+    /** v5.0: 移动网络只预取下 1 条，WiFi 仍是 2 条（省流量、少抢带宽）。 */
+    public static int aheadNow() { return com.sanhe.sv.net.NetState.mobile() ? 1 : AHEAD; }
     private static final long MAX_CACHE_BYTES = 160L * 1024 * 1024;      // hard cap for one page's cache dir
 
     private final Context app;
@@ -166,7 +168,7 @@ public final class Prefetcher {
                     if (it == null || it.playUrl == null || it.playUrl.isEmpty()) continue;
                     String n = fileName(it);
                     if (!keep.add(n)) continue;
-                    if (!new File(dir, n).exists() && !failed.contains(n) && queue.size() < AHEAD) queue.add(it);
+                    if (!new File(dir, n).exists() && !failed.contains(n) && queue.size() < aheadNow()) queue.add(it);
                 }
             }
             allowed.clear();

@@ -49,8 +49,10 @@ public final class Http {
     private static Resp req(String method, String url, Map<String, String> headers, byte[] body, boolean follow) throws Exception {
         HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
         c.setRequestMethod(method);
-        c.setConnectTimeout(10000);
-        c.setReadTimeout(15000);
+        // v5.0: on mobile data a stalled socket must not hold a request for 10-15 s; fail fast and let the caller retry
+        boolean mob = NetState.mobile();
+        c.setConnectTimeout(mob ? 6000 : 10000);
+        c.setReadTimeout(mob ? 10000 : 15000);
         c.setInstanceFollowRedirects(follow);
         c.setRequestProperty("Accept-Language", "zh-CN,zh;q=0.9");
         if (headers != null) for (Map.Entry<String, String> e : headers.entrySet()) c.setRequestProperty(e.getKey(), e.getValue());

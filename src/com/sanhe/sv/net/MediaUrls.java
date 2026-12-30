@@ -58,6 +58,16 @@ public final class MediaUrls {
                 if (!out.contains(u)) out.add(u);
             }
         }
+        if ("bv".equals(it.platform)) {
+            // v5.0: B站备用线路（backup_url）排在主线路后面，主线路超时/报错时换线
+            try {
+                long c = Long.parseLong(it.extra == null ? "" : it.extra.trim());
+                for (String b : BiliApi.backups(it.id, c).split("\n")) {
+                    b = b.trim();
+                    if (!b.isEmpty() && !out.contains(b)) out.add(b);
+                }
+            } catch (Throwable ignored) {}
+        }
         return out;
     }
 
@@ -80,7 +90,8 @@ public final class MediaUrls {
         String vid = DouyinApi.queryParam(it.playUrl, "video_id");
         if (vid.isEmpty()) return c;
         List<String> out = new ArrayList<>();
-        String fast = DouyinApi.playUrl(vid, "720p");
+        // v5.0: 移动网络下先用 540p 起播（首帧更快），其余档位仍在后面兜底
+        String fast = DouyinApi.playUrl(vid, NetState.mobile() ? "540p" : "720p");
         if (!out.contains(fast)) out.add(fast);
         for (String u : c) if (!out.contains(u)) out.add(u);
         return out;

@@ -175,9 +175,20 @@ public class BiliApi {
             JSONArray du = data == null ? null : data.optJSONArray("durl");
             if (du == null || du.length() == 0) return null;
             JSONObject u = du.optJSONObject(0);
+            // v5.0: 记住备用线路（backup_url），主线路拉流超时/失败时可立刻换线
+            JSONArray bk = u == null ? null : u.optJSONArray("backup_url");
+            if (bk != null && bk.length() > 0) {
+                StringBuilder sb = new StringBuilder();
+                for (int k = 0; k < bk.length(); k++) {
+                    String b = bk.optString(k, "");
+                    if (b == null || b.isEmpty()) continue;
+                    if (sb.length() > 0) sb.append("\n");
+                    sb.append(b);
+                }
+                if (sb.length() > 0) BACKUPS.put(bvid + ":" + cid, sb.toString());
+            }
             String main = u == null ? "" : u.optString("url", "");
             if (!main.isEmpty()) { storeStream(bvid, cid, main); return main; }
-            JSONArray bk = u == null ? null : u.optJSONArray("backup_url");
             if (bk != null && bk.length() > 0) { String b = bk.optString(0, ""); if (!b.isEmpty()) { storeStream(bvid, cid, b); return b; } }
         } catch (Throwable ignored) {}
         return null;
@@ -551,6 +562,14 @@ public class BiliApi {
             try { total = total * 60 + Integer.parseInt(p.trim()); } catch (Throwable ignored) { return 0; }
         }
         return total;
+    }
+
+    /** v5.0: backup cdn urls (newline separated) remembered for this video's play answer. */
+    private static final java.util.concurrent.ConcurrentHashMap<String, String> BACKUPS = new java.util.concurrent.ConcurrentHashMap<>();
+    public static String backups(String bvid, long cid) {
+        if (bvid == null) return "";
+        String b = BACKUPS.get(bvid + ":" + cid);
+        return b == null ? "" : b;
     }
 
     /** v3.3: fills in playUrl (and cid in extra) for one search-result card. True when playable. */

@@ -29,6 +29,7 @@ public class Store {
 
     private Store(Context c) {
         Context app = c.getApplicationContext();
+        appCtx = app;
         sp = app.getSharedPreferences("sv_store", Context.MODE_PRIVATE);
         wsp = app.getSharedPreferences("sv_watched", Context.MODE_PRIVATE);
     }
@@ -38,6 +39,10 @@ public class Store {
         return inst;
     }
     public static Store get() { return inst; }
+
+    /** v5.0: application context kept for helpers that have no Context at hand (e.g. 小红书网页抓取). */
+    private static Context appCtx;
+    public static Context appContext() { return appCtx; }
 
     // ---------- cookies ----------
     public synchronized String cookie(String platform) { return sp.getString("cookie_" + platform, ""); }

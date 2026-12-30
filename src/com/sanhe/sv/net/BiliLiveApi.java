@@ -32,6 +32,24 @@ public class BiliLiveApi {
     private static final String PLAY = "https://api.live.bilibili.com/xlive/web-room/v2/index/getRoomPlayInfo?protocol=0,1&format=0,1,2&codec=0,1&qn=10000&platform=web&ptype=8&dolby=5&panorama=1&room_id=";
     private static final String REFERER = "https://live.bilibili.com/";
 
+    /** v5.0: 房间号 → 拉流地址（60s 短缓存），同一间房再进直播 tab 不用重新请求 getRoomPlayInfo。 */
+    private static final java.util.concurrent.ConcurrentHashMap<String, String[]> CACHE = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final long CACHE_TTL_MS = 60 * 1000L;
+
+    private static String cachedUrls(String roomId) {
+        if (roomId == null) return null;
+        String[] v = CACHE.get(roomId);
+        if (v == null || v.length < 2) return null;
+        try { if (System.currentTimeMillis() - Long.parseLong(v[1]) > CACHE_TTL_MS) { CACHE.remove(roomId); return null; } } catch (Throwable t) { return null; }
+        return v[0];
+    }
+
+    private static void putCached(String roomId, String urls) {
+        if (roomId == null || urls == null || urls.isEmpty()) return;
+        CACHE.put(roomId, new String[]{urls, String.valueOf(System.currentTimeMillis())});
+        if (CACHE.size() > 120) CACHE.clear();
+    }
+
     public List<Item> feed() throws Exception {
         Http.Resp r = Http.get(LIST, Http.map("User-Agent", BiliApi.UA, "Referer", REFERER, "Accept", "application/json, text/plain, */*"));
         if (r.code != 200) throw new Exception("B站直播接口返回 " + r.code);
@@ -39,29 +57,60 @@ public class BiliLiveApi {
         if (cand.isEmpty()) throw new Exception("B站直播暂时没有房间");
         if (cand.size() > 10) cand = cand.subList(0, 10);
 
-        // resolve rooms concurrently; keep the list's order so the first card matches the list order
-        ExecutorService ex = Executors.newFixedThreadPool(4);
-        List<Future<String>> fs = new ArrayList<>();
+        // v5.0: 谁先解析完谁先上 —— 不再按列表顺序死等第一间房。命中缓存的房间立即算完成。
+        final java.util.concurrent.ExecutorService pool = Executors.newFixedThreadPool(4);
+        final java.util.concurrent.ExecutorCompletionService<String> ecs =
+                new java.util.concurrent.ExecutorCompletionService<>(pool);
+        final java.util.LinkedHashMap<String, String> got = new java.util.LinkedHashMap<>();
+        int submitted = 0;
         for (final Item it : cand) {
-            fs.add(ex.submit(new Callable<String>() { @Override public String call() { return resolveUrls(it); } }));
+            String hit = cachedUrls(it.id);
+            if (hit != null) { got.put(it.id, hit); continue; }
+            ecs.submit(new Callable<String>() { @Override public String call() {
+                String u = resolveUrls(it);
+                if (u != null && !u.isEmpty()) putCached(it.id, u);
+                return it.id + "\u0001" + (u == null ? "" : u);
+            }});
+            submitted++;
         }
-        ex.shutdown();
-        long deadline = System.currentTimeMillis() + 6500;
+        long start = System.currentTimeMillis();
+        // 目标：凑够 6 间，或者至少等到 1 间 + 600ms（其余在后台继续解析，下次直接命中缓存）；总上限 4s
+        final long FIRST_MIN_MS = 600, TOTAL_MS = 4000;
+        while (submitted > 0 && got.size() < 6) {
+            long elapsed = System.currentTimeMillis() - start;
+            long remain = TOTAL_MS - elapsed;
+            if (remain <= 0) break;
+            long waitMs;
+            if (got.size() == 0) waitMs = remain;                 // 一间都还没好：继续等（最多 TOTAL_MS）
+            else waitMs = Math.max(0, FIRST_MIN_MS - elapsed);   // 已有房间可用：再等一小会多凑几间
+            if (got.size() > 0 && waitMs <= 0) break;
+            java.util.concurrent.Future<String> f;
+            try { f = ecs.poll(waitMs, TimeUnit.MILLISECONDS); } catch (Throwable t) { break; }
+            if (f == null) break;
+            submitted--;
+            try {
+                String v = f.get();
+                if (v != null) {
+                    int sep = v.indexOf('\u0001');
+                    String id = sep > 0 ? v.substring(0, sep) : "", urls = sep > 0 ? v.substring(sep + 1) : "";
+                    if (!urls.isEmpty()) got.put(id, urls);
+                }
+            } catch (Throwable ignored) {}
+        }
+        try { pool.shutdownNow(); } catch (Throwable ignored) {}
+
         List<Item> out = new ArrayList<>();
         for (int i = 0; i < cand.size() && out.size() < 6; i++) {
-            String urls;
-            try { urls = fs.get(i).get(Math.max(50, deadline - System.currentTimeMillis()), TimeUnit.MILLISECONDS); }
-            catch (Throwable t) { continue; }
+            Item it = cand.get(i);
+            String urls = got.get(it.id);
             if (urls == null || urls.isEmpty()) continue;
             String[] parts = urls.split("\n");
-            Item it = cand.get(i);
             it.playUrl = parts[0];
             StringBuilder ex2 = new StringBuilder();
             for (int k = 1; k < parts.length; k++) { if (parts[k].trim().isEmpty()) continue; if (ex2.length() > 0) ex2.append("\n"); ex2.append(parts[k].trim()); }
             it.extra = ex2.toString();
             out.add(it);
         }
-        try { ex.shutdownNow(); } catch (Throwable ignored) {}
         if (out.isEmpty()) throw new Exception("B站直播暂时拿不到可播的直播流");
         return out;
     }
@@ -117,7 +166,7 @@ public class BiliLiveApi {
     /** Resolve one room's playable urls (newline separated, best first); "" when the room is offline / failed. */
     static String resolveUrls(Item it) {
         try {
-            Http.Resp r = Http.get(PLAY + it.id, Http.map("User-Agent", BiliApi.UA, "Referer", "https://live.bilibili.com/" + it.id, "Accept", "application/json, text/plain, */*"));
+            Http.Resp r = Http.get(PLAY + it.id + (NetState.mobile() ? "&qn=250" : ""), Http.map("User-Agent", BiliApi.UA, "Referer", "https://live.bilibili.com/" + it.id, "Accept", "application/json, text/plain, */*"));
             if (r.code != 200) return "";
             JSONObject d = new JSONObject(r.body).optJSONObject("data");
             JSONObject info = d == null ? null : d.optJSONObject("playurl_info");

@@ -27,12 +27,22 @@ public class KuaishouLiveApi {
     private static final String URL = "https://live.kuaishou.com/live_api/liveroom/recommend";
     private static final String REFERER = "https://live.kuaishou.com/";
 
+    /** v5.0: 60s 内存缓存（房间号 → 已解析好的拉流地址），来回切直播 tab 时直接秒开。 */
+    private static List<Item> cached = null;
+    private static long cachedAt = 0;
+    private static final long TTL_MS = 60 * 1000L;
+    private static boolean cachedMobile = false;
+
     public List<Item> feed() throws Exception {
+        long now = System.currentTimeMillis();
+        boolean mob = NetState.mobile();
+        if (cached != null && now - cachedAt < TTL_MS && mob == cachedMobile) return cached;
         Http.Resp r = Http.get(URL, Http.map("User-Agent", KsApi.UA, "Referer", REFERER,
                 "Accept", "application/json, text/plain, */*", "Accept-Language", "zh-CN,zh;q=0.9"));
         if (r.code != 200) throw new Exception("快手直播接口返回 " + r.code);
         List<Item> out = parse(r.body);
         if (out.isEmpty()) throw new Exception("快手直播暂时没有可播的房间");
+        cached = out; cachedAt = now; cachedMobile = mob;
         return out;
     }
 
@@ -76,13 +86,14 @@ public class KuaishouLiveApi {
                 it.authorId = au == null ? "" : au.optString("id", "");
                 it.avatarUrl = au == null ? "" : au.optString("avatar", "");
                 it.coverUrl = o.optString("poster", "");
-                StringBuilder extra = new StringBuilder();
+                StringBuilder extra = new StringBuilder(), ql = new StringBuilder();
                 for (int k = 0; k < reps.size(); k++) {
                     String u = reps.get(k)[2];
-                    if (k == 0) { it.playUrl = u; it.quality = reps.get(k)[1]; }
-                    else if (extra.indexOf(u) < 0) { if (extra.length() > 0) extra.append("\n"); extra.append(u); }
+                    if (k == 0) { it.playUrl = u; it.quality = reps.get(k)[1]; ql.append(reps.get(k)[1]); }
+                    else if (extra.indexOf(u) < 0) { if (extra.length() > 0) extra.append("\n"); extra.append(u); ql.append('\n').append(reps.get(k)[1]); }
                 }
                 it.extra = extra.toString();
+                it.qualityList = ql.toString();     // v5.0: 档位名，跟 playUrl + extra 一一对应
                 long w = 0;
                 try { w = Long.parseLong(o.optString("watchingCount", "0")); } catch (Throwable ignored) {}
                 it.viewers = w > 0 ? fmt(w) + "人在看" : "";

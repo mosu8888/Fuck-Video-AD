@@ -60,12 +60,36 @@ public class XhsApi {
             return new XhsError("小红书登录已过期，请到 我的→Cookie 重新登录", true);
         if (code == 300013 || code == 300015 || m.toLowerCase().contains("expired"))
             return new XhsError("小红书登录已过期，请到 我的→Cookie 重新登录", true);
-        return new XhsError("小红书接口需要签名校验（x-s/x-t），当前版本暂不可用（code " + code + "）", false);
+        return new XhsError("小红书接口需要签名校验（x-s/x-t），网页版也没抓到视频列表（code " + code + "）", false);
     }
 
-    /** 推荐流：POST /api/sns/web/v1/homefeed */
+    /**
+     * 推荐流。v5.0: 先走网页版自己签名（XhsWebFeed：隐藏 WebView 打开 xiaohongshu.com/explore，页面自己发签好名的
+     * homefeed 请求，我们只截它的响应 JSON）；网页版拿不到时才退回直连接口（未签名，通常 code -1）。
+     */
     public List<Item> feed() throws Exception {
         requireLogin();
+        String web = null;
+        try { web = com.sanhe.sv.net.XhsWebFeed.nextFeedJson(16000L); } catch (Throwable t) { web = null; }
+        if (web != null && !web.isEmpty()) {
+            try {
+                List<Item> got = parseText(web, "data", "feeds", true);
+                if (got != null && !got.isEmpty()) {
+                    com.sanhe.sv.diag.Diag.log("XhsWeb", "feed ok items=" + got.size());
+                    return got;
+                }
+            } catch (Throwable t) { com.sanhe.sv.diag.Diag.log("XhsWeb", "parse failed " + t); }
+        }
+        com.sanhe.sv.diag.Diag.log("XhsWeb", "web feed empty, trying direct api");
+        try {
+            return feedDirect();
+        } catch (XhsError e) {
+            if (web == null) throw new XhsError("小红书网页版没返回视频列表（可能网页要求重新登录或改版了）。可到 我的→Cookie→小红书 重新登录后再试，或点这里重试", false);
+            throw e;
+        }
+    }
+
+    private List<Item> feedDirect() throws Exception {
         JSONObject body = new JSONObject();
         body.put("cursor_score", "");
         body.put("num", 20);
@@ -103,11 +127,17 @@ public class XhsApi {
         String text = r == null || r.body == null ? "" : r.body;
         if (text.trim().isEmpty())
             throw new XhsError("小红书没有返回数据（HTTP " + (r == null ? 0 : r.code) + "），可能是签名校验或风控", false);
-        JSONObject d;
-        try { d = new JSONObject(text); } catch (Exception e) {
+        try {
+            return parseText(text, dataKey, listKey, feed);
+        } catch (org.json.JSONException e) {
             // 406 / 302 bodies are sometimes empty or HTML
-            throw new XhsError("小红书接口被拒绝（HTTP " + r.code + "），需要签名校验（x-s/x-t），当前版本暂不可用", false);
+            throw new XhsError("小红书接口被拒绝（HTTP " + (r == null ? 0 : r.code) + "），需要签名校验（x-s/x-t）", false);
         }
+    }
+
+    /** Parses one JSON body (either a direct API answer or a captured web-response). */
+    public static List<Item> parseText(String text, String dataKey, String listKey, boolean feed) throws Exception {
+        JSONObject d = new JSONObject(text);
         int code = d.optInt("code", d.optBoolean("success", false) ? 0 : -1);
         if (code != 0) throw errorFor(code, d.optString("msg", d.optString("message", "")));
         JSONObject data = d.optJSONObject(dataKey);

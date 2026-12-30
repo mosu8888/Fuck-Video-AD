@@ -41,6 +41,10 @@ public class WebLoginActivity extends Activity {
     private ProgressBar bar;
     private TextView hint;
     private boolean done = false;
+    private String curUrl = "";
+    private String curTitle = "";
+    private boolean fellBack = false;     // v5.0: 快手首页被风控拦截时已切到备用首页
+    private boolean loggedOnce = false;
     private final Handler h = new Handler(Looper.getMainLooper());
     private final Runnable poll = new Runnable() {
         @Override public void run() {
@@ -85,7 +89,9 @@ public class WebLoginActivity extends Activity {
 
         // tip strip
         hint = new TextView(this);
-        hint.setText("在下面这个网页里登录「" + label + "」。登录成功后会自动返回，并提示「已获取登录信息」。（检测字段：" + Cookies.primaryKey(platform) + "）");
+        if ("ks".equals(platform)) {
+            hint.setText("在下面这个网页里登录「" + label + "」。进页面后点页面里的「登录」，登录完成会自动返回。（检测字段：" + Cookies.primaryKey(platform) + "）");
+        } else hint.setText("在下面这个网页里登录「" + label + "」。登录成功后会自动返回，并提示「已获取登录信息」。（检测字段：" + Cookies.primaryKey(platform) + "）");
         hint.setTextColor(0xFF444444);
         hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         hint.setBackgroundColor(0xFFF2F2F4);
@@ -116,12 +122,9 @@ public class WebLoginActivity extends Activity {
         // v4.9: 抖音 / 快手 / 小红书 的登录页在手机 UA 下会跳下载页或 404 -> 这三个用电脑版 UA；B站继续手机 UA
         try {
             String ua = ws.getUserAgentString();
-            if (Cookies.wantsDesktopUa(platform)) {
-                ua = Cookies.UA_DESKTOP;
-            } else if (ua != null) {
-                ua = ua.replace("; wv)", ")").replace(" wv", "");
-                if (!ua.contains("Mobile")) ua = ua + " Mobile";
-            }
+            // v5.0: 快手/B站 用 Chrome 手机 UA（移动版页面）；抖音/小红书 继续电脑 UA
+            if (Cookies.wantsDesktopUa(platform)) ua = Cookies.UA_DESKTOP;
+            else ua = Cookies.UA_MOBILE;
             ws.setUserAgentString(ua);
         } catch (Throwable ignored) {}
         try {
@@ -133,14 +136,35 @@ public class WebLoginActivity extends Activity {
             @Override public boolean shouldOverrideUrlLoading(WebView v, String url) { return false; }
             @Override public void onPageStarted(WebView v, String url, android.graphics.Bitmap fav) {
                 if (bar != null) { bar.setProgress(10); }
+                if (url != null) curUrl = url;
+                // v5.0: 登录后 URL 一旦变化就查一次登录态（不再只等 onPageFinished）
+                h.postDelayed(new Runnable() { @Override public void run() { checkLogin(); } }, 700);
             }
             @Override public void onPageFinished(WebView v, String url) {
                 if (bar != null) bar.setProgress(100);
+                if (url != null) curUrl = url;
+                Diag.log("WebLogin", "page finished " + platform + " url=" + url);
+                // v5.0: 快手安全校验页「跳转地址不合法 / 已停止访问该链接」-> 自动回到快手首页（页面内有登录入口）
+                if ("ks".equals(platform) && looksBlocked(url, curTitle)) {
+                    if (!fellBack) {
+                        fellBack = true;
+                        String fb = Cookies.fallbackUrl(platform);
+                        Diag.log("WebLogin", "ks page blocked by safety check, fallback -> " + fb);
+                        Toast.makeText(WebLoginActivity.this, "登录页被快手安全校验拦了，已改从首页进入", Toast.LENGTH_LONG).show();
+                        web.loadUrl(fb);
+                    } else {
+                        hint.setText("快手把这个页面拦了（跳转地址不合法）。可以在页面里改从首页/扫码登录，或者改用浏览器登录后复制 Cookie 到「我的 → Cookie → 快手」粘贴。");
+                    }
+                    return;
+                }
                 h.postDelayed(new Runnable() { @Override public void run() { checkLogin(); } }, 1200);
             }
         });
         web.setWebChromeClient(new WebChromeClient() {
             @Override public void onProgressChanged(WebView v, int p) { if (bar != null) bar.setProgress(p); }
+            @Override public void onReceivedTitle(WebView v, String title) {
+                if (title != null) curTitle = title;
+            }
         });
         root.addView(web, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
@@ -198,12 +222,21 @@ public class WebLoginActivity extends Activity {
     private void checkLogin() {
         if (done) return;
         try {
+            try { CookieManager.getInstance().flush(); } catch (Throwable ignored) {}
             LinkedHashMap<String, String> m = Cookies.collectFromWeb(this, platform);
             String header = Cookies.join(m);
             if (header.isEmpty()) return;
             boolean in = Cookies.loginKeyFoundPublic(platform, header) != null;
             if (in) saveNow(false);
         } catch (Throwable t) { Diag.log("WebLogin", "check failed " + t); }
+    }
+
+    /** v5.0: 快手安全校验拦截页（标题/地址特征）。 */
+    private static boolean looksBlocked(String url, String title) {
+        String t = title == null ? "" : title;
+        String u = url == null ? "" : url;
+        return t.contains("不合法") || t.contains("停止访问") || t.contains("安全校验")
+                || u.contains("captcha") || u.contains("verify") || u.contains("risk");
     }
 
     /**
@@ -216,6 +249,10 @@ public class WebLoginActivity extends Activity {
         try { header = Cookies.join(Cookies.collectFromWeb(this, platform)); } catch (Throwable t) { header = ""; }
         boolean logged = Cookies.loginKeyFoundPublic(platform, header) != null;
         if (manual && !logged) {
+            // v5.0: 没检测到登录字段 -> 写 sherror 记录（当前 URL + 已有 cookie 名，不含值）
+            final String why = "manual save without login field; title=" + curTitle;
+            final String at = curUrl;
+            new Thread(new Runnable() { @Override public void run() { Cookies.writeFailLog(WebLoginActivity.this, platform, at, why); } }).start();
             Toast.makeText(this, "还没有登录：没检测到 " + Cookies.label(platform) + " 的 " + Cookies.primaryKey(platform) + "，请先在上面的页面完成登录", Toast.LENGTH_LONG).show();
             return;
         }
@@ -226,6 +263,7 @@ public class WebLoginActivity extends Activity {
         // 真正保存（写本地 + sherror 日志）放在校验通过之后，避免未登录的游客 cookie 覆盖掉原来的登录态
         try { header = Cookies.saveFromWeb(this, platform); } catch (Throwable t) { header = ""; }
         done = true;
+        loggedOnce = true;
         h.removeCallbacks(poll);
         try { CookieManager.getInstance().flush(); } catch (Throwable ignored) {}
         com.sanhe.sv.diag.Diag.log("WebLogin", "saved " + platform + " logged=" + logged + " manual=" + manual);
@@ -245,7 +283,14 @@ public class WebLoginActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        if (!done && !loggedOnce) {
+            // v5.0: 没登录就退出了 -> 记录当前 URL 和 cookie 名（不含值），便于排查登录页问题
+            final String why = "closed without login; title=" + curTitle;
+            final String at = curUrl;
+            new Thread(new Runnable() { @Override public void run() { Cookies.writeFailLog(WebLoginActivity.this, platform, at, why); } }).start();
+        }
         done = true;
+        loggedOnce = true;
         h.removeCallbacks(poll);
         try { if (web != null) { web.stopLoading(); web.destroy(); } } catch (Throwable ignored) {}
         super.onDestroy();

@@ -1,0 +1,249 @@
+package com.sanhe.sv.ui;
+
+import android.content.Context;
+import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
+import android.text.TextUtils;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.View;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+import com.sanhe.sv.model.Item;
+import com.sanhe.sv.net.BiliApi;
+import com.sanhe.sv.net.DouyinApi;
+import com.sanhe.sv.net.Http;
+import com.sanhe.sv.net.KsApi;
+import com.sanhe.sv.net.XhsApi;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * v5.0: 作者作品列表（视频列表页）。
+ *
+ * 以前点顶部头像胶囊会直接进入该作者的全屏播放页（看起来像「跳到了一个视频」），
+ * 现在改为先给一页作品列表：两列封面卡片（封面 + 时长角标 + 两行标题），
+ * 滑到底自动加载下一页；点某条再进入播放入口（从这条开始、上滑继续看该作者的其他作品）。
+ */
+public class WorksList extends FrameLayout {
+    public interface Listener {
+        void onOpen(Item it);
+        void onNeedMore();
+        void onRetry();
+    }
+
+    private final Listener listener;
+    private final String platform;
+    private final ScrollView scroll;
+    private final LinearLayout grid;
+    private final TextView footer;
+    private final TextView empty;
+    private final List<Item> items = new ArrayList<>();
+    private LinearLayout row;
+    private int inRow = 0;
+    private boolean loading = false, done = false;
+    private String error = null;
+    private int pad, cellW, cellH, topInset = 0;
+
+    public WorksList(Context c, String platform, Listener l) {
+        super(c);
+        this.platform = platform == null ? "" : platform;
+        this.listener = l;
+        setBackgroundColor(0xFF0E0E0E);
+        pad = dp(6);
+        int sw = c.getResources().getDisplayMetrics().widthPixels;
+        cellW = (sw - pad * 3) / 2;
+        cellH = (int) (cellW * 1.32f);
+
+        scroll = new ScrollView(c);
+        scroll.setFillViewport(true);
+        scroll.setVerticalScrollBarEnabled(false);
+        scroll.setOnScrollChangeListener(new OnScrollChangeListener() {
+            @Override public void onScrollChange(View v, int sx, int sy, int osx, int osy) {
+                View child = scroll.getChildAt(0);
+                if (child == null) return;
+                int max = child.getHeight() - scroll.getHeight();
+                if (max > 0 && sy >= max - dp(420)) maybeMore();
+            }
+        });
+        addView(scroll, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+
+        LinearLayout col = new LinearLayout(c);
+        col.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(col, new ScrollView.LayoutParams(ScrollView.LayoutParams.MATCH_PARENT, ScrollView.LayoutParams.WRAP_CONTENT));
+
+        grid = new LinearLayout(c);
+        grid.setOrientation(LinearLayout.VERTICAL);
+        grid.setPadding(pad, 0, pad, 0);
+        col.addView(grid, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        applyTop();
+
+        footer = new TextView(c);
+        footer.setTextColor(0x99FFFFFF);
+        footer.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        footer.setGravity(Gravity.CENTER);
+        footer.setPadding(dp(16), dp(14), dp(16), dp(26));
+        col.addView(footer, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        empty = new TextView(c);
+        empty.setTextColor(0xCCFFFFFF);
+        empty.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        empty.setGravity(Gravity.CENTER);
+        empty.setLineSpacing(dp(4), 1f);
+        empty.setPadding(dp(24), dp(60), dp(24), dp(24));
+        empty.setClickable(true);
+        empty.setOnClickListener(new OnClickListener() { @Override public void onClick(View v) {
+            if (error != null && listener != null) listener.onRetry();
+        }});
+        col.addView(empty, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        refreshText();
+    }
+
+    private int dp(float v) { return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics()); }
+
+    /** Top bar sits over the list: push the first row below it (status bar inset + bar height). */
+    public void setTopInset(int px) {
+        if (topInset == px) return;
+        topInset = px;
+        applyTop();
+    }
+
+    private void applyTop() {
+        grid.setPadding(pad, topInset + dp(52), pad, 0);
+    }
+
+    public List<Item> items() { return items; }
+    public int size() { return items.size(); }
+    public boolean isLoading() { return loading; }
+    public boolean isDone() { return done; }
+    public String error() { return error; }
+
+    /** Appends one page of works and draws the new cells. */
+    public void addItems(List<Item> more) {
+        if (more == null || more.isEmpty()) return;
+        for (Item it : more) {
+            if (it == null) continue;
+            if (it.playUrl == null) it.playUrl = "";
+            items.add(it);
+            addCell(it);
+        }
+        refreshText();
+    }
+
+    public void setState(boolean loadingNow, boolean ended, String err) {
+        loading = loadingNow; done = ended; error = err;
+        refreshText();
+    }
+
+    private void addCell(final Item it) {
+        if (row == null || inRow >= 2) {
+            row = new LinearLayout(getContext());
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setPadding(0, pad, 0, 0);
+            grid.addView(row, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+            inRow = 0;
+        }
+        LinearLayout cell = new LinearLayout(getContext());
+        cell.setOrientation(LinearLayout.VERTICAL);
+        cell.setClickable(true);
+        cell.setOnClickListener(new OnClickListener() { @Override public void onClick(View v) {
+            if (listener != null) listener.onOpen(it);
+        }});
+
+        FrameLayout cover = new FrameLayout(getContext());
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(0xFF1C1C1C);
+        bg.setCornerRadius(dp(8));
+        cover.setBackground(bg);
+        ImageView iv = new ImageView(getContext());
+        iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        cover.addView(iv, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        String cu = it.coverUrl == null ? "" : it.coverUrl;
+        if (!cu.isEmpty()) {
+            try {
+                com.sanhe.sv.diag.Diag.log("WorksList", "cover load");
+                ImageLoader.load(cu, iv, coverHeaders(cu), null);
+            } catch (Throwable ignored) {}
+        }
+        if (it.durationSec > 0) {
+            TextView dur = new TextView(getContext());
+            dur.setText(fmt(it.durationSec));
+            dur.setTextColor(Color.WHITE);
+            dur.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+            dur.setShadowLayer(dp(2), 0, dp(1), 0xCC000000);
+            FrameLayout.LayoutParams dlp = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
+            dlp.gravity = Gravity.BOTTOM | Gravity.END;
+            dlp.rightMargin = dp(6); dlp.bottomMargin = dp(5);
+            cover.addView(dur, dlp);
+        }
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(cellW, cellH);
+        cell.addView(cover, clp);
+
+        TextView title = new TextView(getContext());
+        title.setText(it.title == null || it.title.trim().isEmpty() ? "（无标题）" : it.title.trim());
+        title.setTextColor(0xF0FFFFFF);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        title.setMaxLines(2);
+        title.setEllipsize(TextUtils.TruncateAt.END);
+        title.setLineSpacing(dp(1.5f), 1f);
+        title.setPadding(dp(2), dp(5), dp(2), dp(6));
+        cell.addView(title, new LinearLayout.LayoutParams(cellW, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.leftMargin = inRow == 0 ? 0 : pad;
+        row.addView(cell, lp);
+        inRow++;
+    }
+
+    private static String fmt(int sec) {
+        int m = sec / 60, s = sec % 60;
+        return m + ":" + (s < 10 ? "0" : "") + s;
+    }
+
+    private void refreshText() {
+        if (items.isEmpty()) {
+            if (error != null) { empty.setText(error + "\n点这里重试"); empty.setVisibility(VISIBLE); }
+            else if (loading) { empty.setText("正在加载作品…"); empty.setVisibility(VISIBLE); }
+            else if (done) { empty.setText("这位作者还没有作品"); empty.setVisibility(VISIBLE); }
+            else { empty.setText("正在加载作品…"); empty.setVisibility(VISIBLE); }
+        } else {
+            empty.setVisibility(GONE);
+        }
+        if (items.isEmpty()) footer.setText("");
+        else if (error != null) footer.setText("加载失败：" + error + "（点这里重试）");
+        else if (loading) footer.setText("正在加载更多…");
+        else if (done) footer.setText("— 没有更多作品了 —");
+        else footer.setText("");
+        footer.setClickable(error != null);
+        footer.setOnClickListener(new OnClickListener() { @Override public void onClick(View v) {
+            if (error != null && listener != null) listener.onRetry();
+        }});
+    }
+
+    private void maybeMore() {
+        if (loading || done || error != null) return;
+        if (items.isEmpty()) return;
+        if (listener != null) listener.onNeedMore();
+    }
+
+    /** Platform-correct cover image headers (some CDNs check UA / Referer). */
+    private Map<String, String> coverHeaders(String url) {
+        String u = url == null ? "" : url;
+        if ("dy".equals(platform) || u.contains("douyinpic") || u.contains("douyin")) {
+            return Http.map("User-Agent", DouyinApi.UA, "Referer", "https://www.douyin.com/");
+        }
+        if ("bv".equals(platform) || u.contains("hdslb")) {
+            return Http.map("User-Agent", BiliApi.UA, "Referer", BiliApi.REFERER);
+        }
+        if ("xhs".equals(platform) || u.contains("xhscdn")) {
+            return Http.map("User-Agent", XhsApi.UA, "Referer", XhsApi.REFERER);
+        }
+        return Http.map("User-Agent", KsApi.UA, "Referer", "https://www.kuaishou.com/");
+    }
+}
