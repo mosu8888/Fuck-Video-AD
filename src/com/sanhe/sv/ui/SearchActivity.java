@@ -24,6 +24,7 @@ import com.sanhe.sv.model.Item;
 import com.sanhe.sv.net.DouyinApi;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 /**
@@ -46,6 +47,15 @@ public class SearchActivity extends Activity implements FeedPage.Host {
     private LinearLayout topBar;
     // v3.3: B站 search shows a result list first (cover + title + UP主 + 播放/弹幕/时长); tapping a row opens the player
     private BvSearchList bvList;
+    // v5.9: 抖音搜索也先出结果列表（沿用博主作品列表的两列卡片：封面 + 标题 + 作者 + 点赞数），点某条才进播放
+    private WorksList dyList;
+    private String dyKeyword = "";
+    private boolean dyAttached = false;
+    private int dyGen = 0;
+    private boolean dyLoading = false, dyDone = false;
+    private String dyError = null;
+    private long dyCursor = 0;               // paging state of the list (loader thread -> UI thread)
+    private String dySearchId = "";
     private String bvKeyword = "";
     private boolean bvAttached = false;      // list currently in the root (vs. a FeedPage playing on top of it)
     private int bvGen = 0;
@@ -94,23 +104,20 @@ public class SearchActivity extends Activity implements FeedPage.Host {
         bg.setCornerRadius(dp(22));
         topBar.setBackground(bg);
 
-        // v4.9: bigger back button (44dp round touch target, 32sp arrow) whose centre lines up with
-        // the keyword box and the 搜索 button (all three share topBar's CENTER_VERTICAL axis).
-        TextView back = new TextView(this);
-        back.setText("‹");
-        back.setTextColor(Color.WHITE);
-        back.setTextSize(TypedValue.COMPLEX_UNIT_SP, 32);
-        back.setIncludeFontPadding(false);
-        back.setGravity(Gravity.CENTER);
-        back.setPadding(0, 0, 0, dp(3));                 // optical centring of the ‹ glyph
-        GradientDrawable bbg = new GradientDrawable();
-        bbg.setShape(GradientDrawable.OVAL);
-        bbg.setColor(0x26FFFFFF);
-        back.setBackground(bbg);
+        // v5.9: same back arrow as the author works page — chevron only (no text / glyph), sized to the
+        // bar's text height (15sp, same as the keyword box and 搜索) and centred on the bar's CENTER_VERTICAL
+        // axis; the 44dp square stays as the touch target.
+        int iconPx = Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 15f, getResources().getDisplayMetrics()));
+        int touchPx = dp(44);
+        int iconPad = Math.max(0, (touchPx - iconPx) / 2);
+        ImageView back = new ImageView(this);
+        back.setImageResource(com.sanhe.sv.R.drawable.ic_back_chevron);
+        back.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        back.setPadding(iconPad, iconPad, iconPad, iconPad);
         back.setContentDescription("返回");
         back.setClickable(true);
-        back.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { finish(); } });
-        LinearLayout.LayoutParams blp0 = new LinearLayout.LayoutParams(dp(44), dp(44));
+        back.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { finishSlide(); } });
+        LinearLayout.LayoutParams blp0 = new LinearLayout.LayoutParams(touchPx, touchPx);
         blp0.gravity = Gravity.CENTER_VERTICAL;
         topBar.addView(back, blp0);
 
@@ -176,6 +183,7 @@ public class SearchActivity extends Activity implements FeedPage.Host {
                     bvList.setHeaderTopPad(t + dp(62));
                     bvList.setListBottomPad(b + dp(76));
                 }
+                if (dyList != null) dyList.setTopInset(t);
                 FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) topBar.getLayoutParams();
                 lp.topMargin = t + dp(8);
                 lp.leftMargin = l + dp(10);
@@ -231,8 +239,30 @@ public class SearchActivity extends Activity implements FeedPage.Host {
             root.bringChildToFront(bottomIcon);
             root.bringChildToFront(topBar);
         }
+        if ("dy".equals(platform)) {
+            dyList = new WorksList(this, "dy", new WorksList.Listener() {
+                @Override public void onOpen(Item it) { openDyCard(it); }
+                @Override public void onNeedMore() { dyLoadMore(); }
+                @Override public void onRetry() { dyLoadMore(); }
+            });
+            dyList.showMeta = true;
+            dyList.loadingHint = "正在搜索…";
+            dyList.doneHint = "没有搜到相关视频";
+            dyList.setVisibility(View.GONE);
+            root.addView(dyList, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+            dyAttached = true;
+            root.bringChildToFront(bottomIcon);
+            root.bringChildToFront(topBar);
+        }
 
         setContentView(root);
+        overridePendingTransition(R.anim.slide_in_right, R.anim.parallax_out);   // v5.9: same transition as the author works page
+    }
+
+    /** v5.9: leave the search page with the shared slide-out transition (matches the works list page). */
+    private void finishSlide() {
+        finish();
+        overridePendingTransition(R.anim.slide_out_right, R.anim.parallax_in);
     }
 
     /**
@@ -261,7 +291,7 @@ public class SearchActivity extends Activity implements FeedPage.Host {
             userWorksBack();
             return;
         }
-        super.onBackPressed();
+        finishSlide();                                   // v5.9: slide out like closing the works list
     }
 
     // ---------------- v4.9: list <-> player slide animation ----------------
@@ -273,8 +303,11 @@ public class SearchActivity extends Activity implements FeedPage.Host {
     /** The screen sitting behind the player: the B站 result list, or (抖音) the search box. */
     private View behindView() {
         if (bvList != null) return bvList;
+        if (dyList != null) return dyList;                 // v5.9: 抖音搜索列表也作为滑入/滑出的底层
         return topBar;
     }
+
+    private boolean isList(View v) { return v != null && (v == bvList || v == dyList); }   // v5.9
 
     /** v4.9: the new player page comes in from the right edge (right -> left) while what is behind drifts a little left. */
     private void slideIn(final FeedPage p) {
@@ -296,7 +329,7 @@ public class SearchActivity extends Activity implements FeedPage.Host {
                     if (behind != null) {
                         behind.animate().cancel();
                         behind.setTranslationX(0f);
-                        if (behind == bvList) bvList.setVisibility(View.GONE);   // the list hides only once the player fully covers it
+                        if (isList(behind)) behind.setVisibility(View.GONE);   // the list hides only once the player fully covers it
                     }
                     p.setTranslationX(0f);
                 }}).start();
@@ -309,9 +342,10 @@ public class SearchActivity extends Activity implements FeedPage.Host {
         final int w = stageW();
         final View behind = behindView();
         if (behind != null) {
-            if (behind == bvList) {
-                bvList.setVisibility(View.VISIBLE);       // revealed under the leaving page
+            if (isList(behind)) {
+                behind.setVisibility(View.VISIBLE);       // revealed under the leaving page
                 bvAttached = true;
+                dyAttached = true;
             }
             behind.animate().cancel();
             behind.setTranslationX(-w * PARALLAX);
@@ -360,47 +394,23 @@ public class SearchActivity extends Activity implements FeedPage.Host {
             bvLoadNext();
             return;
         }
-        FeedManager.Source src;
-        {
-            final DouyinApi api = new DouyinApi();
-            src = new FeedManager.Source() {
-                private int offset = 0;
-                private String searchId = "";
-                private boolean done = false;
-                @Override public List<Item> rawBatch() throws Exception {
-                    if (done) return new ArrayList<>();
-                    DouyinApi.SearchResult r = api.search(keyword, offset, searchId);
-                    if (r.loginRequired) {
-                        done = true;
-                        // v5.5: 运行时才发现登录失效 -> 记成未通过（回主页后放大镜消失），提示并退出搜索页
-                        com.sanhe.sv.auth.DyLogin.markFailed(SearchActivity.this);
-                        runOnUiThread(new Runnable() { @Override public void run() {
-                            try {
-                                android.widget.Toast.makeText(SearchActivity.this, "抖音登录已失效，请回设置页重新登录抖音", android.widget.Toast.LENGTH_LONG).show();
-                                if (!isFinishing()) finish();
-                            } catch (Throwable ignored) {}
-                        }});
-                        throw new Exception("抖音登录已失效（返回 " + r.statusCode + "），请回设置页重新登录抖音");
-                    }
-                    if (!r.message.isEmpty()) {
-                        done = true;
-                        throw new Exception(r.message);
-                    }
-                    offset = (int) r.cursor;
-                    if (r.searchId != null && !r.searchId.isEmpty()) searchId = r.searchId;
-                    if (!r.hasMore) done = true;
-                    return r.items == null ? new ArrayList<Item>() : r.items;
-                }
-            };
+        if ("dy".equals(pf)) {                             // v5.9: 抖音 → 先出结果列表，点某条才进播放
+            dyGen++;
+            dyKeyword = keyword;
+            dyCursor = 0;
+            dySearchId = "";
+            dyDone = false;
+            dyLoading = false;
+            dyError = null;
+            dyList.reset();
+            dyList.setVisibility(View.VISIBLE);
+            dyAttached = true;
+            refreshChrome();
+            dyLoadMore();
+            return;
         }
-        // profile-style page: no author pill, and every result stays browsable (not filtered by the watched ledger)
-        page = new FeedPage(this, pf, this, null, src, true, "sr_" + pf + "_" + Integer.toHexString(kw.hashCode()));
-        root.addView(page, 0, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
-        page.setInsets(insetTop, insetBottom, insetLeft, insetRight);
-        applyTitleLift(page);
-        page.onShow();
-        refreshChrome();
-        slideIn(page);                         // v4.9: comes in from the right, right -> left
+        // (v5.9: the old "Douyin search opens straight into playback" branch was removed — dy now uses the
+        //  result-list flow above, same as B站)
     }
 
     /** v4.4: leave one UP主's works and show the user-search results again (scroll position kept). */
@@ -414,7 +424,7 @@ public class SearchActivity extends Activity implements FeedPage.Host {
 
     /** v3.3: the floating search bar shows whenever no player is open; the platform icon shows while playing or on the B站 list. */
     private void refreshChrome() {
-        boolean listScreen = page == null && bvList != null && bvList.size() > 0;
+        boolean listScreen = page == null && ((bvList != null && bvList.size() > 0) || (dyList != null && dyList.size() > 0));   // v5.9: dy list too
         if (topBar != null) {
             // v4.0: on the B站 result list the search box stays on screen (with the keyword still in it) so another search can be started at once
             boolean show = !wantLandscape && page == null;
@@ -493,6 +503,7 @@ public class SearchActivity extends Activity implements FeedPage.Host {
         final FeedPage p = page;
         if (p == null) {
             if (bvList != null) { bvList.setVisibility(View.VISIBLE); bvAttached = true; }
+            if (dyList != null) { dyList.setVisibility(View.VISIBLE); dyAttached = true; }
             refreshChrome();
             return;
         }
@@ -520,6 +531,8 @@ public class SearchActivity extends Activity implements FeedPage.Host {
             closePage();
         } else if (bvList != null) {
             bvList.scrollToTop();                 // on the list: jump back to the top
+        } else if (dyList != null) {
+            dyList.scrollToTop();
         }
     }
 
@@ -592,6 +605,132 @@ public class SearchActivity extends Activity implements FeedPage.Host {
                     }
                     out.add(c);
                 }
+            }
+            return out;
+        }
+    }
+
+    // ---------------- v5.9: 抖音搜索结果列表 ----------------
+    private void dyLoadMore() {
+        if (dyList == null || dyLoading || dyDone) return;
+        final String kw = dyKeyword;
+        final int gen = dyGen;
+        final int off = (int) dyCursor;
+        final String sid = dySearchId;
+        dyLoading = true;
+        dyError = null;
+        dyList.setState(true, false, null);
+        new Thread(new Runnable() { @Override public void run() {
+            List<Item> got = null;
+            String err = null;
+            boolean login = false;
+            long nc = 0; String ns = ""; boolean more = false; int status = 0;
+            try {
+                DouyinApi api = new DouyinApi();
+                DouyinApi.SearchResult r = api.search(kw, off, sid);
+                if (r.loginRequired) { login = true; status = r.statusCode; err = "抖音登录已失效（返回 " + r.statusCode + "），请回设置页重新登录抖音"; }
+                else if (r.message != null && !r.message.isEmpty()) err = r.message;
+                else { got = r.items; nc = r.cursor; ns = r.searchId == null ? "" : r.searchId; more = r.hasMore; }
+            } catch (Throwable t) { err = FeedManager.friendly(t); }
+            final List<Item> fGot = got;
+            final String fErr = err;
+            final boolean fLogin = login;
+            final long fNc = nc; final String fNs = ns; final boolean fMore = more;
+            runOnUiThread(new Runnable() { @Override public void run() {
+                if (dyList == null || gen != dyGen || !kw.equals(dyKeyword)) return;
+                dyLoading = false;
+                if (fLogin) {
+                    com.sanhe.sv.auth.DyLogin.markFailed(SearchActivity.this);
+                    dyDone = true;
+                    android.widget.Toast.makeText(SearchActivity.this, "抖音登录已失效，请回设置页重新登录抖音", android.widget.Toast.LENGTH_LONG).show();
+                    finishSlide();
+                    return;
+                }
+                if (fErr != null) {
+                    dyError = fErr;
+                    dyList.setState(false, false, fErr);
+                    if (dyList.size() == 0) dyDone = false;
+                    return;
+                }
+                dyCursor = fNc;
+                dySearchId = fNs;
+                if (!fMore) dyDone = true;
+                dyList.addItems(fGot);
+                if (fGot == null || fGot.isEmpty()) { dyDone = true; dyList.setState(false, true, null); return; }
+                dyList.setState(false, dyDone, null);
+            }});
+        }}, "dy-search").start();
+    }
+
+    /** v5.9: tap a Douyin search result → play from there; swipe continues through the rest of the results. */
+    private void openDyCard(Item card) {
+        if (dyList == null || card == null) return;
+        final List<Item> snapshot = new ArrayList<>(dyList.items());
+        String tappedId = card.id == null ? "" : card.id;
+        int start = -1;
+        for (int i = 0; i < snapshot.size(); i++) {
+            Item c = snapshot.get(i);
+            if (c != null && tappedId.equals(c.id)) { start = i; break; }
+        }
+        if (start < 0) start = Math.max(0, snapshot.indexOf(card));
+        if (page != null) { page.animate().cancel(); root.removeView(page); page.destroy(); page = null; }
+        closing = false;
+        dyList.animate().cancel();
+        dyList.setTranslationX(0f);
+        FeedManager.Source src = new DySearchSource(Collections.synchronizedList(new ArrayList<Item>(snapshot)), start, dyKeyword, dyCursor, dySearchId);
+        page = new FeedPage(this, "dy", this, null, src, true, "sr_dy_" + Integer.toHexString(dyKeyword.hashCode()));
+        root.addView(page, 0, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        root.bringChildToFront(page);
+        if (bottomIcon != null) root.bringChildToFront(bottomIcon);
+        page.setInsets(insetTop, insetBottom, insetLeft, insetRight);
+        applyTitleLift(page);
+        dyAttached = false;                       // the list stays visible for now so the page slides in over it
+        page.onShow();
+        refreshChrome();
+        slideIn(page);
+    }
+
+    /** v5.9: feed over the Douyin search results — the tapped row first, then further pages of the same search. */
+    private final class DySearchSource implements FeedManager.Source {
+        private final List<Item> known;
+        private final String kw;
+        private int cursor;
+        private int pageOff;
+        private String sid;
+        private boolean exhausted = false;
+
+        DySearchSource(List<Item> known, int start, String kw, long pageOff, String sid) {
+            this.known = known;
+            this.cursor = Math.max(0, start);
+            this.kw = kw == null ? "" : kw;
+            this.pageOff = (int) pageOff;
+            this.sid = sid == null ? "" : sid;
+        }
+
+        @Override public List<Item> rawBatch() throws Exception {
+            List<Item> out = new ArrayList<>();
+            int guard = 0;
+            while (out.size() < 6 && guard++ < 10) {
+                if (cursor >= known.size()) {
+                    if (exhausted) break;
+                    DouyinApi api = new DouyinApi();
+                    DouyinApi.SearchResult r;
+                    try { r = api.search(kw, pageOff, sid); }
+                    catch (Exception e) { if (out.isEmpty()) throw e; break; }
+                    if (r.loginRequired) throw new Exception("抖音登录已失效（返回 " + r.statusCode + "），请回设置页重新登录抖音");
+                    if (r.message != null && !r.message.isEmpty()) { if (out.isEmpty()) throw new Exception(r.message); break; }
+                    pageOff = (int) r.cursor;
+                    if (r.searchId != null && !r.searchId.isEmpty()) sid = r.searchId;
+                    if (!r.hasMore) exhausted = true;
+                    if (r.items == null || r.items.isEmpty()) continue;
+                    known.addAll(r.items);
+                    continue;
+                }
+                Item c = known.get(cursor);
+                cursor++;
+                if (c == null) continue;
+                if (c.playUrl == null || c.playUrl.isEmpty()) continue;
+                out.add(c);
             }
             return out;
         }

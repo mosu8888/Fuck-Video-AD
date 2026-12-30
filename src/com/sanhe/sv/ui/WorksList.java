@@ -50,6 +50,11 @@ public class WorksList extends FrameLayout {
     private boolean loading = false, done = false;
     private String error = null;
     private int pad, cellW, cellH, topInset = 0;
+    /** v5.9: search-result list mode — each cell also shows the author name and like count under the title. */
+    public boolean showMeta = false;
+    /** v5.9: texts for the empty / footer states (defaults are the author-works wording). */
+    public String loadingHint = "正在加载作品…";
+    public String doneHint = "这位作者还没有作品";
 
     public WorksList(Context c, String platform, Listener l) {
         super(c);
@@ -124,6 +129,22 @@ public class WorksList extends FrameLayout {
     public boolean isDone() { return done; }
     public String error() { return error; }
 
+    /** v5.9: wipe all cells and paging state (used when a new search starts on the same list view). */
+    public void reset() {
+        items.clear();
+        grid.removeAllViews();
+        row = null;
+        inRow = 0;
+        loading = false; done = false; error = null;
+        if (scroll != null) scroll.scrollTo(0, 0);
+        refreshText();
+    }
+
+    /** v5.9: jump back to the top of the list. */
+    public void scrollToTop() {
+        if (scroll != null) scroll.scrollTo(0, 0);
+    }
+
     /** Appends one page of works and draws the new cells. */
     public void addItems(List<Item> more) {
         if (more == null || more.isEmpty()) return;
@@ -195,10 +216,33 @@ public class WorksList extends FrameLayout {
         title.setPadding(dp(2), dp(5), dp(2), dp(6));
         cell.addView(title, new LinearLayout.LayoutParams(cellW, LinearLayout.LayoutParams.WRAP_CONTENT));
 
+        if (showMeta) {                                  // v5.9: author + like count line (search results)
+            String an = it.author == null ? "" : it.author.trim();
+            String likes = it.diggCount >= 0 ? ("♥ " + likeFmt(it.diggCount)) : "";
+            String meta = an.isEmpty() ? likes : (likes.isEmpty() ? an : an + "  ·  " + likes);
+            if (!meta.isEmpty()) {
+                TextView mv = new TextView(getContext());
+                mv.setText(meta);
+                mv.setTextColor(0x99FFFFFF);
+                mv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+                mv.setSingleLine(true);
+                mv.setEllipsize(TextUtils.TruncateAt.END);
+                mv.setPadding(dp(2), 0, dp(2), dp(2));
+                cell.addView(mv, new LinearLayout.LayoutParams(cellW, LinearLayout.LayoutParams.WRAP_CONTENT));
+            }
+        }
+
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         lp.leftMargin = inRow == 0 ? 0 : pad;
         row.addView(cell, lp);
         inRow++;
+    }
+
+    /** v5.9: 12345 -> 1.2万, 987 -> 987 */
+    private static String likeFmt(long n) {
+        if (n >= 100000000L) return String.format(java.util.Locale.US, "%.1f亿", n / 100000000f);
+        if (n >= 10000L) return String.format(java.util.Locale.US, "%.1f万", n / 10000f);
+        return String.valueOf(n);
     }
 
     private static String fmt(int sec) {
@@ -209,16 +253,15 @@ public class WorksList extends FrameLayout {
     private void refreshText() {
         if (items.isEmpty()) {
             if (error != null) { empty.setText(error + "\n点这里重试"); empty.setVisibility(VISIBLE); }
-            else if (loading) { empty.setText("正在加载作品…"); empty.setVisibility(VISIBLE); }
-            else if (done) { empty.setText("这位作者还没有作品"); empty.setVisibility(VISIBLE); }
-            else { empty.setText("正在加载作品…"); empty.setVisibility(VISIBLE); }
+            else if (done) { empty.setText(doneHint); empty.setVisibility(VISIBLE); }
+            else { empty.setText(loadingHint); empty.setVisibility(VISIBLE); }
         } else {
             empty.setVisibility(GONE);
         }
         if (items.isEmpty()) footer.setText("");
         else if (error != null) footer.setText("加载失败：" + error + "（点这里重试）");
         else if (loading) footer.setText("正在加载更多…");
-        else if (done) footer.setText("— 没有更多作品了 —");
+        else if (done) footer.setText(showMeta ? "— 没有更多了 —" : "— 没有更多作品了 —");
         else footer.setText("");
         footer.setClickable(error != null);
         footer.setOnClickListener(new OnClickListener() { @Override public void onClick(View v) {

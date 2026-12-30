@@ -68,6 +68,23 @@ public class AuthorActivity extends Activity implements FeedPage.Host, WorksList
 
     private int dp(float v) { return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics()); }
 
+    // v5.9: list <-> player slide, same numbers as SearchActivity (SLIDE_MS / PARALLAX, decelerate 1.6 in, accelerate 1.4 out)
+    private static final int SLIDE_MS = 270;
+    private static final float PARALLAX = 0.22f;
+    private boolean closingPlayer = false;
+    private int insetTop = 0, insetBottom = 0, insetLeft = 0, insetRight = 0;
+
+    private int stageW() {
+        int w = root == null ? 0 : root.getWidth();
+        return w > 0 ? w : getResources().getDisplayMetrics().widthPixels;
+    }
+
+    /** v5.9: leave the works page with the same transition as the search page. */
+    private void finishSlide() {
+        finish();
+        overridePendingTransition(com.sanhe.sv.R.anim.slide_out_right, com.sanhe.sv.R.anim.parallax_in);
+    }
+
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         store = Store.get(this);
@@ -116,7 +133,7 @@ public class AuthorActivity extends Activity implements FeedPage.Host, WorksList
         back.setContentDescription("返回");
         back.setClickable(true);
         back.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) {
-            if (page != null) closePlayer(); else finish();
+            if (page != null || closingPlayer) closePlayer(); else finishSlide();   // v5.9
         }});
         LinearLayout.LayoutParams blpBack = new LinearLayout.LayoutParams(touchPx, touchPx);
         blpBack.gravity = Gravity.CENTER_VERTICAL;
@@ -151,6 +168,7 @@ public class AuthorActivity extends Activity implements FeedPage.Host, WorksList
                     t = in.getSystemWindowInsetTop(); b = in.getSystemWindowInsetBottom();
                     l = in.getSystemWindowInsetLeft(); r = in.getSystemWindowInsetRight();
                 }
+                insetTop = t; insetBottom = b; insetLeft = l; insetRight = r;
                 if (page != null) page.setInsets(t, b, l, r);
                 list.setTopInset(t + (page != null ? 0 : 0));
                 FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) topBar.getLayoutParams();
@@ -163,6 +181,7 @@ public class AuthorActivity extends Activity implements FeedPage.Host, WorksList
         });
 
         setContentView(root);
+        overridePendingTransition(com.sanhe.sv.R.anim.slide_in_right, com.sanhe.sv.R.anim.parallax_out);   // v5.9: same as the search page
         loadMore();
     }
 
@@ -258,30 +277,78 @@ public class AuthorActivity extends Activity implements FeedPage.Host, WorksList
         openPlayer(it);
     }
 
-    private void openPlayer(Item it) {
+    private void openPlayer(final Item it) {
         if (page != null) { closePlayerWithoutRefresh(); }
-        topBar.setVisibility(View.GONE);
-        list.setVisibility(View.GONE);
+        closingPlayer = false;
+        topBar.animate().cancel(); topBar.setAlpha(1f);
+        list.animate().cancel(); list.setTranslationX(0f);
         page = new FeedPage(this, platform, this, it, buildSource(), true, "au_" + Integer.toHexString(authorId.hashCode()));
-        root.addView(page, 0, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        // v5.9: author-works playback shows the same top capsule (avatar + name + progress line) as the main feed,
+        // and tapping that capsule returns to the works list (onAuthorPillTap) instead of opening the author page.
+        page.showAuthorPill = true;
+        page.onAuthorPillTap = new Runnable() { @Override public void run() {
+            main.post(new Runnable() { @Override public void run() { if (!isFinishing() && !isDestroyed()) closePlayer(); } });
+        }};
+        root.addView(page, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        root.bringChildToFront(page);                 // above the list so it slides IN OVER it
+        page.setInsets(insetTop, insetBottom, insetLeft, insetRight);
         page.onShow();
+        slideIn(page);                                // v5.9: right -> left, the list drifts left 22% underneath
+    }
+
+    /** v5.9: same slide-in as SearchActivity (new page from the right edge, decelerate 1.6). */
+    private void slideIn(final FeedPage p) {
+        final int w = stageW();
+        list.animate().cancel();
+        list.setTranslationX(0f);
+        list.animate().translationX(-w * PARALLAX).setDuration(SLIDE_MS)
+            .setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f)).start();
+        p.animate().cancel();
+        p.setTranslationX(w);
+        p.animate().translationX(0f).setDuration(SLIDE_MS)
+            .setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f))
+            .withEndAction(new Runnable() { @Override public void run() {
+                if (page != p) return;
+                list.animate().cancel();
+                list.setTranslationX(0f);
+                list.setVisibility(View.GONE);       // the list hides only once the player fully covers it
+                topBar.setVisibility(View.GONE);
+                p.setTranslationX(0f);
+            }}).start();
     }
 
     private void closePlayerWithoutRefresh() {
         if (page == null) return;
-        try { page.onHide(); page.destroy(); } catch (Throwable ignored) {}
+        try { page.animate().cancel(); page.onHide(); page.destroy(); } catch (Throwable ignored) {}
         try { root.removeView(page); } catch (Throwable ignored) {}
         page = null;
     }
 
-    /** 返回作品列表（保留已加载的列表和滚动位置）。 */
+    /** 返回作品列表（保留已加载的列表和滚动位置）。v5.9: slides out to the right like SearchActivity. */
     private void closePlayer() {
-        closePlayerWithoutRefresh();
-        // 重置分页到「刚好已经加载的这些」：列表数据还在，继续滑到底可以再拉下一页
-        list.setVisibility(View.VISIBLE);
-        topBar.setVisibility(View.VISIBLE);
+        final FeedPage p = page;
+        if (p == null || closingPlayer) return;
+        closingPlayer = true;
+        page = null;
+        try { p.onHide(); } catch (Throwable ignored) {}
         Orientation.apply(this, false);
         wantLandscape = false;
+        final int w = stageW();
+        list.animate().cancel();
+        list.setTranslationX(-w * PARALLAX);
+        list.animate().translationX(0f).setDuration(SLIDE_MS)
+            .setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f)).start();
+        topBar.setVisibility(View.VISIBLE);           // revealed under the leaving page
+        p.animate().cancel();
+        p.animate().translationX(w).setDuration(SLIDE_MS)
+            .setInterpolator(new android.view.animation.AccelerateInterpolator(1.4f))
+            .withEndAction(new Runnable() { @Override public void run() {
+                closingPlayer = false;
+                p.setTranslationX(0f);
+                list.animate().cancel();
+                list.setTranslationX(0f);
+                try { root.removeView(p); p.destroy(); } catch (Throwable ignored) {}
+            }}).start();
     }
 
     /** Fullscreen playback inside this page still uses the author's posts as its source. */
@@ -365,7 +432,7 @@ public class AuthorActivity extends Activity implements FeedPage.Host, WorksList
     }
 
     @Override public void openMy() {
-        if (page != null) closePlayer(); else finish();
+        if (page != null || closingPlayer) closePlayer(); else finishSlide();
     }
 
     @Override public void onOrientationHint(boolean landscape) {
@@ -380,8 +447,8 @@ public class AuthorActivity extends Activity implements FeedPage.Host, WorksList
     }
 
     @Override public void onBackPressed() {
-        if (page != null) { closePlayer(); return; }
-        super.onBackPressed();
+        if (page != null || closingPlayer) { closePlayer(); return; }
+        finishSlide();                                   // v5.9: slide out like the search page
     }
 
     @Override protected void onResume() {

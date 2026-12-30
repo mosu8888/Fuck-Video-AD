@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- v5.9: the screen underneath drifts back (22% -> 0) while the leaving page slides out to the right -->
+<translate xmlns:android="http://schemas.android.com/apk/res/android"
+    android:duration="270"
+    android:fromXDelta="-22%p"
+    android:toXDelta="0"
+    android:interpolator="@android:anim/decelerate_interpolator" />

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- v5.9: the screen underneath drifts left 22% (PARALLAX) while the new page slides in from the right -->
+<translate xmlns:android="http://schemas.android.com/apk/res/android"
+    android:duration="270"
+    android:fromXDelta="0"
+    android:toXDelta="-22%p"
+    android:interpolator="@android:anim/decelerate_interpolator" />

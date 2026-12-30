@@ -259,6 +259,13 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
 
     // v2.5: author profile page mode + clip we started from (its own replay is always allowed once)
     private boolean profileMode = false;
+    /**
+     * v5.9: author-works playback (opened from the works list page) keeps profileMode's "no watched filter /
+     * original order" behaviour but DOES show the top author capsule (avatar + name + progress line).
+     */
+    public boolean showAuthorPill = false;
+    /** v5.9: when set, tapping the author capsule runs this instead of opening the author's page (→ back to the works list). */
+    public Runnable onAuthorPillTap = null;
     private String seedKey = "";
     // v5.3: 冷启动快启 —— 上一次出过画面的那条视频 + 起播地址（本机缓存，30 分钟内有效）
     private static final long QUICK_START_MS = 30L * 60 * 1000;
@@ -1250,7 +1257,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
 
         // v2.5 landscape: only the author pill (avatar + name), the title and the bottom strip
         // (progress bar / platform icons) are hidden. The right-hand button column stays.
-        if (!profileMode) authorRow.setVisibility(land ? GONE : VISIBLE);
+        if (!profileMode || showAuthorPill) authorRow.setVisibility(land ? GONE : VISIBLE);   // v5.9: works playback shows the capsule
         titleView.setVisibility(land || !titleHasText ? GONE : VISIBLE);
         peekAuthorRow.setVisibility(land ? GONE : VISIBLE);
         peekTitle.setVisibility(land || !peekTitleHasText ? GONE : VISIBLE);
@@ -2356,6 +2363,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
 
     /** v2.5: tap the author pill → that author's own video listing; back returns to this same clip. */
     private void openAuthor() {
+        if (onAuthorPillTap != null) { onAuthorPillTap.run(); return; }   // v5.9: works playback → back to the works list
         if (profileMode) return;
         if (liveMode) { toast("直播暂不支持进主播主页"); return; }
         Item it = mgr.current();
@@ -2635,7 +2643,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         // v3.2: live rooms never enter the watched ledger (they are ephemeral, not short videos)
         if (!liveMode) FeedManager.markWatched(store, it);
         if (mgr.index > mgr.maxIndex) mgr.maxIndex = mgr.index;   // v2.6: everything up to here may be revisited by swiping down
-        authorRow.setVisibility(profileMode || landscapeNow ? GONE : VISIBLE);
+        authorRow.setVisibility((profileMode && !showAuthorPill) || landscapeNow ? GONE : VISIBLE);   // v5.9
         String an = it.author == null || it.author.isEmpty() ? "" : it.author;
         if (liveMode) authorView.setText(an.isEmpty() ? hostName() : an);   // v3.4: just the streamer's name
         else authorView.setText(an.isEmpty() ? "未知作者" : an);
