@@ -13,6 +13,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
+import android.webkit.JavascriptInterface;
 import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
@@ -64,6 +65,7 @@ public class WebLoginActivity extends Activity {
     private boolean xWaitHinted = false;
     private String lastError = "";
     private int xProbeTries = 0;
+    private int gBlockCount = 0;           // v6.5: 被拦掉的 Google/Apple 第三方登录请求数（日志限量）
     private final Runnable waitHint = new Runnable() { @Override public void run() {
         if (done || waitHinted) return;
         waitHinted = true;
@@ -141,7 +143,7 @@ public class WebLoginActivity extends Activity {
         } else if ("bv".equals(platform)) {
             hint.setText("在下面这个网页里登录「B站」。登录成功（出现 SESSDATA）会自动返回。若密码登录一直转圈或弹验证码过不去，请点页面上的「扫码登录」用 B站 手机客户端扫码。只拿到 buvid3 这类游客字段不算登录。");
         } else if ("x".equals(platform)) {
-            hint.setText("在下面这个网页里登录 X：用账号 + 密码 + 安全码（两步验证）。不要点「使用 Google 登录 / Apple 登录」，那种会被拦。登录成功后会自动返回；一直没反应可以点底部的「粘贴 Cookie」。");
+            hint.setText("在下面这个网页里登录 X：只用 X 账号（用户名/手机号/邮箱）+ 密码 + 两步验证安全码。页面上的「使用 Google 登录 / Apple 登录」已屏蔽，点了会白屏，别去点。成功会自动返回；一直没反应可点底部「粘贴 Cookie」。");
         } else hint.setText("在下面这个网页里登录「" + label + "」。登录成功后会自动返回，并提示「已获取登录信息」。（检测字段：" + Cookies.primaryKey(platform) + "）");
         if (fresh) hint.setText("已清掉旧的「" + label + "」Cookie。请用另一个账号登录（手机号 / 扫码），登录成功后会自动返回。");
         hint.setTextColor(0xFF444444);
@@ -219,6 +221,11 @@ public class WebLoginActivity extends Activity {
         // v6.3: X 登录完成后有时用 window.open / intent:// 跳转 —— 多窗口关掉，让页面在当前 WebView 里继续加载
         try { ws.setSupportMultipleWindows(false); } catch (Throwable ignored) {}
         try { ws.setAllowFileAccess(false); } catch (Throwable ignored) {}
+        // v6.5: X 只走账号密码 + 两步验证登录 —— GSI 的「用 Google 登录」会开新窗口/异域跳转，WebView 里直接白屏（accounts.google.com/gsi/transform）
+        if ("x".equals(platform)) {
+            try { ws.setJavaScriptCanOpenWindowsAutomatically(false); } catch (Throwable ignored) {}
+            try { ws.setSupportMultipleWindows(false); } catch (Throwable ignored) {}
+        }
         ws.setCacheMode(WebSettings.LOAD_DEFAULT);
         // v4.8: "normal phone browser" user agent — plain WebView UA with "wv" removed
         // v4.9: 抖音 / 快手 / 小红书 的登录页在手机 UA 下会跳下载页或 404 -> 这三个用电脑版 UA；B站继续手机 UA
@@ -232,12 +239,20 @@ public class WebLoginActivity extends Activity {
         try {
             CookieManager cm = CookieManager.getInstance();
             cm.setAcceptCookie(true);
-            cm.setAcceptThirdPartyCookies(web, true);
+            // v6.5: X 登录页禁用第三方 Cookie（Google / Apple 第三方登录依赖它们，禁掉后按钮点了也没反应）
+            cm.setAcceptThirdPartyCookies(web, !"x".equals(platform));
         } catch (Throwable ignored) {}
+        // v6.5: X 登录页注入 JS 回调（页面里点到 Google / Apple 登录按钮时给提示，不跳转）
+        if ("x".equals(platform)) {
+            try { web.addJavascriptInterface(new XBlockBridge(), "SHX"); } catch (Throwable ignored) {}
+        }
         web.setWebViewClient(new WebViewClient() {
             // v6.3: x.com 登录完成后会跳 intent:// / twitter:// —— 以前 WebView 不认这种 scheme，直接白屏。
             // 现在把这类跳转还原成 https 网址，继续在当前 WebView 里加载。
             @Override public boolean shouldOverrideUrlLoading(WebView v, String url) {
+                try {
+                    if ("x".equals(platform)) Diag.dlog("x", "login", "shouldOverrideUrlLoading url=" + Diag.urlForLog(url));
+                } catch (Throwable ignored) {}
                 try {
                     String target = deeplinkToHttps(url);
                     if (target != null) {
@@ -249,7 +264,30 @@ public class WebLoginActivity extends Activity {
                         return true;
                     }
                 } catch (Throwable ignored) {}
+                // v6.5: X 登录 —— 拦掉 Google / Apple 第三方登录跳转（accounts.google.com/gsi/* 等），停在登录页并提示用账号密码
+                try {
+                    if ("x".equals(platform) && isThirdPartyLoginUrl(url)) {
+                        onBlockedThirdPartyLogin(url);
+                        return true;
+                    }
+                } catch (Throwable ignored) {}
                 return false;
+            }
+            // v6.5: X 登录页里的 GSI iframe / Apple 登录脚本统统一刀切（返回 204 空内容），页面就不会被跳到空白页
+            @Override public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest req) {
+                try {
+                    if ("x".equals(platform) && req != null) {
+                        String u = req.getUrl() == null ? null : req.getUrl().toString();
+                        if (isThirdPartyLoginUrl(u)) {
+                            if (gBlockCount < 20) {
+                                gBlockCount++;
+                                try { Diag.dlog("x", "login", (req.isForMainFrame() ? "blocked main-frame " : "blocked sub-request ") + Diag.urlForLog(u)); } catch (Throwable ignored) {}
+                            }
+                            return new WebResourceResponse("text/html", "utf-8", 204, "No Content", null, new java.io.ByteArrayInputStream(new byte[0]));
+                        }
+                    }
+                } catch (Throwable ignored) {}
+                return null;
             }
             @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) {
                 try { return shouldOverrideUrlLoading(v, req == null ? null : req.getUrl().toString()); } catch (Throwable t) { return false; }
@@ -325,6 +363,10 @@ public class WebLoginActivity extends Activity {
                     lastError = "";
                     xProbeTries = 0;
                     h.postDelayed(new Runnable() { @Override public void run() { probeXBlank(url); } }, 1200);
+                    // v6.5: 隐藏/移除「使用 Google 登录」「使用 Apple 登录」按钮，并阻止它们的点击与新窗口
+                    injectXNoThirdPartyLogin();
+                    h.postDelayed(new Runnable() { @Override public void run() { injectXNoThirdPartyLogin(); } }, 900);
+                    h.postDelayed(new Runnable() { @Override public void run() { injectXNoThirdPartyLogin(); } }, 2500);
                 }
                 h.postDelayed(new Runnable() { @Override public void run() { checkLogin(); } }, 300);
                 h.postDelayed(new Runnable() { @Override public void run() { checkLogin(); } }, 1200);
@@ -374,8 +416,9 @@ public class WebLoginActivity extends Activity {
             paste.setSingleLine(true);
             GradientDrawable pbg = new GradientDrawable();
             pbg.setCornerRadius(dp(18));
-            pbg.setColor(0xFF3A3A3E);
+            pbg.setColor(0xFFFE2C55);   // v6.5: X 登录以「粘贴 Cookie」为主入口，做成主按钮色
             paste.setBackground(pbg);
+            paste.getPaint().setFakeBoldText(true);
             paste.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { showPasteDialog(); } });
             LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
             plp.rightMargin = dp(8);
@@ -391,7 +434,7 @@ public class WebLoginActivity extends Activity {
         save.setPadding(dp(16), dp(10), dp(16), dp(10));
         GradientDrawable sbg = new GradientDrawable();
         sbg.setCornerRadius(dp(18));
-        sbg.setColor(0xFFFE2C55);
+        sbg.setColor("x".equals(platform) ? 0xFF3A3A3E : 0xFFFE2C55);
         save.setBackground(sbg);
         save.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { saveNow(true); } });
         LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -430,6 +473,7 @@ public class WebLoginActivity extends Activity {
         setContentView(root);
         applyInsets(root);
         try { baseLoginFp = loginFp(); } catch (Throwable ignored) {}
+        if ("x".equals(platform)) h.postDelayed(new Runnable() { @Override public void run() { showXStartDialog(); } }, 350);
         web.loadUrl(Cookies.loginUrl(platform));
         Diag.log("WebLogin", "open " + platform + " " + Cookies.loginUrl(platform));
         h.postDelayed(poll, 1500);
@@ -545,6 +589,52 @@ public class WebLoginActivity extends Activity {
             setResult(RESULT_OK, out);
         } catch (Throwable ignored) {}
         finish();
+    }
+
+    // ================= v6.5: X 登录屏蔽 Google / Apple 第三方登录 =================
+
+    /** 第三方登录相关域名：Google GSI（accounts.google.com/gsi/*、gsi.gstatic 等）与 Apple 登录。 */
+    static boolean isThirdPartyLoginUrl(String url) {
+        if (url == null) return false;
+        String u = url.toLowerCase();
+        if (u.startsWith("intent:") || u.startsWith("twitter:") || u.startsWith("x:")) return false;
+        return u.contains("accounts.google.com") || u.contains("accounts.youtube.com") || u.contains("gsi.gstatic.com")
+                || u.contains("gstatic.com/gsi") || u.contains("google.com/gsi") || u.contains("/gsi/")
+                || u.contains("appleid.apple.com") || u.contains("idmsa.apple.com") || u.contains("appleid.cdn-apple.com");
+    }
+
+    /** 拦到第三方登录跳转/点击：写日志 + 提示用户改用账号密码，停在 x.com 登录页。 */
+    private void onBlockedThirdPartyLogin(final String url) {
+        try { Diag.dlog("x", "login", "blocked third-party login url=" + Diag.urlForLog(url)); } catch (Throwable ignored) {}
+        try { Diag.log("WebLogin", "x blocked third-party login " + Diag.urlForLog(url)); } catch (Throwable ignored) {}
+        runOnUiThread(new Runnable() { @Override public void run() {
+            try {
+                hint.setBackgroundColor(0xFFFFF3CD);
+                hint.setText("已拦截 Google / Apple 第三方登录。请直接用 X 账号（用户名/手机号/邮箱）+ 密码 + 两步验证安全码登录；不行就点底部「粘贴 Cookie」。");
+                Toast.makeText(WebLoginActivity.this, "不要点「使用 Google 登录」，请用 X 账号密码 + 安全码登录", Toast.LENGTH_LONG).show();
+            } catch (Throwable ignored) {}
+        } });
+    }
+
+    /** 页面里的 Google / Apple 登录按钮给提示（不跳转）。 */
+    private final class XBlockBridge {
+        @JavascriptInterface public void noG() { onBlockedThirdPartyLogin("js:google-apple-button"); }
+        @JavascriptInterface public void hid() {
+            try { Diag.dlog("x", "login", "hidden third-party login button (js)"); } catch (Throwable ignored) {}
+        }
+    }
+
+    /** v6.5: 在 X 登录页注入 JS：隐藏 Google / Apple 登录按钮与 GSI iframe，拦截它们的点击和 window.open。 */
+    private void injectXNoThirdPartyLogin() {
+        if (!"x".equals(platform) || done || web == null) return;
+        final String js = "(function(){try{\n var w=window;\n if(w.__shxNoG) { return 'already'; }\n w.__shxNoG=1;\n try{\n  var oo=w.open;\n  w.open=function(u){var s=String(u||'');if(/accounts\\.google\\.com|google\\.com\\/gsi|gsi\\/|appleid\\.apple\\.com|idmsa\\.apple\\.com/i.test(s)){try{w.SHX&&w.SHX.noG()}catch(e){}return null;}return oo.apply(w,arguments);};\n }catch(e){}\n try{\n  var st=document.createElement('style');st.id='shx-nog';\n  st.textContent='iframe[src*=\"accounts.google.com\"],iframe[src*=\"gsi\"],iframe[src*=\"appleid.apple.com\"],iframe[title*=\"Google\" i],iframe[title*=\"Apple\" i]{display:none!important;visibility:hidden!important;width:0!important;height:0!important;pointer-events:none!important}';\n  document.documentElement.appendChild(st);\n }catch(e){}\n var RX=/sign in with google|continue with google|use google|google\\s*(登录|登入|帐号|账号)|使用\\s*google|用\\s*google|sign in with apple|continue with apple|use apple|使用\\s*apple|apple\\s*(登录|登入|帐号|账号)/i;\n function isBad(el){try{var g=el.getAttribute?el.getAttribute.bind(el):null;var t=((g&&(g('aria-label')||g('data-testid')||g('title')||''))||'')+' '+(el.innerText||el.textContent||'');t=t.replace(/\\s+/g,' ').trim();return t.length>0&&t.length<90&&RX.test(t);}catch(e){return false;}}\n function allRoots(root,acc){try{var els=root.querySelectorAll('*');for(var i=0;i<els.length;i++){var el=els[i];if(el.shadowRoot){acc.push(el.shadowRoot);allRoots(el.shadowRoot,acc);}}}catch(e){}}\n function hide(el){try{var n=el;for(var i=0;i<4&&n&&n!==document.body;i++){var nn=n.parentElement;if(!nn)break;var cnt=nn.querySelectorAll('button,a,[role=\"button\"],input[type=\"button\"],input[type=\"submit\"]').length;if(cnt>2)break;n=nn;}n.style.setProperty('display','none','important');n.style.setProperty('visibility','hidden','important');n.style.setProperty('pointer-events','none','important');n.setAttribute('data-shx-hidden','1');}catch(e){}}\n function sweepRoot(root){try{var els=root.querySelectorAll('button,a,[role=\"button\"],input[type=\"button\"],input[type=\"submit\"],[data-testid]');for(var i=0;i<els.length;i++){var el=els[i];if(el.getAttribute&&el.getAttribute('data-shx-hidden'))continue;if(isBad(el)){hide(el);try{w.SHX&&w.SHX.hid()}catch(x){}}}var fr=root.querySelectorAll('iframe');for(var j=0;j<fr.length;j++){var src=String(fr[j].src||'');if(/accounts\\.google\\.com|gsi|appleid\\.apple\\.com/i.test(src)){var pp=fr[j].parentElement;if(pp)pp.style.setProperty('display','none','important');fr[j].style.setProperty('display','none','important');}}}catch(e){}}\n function sweep(){try{sweepRoot(document);var roots=[];allRoots(document,roots);for(var i=0;i<roots.length;i++)sweepRoot(roots[i]);}catch(e){}}\n document.addEventListener('click',function(e){try{var t=e.target;for(var i=0;i<5&&t&&t.nodeType===1;i++){if(isBad(t)){e.preventDefault();e.stopPropagation();try{w.SHX&&w.SHX.noG()}catch(x){}return false;}t=(t.parentElement||null);}}catch(x){}},true);\n try{var mo=new MutationObserver(function(){sweep();});mo.observe(document.documentElement,{childList:true,subtree:true});}catch(e){}\n sweep();setTimeout(sweep,800);setTimeout(sweep,2000);setTimeout(sweep,4500);\n return 'ok';\n}catch(e){return 'err:'+e;}})()";
+        try {
+            web.evaluateJavascript(js, new ValueCallback<String>() {
+                @Override public void onReceiveValue(String v) {
+                    try { Diag.dlog("x", "login", "inject no-google result=" + v); } catch (Throwable ignored) {}
+                }
+            });
+        } catch (Throwable ignored) {}
     }
 
     // ================= v6.3: X 登录白屏 / 深链跳转 / 手动粘贴 Cookie =================
@@ -709,13 +799,28 @@ public class WebLoginActivity extends Activity {
         }
     }
 
+    /** v6.5: X 登录入口 —— 先问一句：推荐直接粘贴 Cookie（不依赖网页登录），或仍在网页里用账号密码登录。 */
+    private void showXStartDialog() {
+        if (done) return;
+        try {
+            new android.app.AlertDialog.Builder(this)
+                    .setTitle("登录 X")
+                    .setMessage("网页里点「使用 Google 登录」会白屏，已屏蔽。\n\n推荐：先在 Chrome 登录 x.com，再把 Cookie（auth_token、ct0）粘贴进来，立即生效最稳。\n\n也可以留在本页，只用 X 账号 + 密码 + 两步验证安全码登录。")
+                    .setPositiveButton("粘贴 Cookie（推荐）", new android.content.DialogInterface.OnClickListener() {
+                        @Override public void onClick(android.content.DialogInterface d, int w) { showPasteDialog(); }
+                    })
+                    .setNegativeButton("用账号密码在网页登录", null)
+                    .show();
+        } catch (Throwable ignored) {}
+    }
+
     /** 「粘贴 Cookie」：手动把浏览器里登录 x.com 后的 Cookie 粘进来（auth_token + ct0）。 */
     private void showPasteDialog() {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(20), dp(8), dp(20), dp(4));
         TextView tip = new TextView(this);
-        tip.setText("在手机浏览器打开 x.com 登录后，把 Cookie 粘到这里（至少要有 auth_token 和 ct0，形如：auth_token=...; ct0=...）。只保存在本机，不会上传。");
+        tip.setText("最稳的方式。步骤：1) 用 Chrome 打开 x.com 登录（账号 + 密码 + 两步验证）；2) 电脑 Chrome 按 F12 → Application → Cookies → https://x.com，或手机用 Kiwi/Via 等能看 Cookie 的浏览器；3) 复制 auth_token 和 ct0 两个值，按 auth_token=...; ct0=... 的格式粘贴到下框。只保存在本机，不会上传。");
         tip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         tip.setTextColor(0xFF555555);
         box.addView(tip, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
