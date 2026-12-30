@@ -140,6 +140,8 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     private Prefetcher prefetcher;
     private boolean playingCached = false;      // current clip is playing from the local prefetch file
     private static final int AVATAR_DP = 24;   // v3.5: avatar inside the 灵动岛 capsule
+    private static final int ISLAND_PAD_DP = 5;   // v3.8: capsule left/right padding — avatar inset from the left rim == name inset from the right rim
+    private static final int AVATAR_GAP_DP = 7;   // v3.8: gap between the avatar and the author name
     private static final int ISLAND_H_DP = 34; // v3.5: 灵动岛 capsule height (full round ends, radius = height / 2)
     private static final int COL_ICON_DP = 26; // v3.5: side column glyph size (was 32dp)
     private static final float COL_LABEL_SP = 10.5f;   // v3.5: side column caption size (was 12sp)
@@ -390,14 +392,14 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         // v3.7: no outline clip any more — the bar now starts at the avatar's left edge, and the pill's
         // rounded bottom-left corner would otherwise shave its first ~11dp off.
         row.setClipToOutline(false);
-        row.setMinimumWidth(dp(84));
+        // v3.8: no fixed minimum width — any extra width would sit only on the right and break the symmetric padding
         // top line: [round avatar] + [white author name]
         LinearLayout line = new LinearLayout(c);
         line.setOrientation(LinearLayout.HORIZONTAL);
         line.setGravity(Gravity.CENTER_VERTICAL);
-        line.setPadding(dp(5), 0, dp(13), 0);
+        line.setPadding(dp(ISLAND_PAD_DP), 0, dp(ISLAND_PAD_DP), 0);   // v3.8: left == right (avatar inset 5dp == name inset 5dp)
         LinearLayout.LayoutParams avp = new LinearLayout.LayoutParams(dp(AVATAR_DP), dp(AVATAR_DP));
-        avp.rightMargin = dp(7);
+        avp.rightMargin = dp(AVATAR_GAP_DP);
         line.addView(avatar, avp);
         line.addView(name, new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
         row.addView(line, new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(ISLAND_H_DP - 3)));
@@ -415,7 +417,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         flp.gravity = Gravity.START | Gravity.CENTER_VERTICAL;
         bar.addView(fill, flp);
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(dp(40), dp(2.5f));
-        blp.leftMargin = dp(5);                 // v3.7: left edge aligned with the avatar (line padding 5dp)
+        blp.leftMargin = dp(ISLAND_PAD_DP);     // v3.7: left edge aligned with the avatar (line padding 5dp)
         blp.bottomMargin = dp(0.5f);
         bar.setVisibility(INVISIBLE);
         row.addView(bar, blp);
@@ -1031,9 +1033,21 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         // v3.0: title sits right above the bottom icon row (was ~34dp gap on top of the reserved strip)
         int titleGap = land ? 12 : (bottomReserve > 0 ? 4 : 26);
         tlp.bottomMargin = bottom + dp(titleGap) + bottomReserve;
-        // v3.3: equal gaps left and right (columns end 68dp from each edge + 12dp clearance = 80dp)
-        tlp.leftMargin = left + dp(80);
-        tlp.rightMargin = right + dp(80);
+        // v3.8: the title box is exactly as wide as the bottom tab-bar frame and shares its left / right edges
+        // (the bar is centred on the whole screen, so the box is centred on the same axis).
+        if (land) {
+            tlp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+            tlp.width = LayoutParams.WRAP_CONTENT;
+            tlp.leftMargin = left + dp(80);
+            tlp.rightMargin = right + dp(80);
+        } else {
+            int bw = titleBoxWidth(w);
+            int lx = Math.max(0, (w - bw) / 2);
+            tlp.gravity = Gravity.BOTTOM | Gravity.START;
+            tlp.width = bw;
+            tlp.leftMargin = lx;
+            tlp.rightMargin = Math.max(0, w - bw - lx);
+        }
         titleView.setLayoutParams(tlp);
         applyTitleState();
 
@@ -1053,8 +1067,19 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         peekAuthorRow.setLayoutParams(palp);
         FrameLayout.LayoutParams ptl = (FrameLayout.LayoutParams) peekTitle.getLayoutParams();
         ptl.bottomMargin = bottom + dp(titleGap) + bottomReserve;
-        ptl.leftMargin = left + dp(80);
-        ptl.rightMargin = right + dp(80);
+        if (land) {
+            ptl.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+            ptl.width = LayoutParams.WRAP_CONTENT;
+            ptl.leftMargin = left + dp(80);
+            ptl.rightMargin = right + dp(80);
+        } else {
+            int bw = titleBoxWidth(w);
+            int lx = Math.max(0, (w - bw) / 2);
+            ptl.gravity = Gravity.BOTTOM | Gravity.START;
+            ptl.width = bw;
+            ptl.leftMargin = lx;
+            ptl.rightMargin = Math.max(0, w - bw - lx);
+        }
         peekTitle.setLayoutParams(ptl);
         peekTitle.setMaxLines(land ? 3 : 4);
 
@@ -1106,12 +1131,25 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         int w = contentW > 0 ? contentW : getWidth();
         if (w <= 0) return;
         int authorMax = Math.max(dp(120), w - dp(40));
-        int titleMax = Math.max(dp(120), w - leftInset - rightInset - dp(160));   // v3.3: 80dp clear on both sides
-        int nameMax = Math.max(dp(60), authorMax - dp(52) - dp(AVATAR_DP));   // v3.5: capsule padding 5+13, avatar gap 7, 1dp slack
+        int titleMax = titleBoxWidth(w);   // v3.8: same width as the bottom tab-bar frame
+        int nameMax = Math.max(dp(60), authorMax - dp(ISLAND_PAD_DP * 2 + AVATAR_GAP_DP) - dp(AVATAR_DP));   // v3.8: capsule padding 5+5, avatar gap 7
         authorView.setMaxWidth(nameMax);
-        titleView.setMaxWidth(titleMax - dp(16));
+        titleView.setMaxWidth(titleMax);
         peekAuthor.setMaxWidth(nameMax);
-        peekTitle.setMaxWidth(titleMax - dp(16));
+        peekTitle.setMaxWidth(titleMax);
+    }
+
+    /**
+     * v3.8: width of the bottom tab-bar frame drawn by MainActivity (3 slots × 66dp = 198dp, centred;
+     * shrunk to w − 160dp on narrow screens so it never touches the side columns). The title box uses
+     * exactly this width and the same centre, so its left / right edges line up with the bar's.
+     */
+    private int titleBoxWidth(int w) {
+        if (w <= 0) w = getWidth() > 0 ? getWidth() : contentW;
+        int full = dp(198);
+        if (w <= 0) return full;
+        int avail = Math.max(dp(66), w - dp(160));
+        return Math.min(full, avail);
     }
 
     @Override protected void onSizeChanged(int w, int h, int oldw, int oldh) {
@@ -1127,14 +1165,15 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
 
     // ---------------- playback progress ----------------
     /** Called from the player about every 200 ms. */
-    /** v3.7: the bar starts at the avatar's left edge and ends at the right edge of the author name. */
+    /** v3.7: the bar starts at the avatar's left edge and ends at the right edge of the author name (v3.8 symmetric capsule). */
     private void syncProgressWidth() {
         if (progressTrack == null || authorRow == null || authorView == null) return;
         int nw = authorView.getWidth();
         if (nw <= 0) return;
-        // capsule line: [5dp pad][avatar AVATAR_DP][7dp gap][name nw][13dp pad]
-        // bar: left = 5dp (avatar left), right = 5 + AVATAR_DP + 7 + nw (= name right)
-        int target = dp(AVATAR_DP + 7) + nw;
+        // v3.8 capsule line (symmetric): [5dp pad][avatar AVATAR_DP][7dp gap][name nw][5dp pad]
+        // bar: left = 5dp (avatar left edge), right = 5 + AVATAR_DP + 7 + nw (= name right edge)
+        //      → the bar clears the capsule's right rim by exactly the same 5dp as on the left
+        int target = dp(ISLAND_PAD_DP + AVATAR_DP + AVATAR_GAP_DP) + nw;
         // v3.6 CRASH FIX: the bar lives inside the author capsule, which is a LINEAR layout, so its
         // LayoutParams are LinearLayout.LayoutParams — casting them to FrameLayout.LayoutParams threw
         // ClassCastException the moment the first clip started (v3.5 crash on launch).
@@ -1751,10 +1790,10 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         boolean land = landscapeNow;
         if (land) titleExpanded = false;
         int w = contentW > 0 ? contentW : getWidth();
-        int titleMax = w > 0 ? Math.max(dp(120), w - leftInset - rightInset - dp(160)) : 0;
+        int titleMax = titleBoxWidth(w);   // v3.8: box width == bottom bar width
         if (!titleExpanded) {
             titleView.setMaxHeight(Integer.MAX_VALUE);
-            if (titleMax > 0) titleView.setMaxWidth(titleMax - dp(16));
+            if (titleMax > 0) titleView.setMaxWidth(titleMax);
             titleView.setEllipsize(android.text.TextUtils.TruncateAt.END);
             titleView.setMaxLines(land ? 3 : 4);
             titleView.scrollTo(0, 0);
@@ -1768,7 +1807,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         }
         int lineH = Math.max(1, titleView.getLineHeight());
         int textRoom = Math.max(lineH, maxH - titleView.getPaddingTop() - titleView.getPaddingBottom());
-        if (titleMax > 0) titleView.setMaxWidth(titleMax - dp(16));
+        if (titleMax > 0) titleView.setMaxWidth(titleMax);
         titleView.setMaxHeight(maxH);
         titleView.setEllipsize(null);
         titleView.setMaxLines(Math.max(4, textRoom / lineH));
