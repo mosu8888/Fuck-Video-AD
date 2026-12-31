@@ -3608,6 +3608,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         if (liveMode) { toast("直播暂不支持下载"); return; }
         final Item it = mgr.current();
         if (it == null) { toast("还没有加载出视频，稍等一下"); return; }
+        if (it.isImageNote()) { downloadImageNote(it); return; }   // v16.5: 图文走图片下载
         if (Downloader.isBusy(it)) { toast("这个视频正在下载，请稍候"); return; }
         if (Build.VERSION.SDK_INT < 29) {
             Context c = getContext();
@@ -3623,6 +3624,78 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             }
         }
         startDownload(it);
+    }
+
+    /** v16.5: 图文笔记的下载。单张直接下；多张弹「下载当前图 / 下载全部图」。 */
+    private void downloadImageNote(final Item it) {
+        final int total = it.images.size();
+        if (total <= 0) { toast("这个图文没有可下载的图片"); return; }
+        if (total == 1) {
+            downloadImageAt(it, 0);
+            return;
+        }
+        // 多张：菜单
+        final String[] items = new String[]{"下载当前图", "下载全部图"};
+        new android.app.AlertDialog.Builder(getContext())
+                .setTitle("图文笔记（" + total + " 张）")
+                .setItems(items, new android.content.DialogInterface.OnClickListener() {
+                    @Override public void onClick(android.content.DialogInterface dialog, int which) {
+                        if (which == 0) {
+                            int cur = Math.max(0, Math.min(it.imageIndex, total - 1));
+                            downloadImageAt(it, cur);
+                        } else {
+                            downloadAllImages(it);
+                        }
+                    }
+                })
+                .show();
+    }
+
+    /** 下载第 index 张（0 起）。 */
+    private void downloadImageAt(final Item it, final int index) {
+        if (index < 0 || index >= it.images.size()) { toast("这张图不存在"); return; }
+        final String url = it.images.get(index);
+        if (Downloader.isImageBusy(url)) { toast("这张图片正在下载，请稍候"); return; }
+        final String name = Downloader.buildImageName(it, index, it.images.size());
+        toast("开始下载…");
+        Downloader.downloadImage(getContext(), it, url, name, new Downloader.Cb() {
+            @Override public void onDone(final String nm, final String where) {
+                main.post(new Runnable() { @Override public void run() { toast("已保存到" + where + "：" + nm); } });
+            }
+            @Override public void onError(final String message) {
+                main.post(new Runnable() { @Override public void run() { toast("下载失败：" + message); } });
+            }
+        });
+    }
+
+    /** 下载全部图片，串行下（避免并发过多）。 */
+    private void downloadAllImages(final Item it) {
+        final int total = it.images.size();
+        toast("开始下载 " + total + " 张图…");
+        new Thread(new Runnable() { @Override public void run() {
+            int ok = 0, fail = 0;
+            for (int i = 0; i < total; i++) {
+                final String url = it.images.get(i);
+                final String nm = Downloader.buildImageName(it, i, total);
+                final Object[] box = new Object[1];
+                final Object lock = new Object();
+                Downloader.downloadImage(getContext(), it, url, nm, new Downloader.Cb() {
+                    @Override public void onDone(String s, String w) { synchronized (lock) { box[0] = Boolean.TRUE; } }
+                    @Override public void onError(String m) { synchronized (lock) { box[0] = Boolean.FALSE; } }
+                });
+                // 等待这张完成
+                for (int w = 0; w < 300; w++) {
+                    synchronized (lock) { if (box[0] != null) break; }
+                    try { Thread.sleep(100); } catch (Exception ignored) {}
+                }
+                synchronized (lock) { if (Boolean.TRUE.equals(box[0])) ok++; else fail++; }
+            }
+            final int fok = ok, ffail = fail;
+            main.post(new Runnable() { @Override public void run() {
+                if (ffail == 0) toast("已保存 " + fok + " 张到手机「下载」文件夹");
+                else toast("保存了 " + fok + " 张，失败 " + ffail + " 张");
+            } });
+        }}, "dl-all-img").start();
     }
 
     /** Called by the host activity after the storage permission dialog has been answered (Android 9 and older). */
