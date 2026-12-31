@@ -202,38 +202,27 @@ public class IconView extends View {
     }
 
     /**
-     * v7.7: 看直播角标 —— 按参考图的圆形 LIVE 徽章：三圈由浅到深的粉色同心圆（浅粉 #F2E4E3 → 中粉 #F2AEAD →
-     * 内粉 #F5787C）包住中心正红圆（#F7040A），红圆内是白色粗体大写 LIVE。整枚徽章直径约为图标格宽高的 77.5%，
-     * 红圆直径约 47.7%；文字宽约 34.8%、高约 13.2%（占整格比例，按参考图量得），水平方向按比例压窄以贴合参考图。
+     * v8.9: 看直播 = 红色圆角牌 + 白色粗体 LIVE（用户选定，替换 v7.7 粉色同心圆徽章）。
+     * 牌宽约格宽 88%、高约 46%，圆角约高 30%；文字按牌宽缩放居中。
      */
     private void drawLive(Canvas cv, float w, float h) {
-        float cx = w / 2f, cy = h / 2f;
-        float R = Math.min(w, h) * 0.387f;               // 徽章外圈半径（直径 = 0.775 × 格宽）
+        float bw = w * 0.88f, bh = h * 0.46f;
+        float l = (w - bw) / 2f, t = (h - bh) / 2f;
         p.setStyle(Paint.Style.FILL);
-        p.setColor(0xFFF2E4E3); cv.drawCircle(cx, cy, R, p);
-        p.setColor(0xFFF2AEAD); cv.drawCircle(cx, cy, R * 0.873f, p);
-        p.setColor(0xFFF5787C); cv.drawCircle(cx, cy, R * 0.726f, p);
-        p.setColor(0xFFF7040A); cv.drawCircle(cx, cy, R * 0.615f, p);
-
+        p.setColor(0xFFFF2D55);
+        cv.drawRoundRect(new RectF(l, t, l + bw, t + bh), bh * 0.30f, bh * 0.30f, p);
         p.setColor(0xFFFFFFFF);
         p.setTypeface(android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT_BOLD, android.graphics.Typeface.BOLD));
-        p.setTextSkewX(0f);
         p.setTextAlign(Paint.Align.CENTER);
         p.setTextScaleX(1f);
-        p.setTextSize(R * 0.5f);
         String txt = "LIVE";
+        p.setTextSize(bh * 0.62f);
+        float tw = p.measureText(txt);
+        if (tw > bw * 0.82f) p.setTextSize(p.getTextSize() * (bw * 0.82f / tw));
         Rect tb = new Rect();
         p.getTextBounds(txt, 0, txt.length(), tb);
-        float th = tb.height();
-        if (th > 0f) p.setTextSize(p.getTextSize() * (R * 0.342f / th));   // 字高 = 0.342R（≈ 0.132 × 格宽）
-        p.getTextBounds(txt, 0, txt.length(), tb);
-        float tw = p.measureText(txt);
-        if (tw > 0f) p.setTextScaleX(R * 0.90f / tw);                       // 字宽 = 0.90R（≈ 0.348 × 格宽）
-        p.getTextBounds(txt, 0, txt.length(), tb);
-        float baseY = cy - (tb.top + tb.bottom) / 2f;                       // 以实际字形外框居中
-        cv.drawText(txt, cx, baseY, p);
-
-        p.setTextScaleX(1f);
+        float baseY = h / 2f - (tb.top + tb.bottom) / 2f;
+        cv.drawText(txt, w / 2f, baseY, p);
         p.setTextAlign(Paint.Align.LEFT);
         p.setTypeface(android.graphics.Typeface.DEFAULT);
         p.setColor(active ? activeColor : inactiveColor);

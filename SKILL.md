@@ -6,7 +6,7 @@ description: 「上滑」安卓短视频聚合 App（仓库 mosu8888/Fuck-Video-
 # 上滑 App 开发接手手册（SKILL）
 
 > 仓库：https://github.com/mosu8888/Fuck-Video-AD （public，分支 `main`）
-> 包名：`com.sanhe.sv` ｜ 当前版本：**v8.8**（versionCode 87）｜ 最近提交：`aa4f4f7`（2026-12-31 03:37，Asia/Shanghai）
+> 包名：`com.sanhe.sv` ｜ 当前版本：**v8.9**（versionCode 88）｜ 最近提交：`aa4f4f7`（2026-12-31 03:37，Asia/Shanghai）
 > 本文件是项目的「长期记忆」：需求口径以这里为准，改代码前先核对「用户偏好与界面规格」和「不要做的事」。
 
 ---
@@ -91,7 +91,7 @@ description: 「上滑」安卓短视频聚合 App（仓库 mosu8888/Fuck-Video-
 
 ### 出包步骤（每次发版照做）
 
-1. 改 `AndroidManifest.xml`：`versionName` 小版本 +0.1（当前 `8.8`，下一版 `8.9`），`versionCode` **+1**（当前 `87`，下一版 `88`；注意历史上有跳号，如 7.1 有 66/68 两次、7.5=72 直接跳 7.8=76，不要用公式推算，以 manifest 现值为准 +1）。
+1. 改 `AndroidManifest.xml`：`versionName` 小版本 +0.1（当前 `8.9`，下一版 `9.0`），`versionCode` **+1**（当前 `88`，下一版 `89`；注意历史上有跳号，如 7.1 有 66/68 两次、7.5=72 直接跳 7.8=76，不要用公式推算，以 manifest 现值为准 +1）。
 2. 把最新源码同步到 `/tmp/app`（`AndroidManifest.xml`、`build.sh`、`res/`、`src/`，不带 `.git`），执行 `bash build.sh`，确认输出 `final.apk` 且构建无报错。
 3. 用 `aapt2 dump badging` / `apksigner verify` 核对包名、versionCode、versionName、签名。
 4. 重命名为 **纯数字时间戳 + `v` + 版本号** 的 APK 文件名：时间戳取本机时间 `yyyyMMddHHmm`，版本号取 versionName 去掉小数点（`8.6` → `v86`）。例：`202612310337v86.apk`。
