@@ -96,8 +96,10 @@ public class XhsApi {
         String ck = cookie();
         if (ck.isEmpty()) throw new XhsError("小红书需登录：我的 → Cookie → 小红书 → 去登录", true);
         if (Cookies.loginKeyFoundPublic(PLATFORM, ck) == null) {
-            // v10.6: 电脑浏览器导入的游客 Cookie（带 a1/webId 指纹字段）也放行，走正常 SSR+网页取流测试
-            if (ck.contains("a1=") && ck.contains("webId=")) { dx("guest", "imported guest cookie accepted (a1+webId)"); return; }
+            // v16.4: 去掉了「带 a1/webId 就放行」的分支。原因：游客 Cookie 被放行后会直接进 stateFeed()
+            // 走 SSR，而 /explore 对游客 302 -> /login，SSR 里没有 noteCard/masterUrl，必然 0 条并抛登录错误，
+            // 导致真正的游客兜底 tryGuestWeb()（隐藏 WebView 让页面自己签名）永远执行不到。
+            // 现在统一抛「无登录态」，由 feed() 的 catch 走 tryGuestWeb() -> tryGuest() 兜底。
             throw new XhsError("小红书的 Cookie 不是登录态（游客会话）：请到 我的 → Cookie → 小红书 → 去登录，登录成功后会自动返回", true);
         }
     }
@@ -306,7 +308,12 @@ public class XhsApi {
             String web = null;
             try { web = com.sanhe.sv.net.XhsWebFeed.nextFeedJson(9000L); } catch (Throwable t) { dx("guest", "webview failed " + t); }
             if (web != null && !web.isEmpty()) {
-                List<Item> got = parseText(web, "data", "feeds", true);
+                // v16.4: 页面自己发的可能是 /v1/feed 详情（data.items）也可能是 /v1/homefeed（data.feeds）
+                List<Item> got = null;
+                try { got = parseText(web, "data", "items", true); } catch (Throwable ignored) {}
+                if (got == null || got.isEmpty()) {
+                    try { got = parseText(web, "data", "feeds", true); } catch (Throwable ignored) {}
+                }
                 if (got != null && !got.isEmpty()) {
                     Diag.log("XhsWeb", "guest webview feed ok items=" + got.size());
                     dx("guest", "OK webview items=" + got.size());
