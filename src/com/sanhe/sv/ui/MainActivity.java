@@ -57,7 +57,6 @@ public class MainActivity extends Activity implements FeedPage.Host {
     private View srcPanel;
     private View srcScrim;
     private boolean srcMenuOpen = false;
-    private static final int BAR_W_DP = 224;   // v6.9: 底栏条宽（居中）
     private final ImageView[] iconViews = new ImageView[TAB_COUNT];
     private final ImageView[] ringViews = new ImageView[TAB_COUNT];   // v3.5: highlight ring sits behind / outside the selected icon
     // v2.5 smooth switcher state: the two icons keep fixed slots (抖音 left, 快手 right) and the
@@ -76,6 +75,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
     private static final int ICON_DP = 46;
     // v6.6: 6 个 tab（小红书恢复）时收紧格子与两侧留白：6*52=312dp，360dp 宽的屏也放得下不缩小
     private static final int CELL_DP = ICON_DP + (TAB_COUNT >= 6 ? 6 : 20);   // icon slot: icon (46dp) + side margins
+    private static final int BAR_W_DP = CELL_DP * TAB_COUNT;   // v8.6: 底栏 = 一排全部源图标（6 格 x 52dp = 312dp），居中
     private static final int BAR_RESERVE_DP = TAB_COUNT >= 6 ? 16 : 140;      // side columns reserve
     private static final int RING_EXPAND_DP = 4;          // v3.5: selected highlight ring is drawn 4dp OUTSIDE the 46dp icon square
     private static final int RING_DP = ICON_DP + RING_EXPAND_DP * 2;
@@ -160,8 +160,13 @@ public class MainActivity extends Activity implements FeedPage.Host {
             iv.setPadding(dp(3), dp(3), dp(3), dp(3));
             iv.setContentDescription(LABELS[i]);
             iv.setClickable(true);
-            // v8.5: 点居中的当前源图标 -> 打开「视频源文件夹」面板（面板打开期间暂停，取消续播）
-            iv.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { showSourceMenu(); } });
+            // v8.6: 点哪个源图标就直接切到哪个源（旧源 onHide 暂停，新源 onShow 起播）；不再需要文件夹按钮
+            iv.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) {
+                if (idx != cur) {
+                    try { com.sanhe.sv.diag.Diag.log("Main", "tabIcon -> " + LABELS[idx]); } catch (Throwable ignored) {}
+                    select(idx);
+                }
+            } });
             // v5.6: 在底部平台图标上上滑 / 下滑也能切视频（短按仍旧是切换平台）
             iv.setOnTouchListener(new SwipeForward(host, android.view.ViewConfiguration.get(this).getScaledTouchSlop(), new SwipeForward.Target() {
                 @Override public void onSwipeForward(android.view.MotionEvent e) {
@@ -169,8 +174,9 @@ public class MainActivity extends Activity implements FeedPage.Host {
                     if (p != null && p.getVisibility() == View.VISIBLE) p.onSwipeForward(e);
                 }
             }));
-            // v2.6: every icon lives in slot 0 as its base position and is translated to its slot
-            FrameLayout.LayoutParams ilp = new FrameLayout.LayoutParams(dp(ICON_DP), dp(ICON_DP), Gravity.CENTER);   // v6.9: 居中
+            // v8.6: 每个源图标在底栏里各占固定一格（按 ORDER 顺序排），全部显示、直接可点
+            FrameLayout.LayoutParams ilp = new FrameLayout.LayoutParams(dp(ICON_DP), dp(ICON_DP), Gravity.START | Gravity.CENTER_VERTICAL);
+            ilp.leftMargin = dp(CELL_DP * slotOf(i) + (CELL_DP - ICON_DP) / 2f);
             iconSlot.addView(iv, ilp);
             iconViews[i] = iv;
         }
@@ -189,7 +195,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
             iconViews[i].setAlpha(iconAlpha[i]);
             iconViews[i].setScaleX(iconScale[i]);
             iconViews[i].setScaleY(iconScale[i]);
-            iconViews[i].setClickable(i == cur);
+            iconViews[i].setClickable(true);
             if (ringViews[i] != null) {
                 ringViews[i].setTranslationX(iconTx[i]);
                 ringViews[i].setScaleX(iconScale[i]);
@@ -197,27 +203,6 @@ public class MainActivity extends Activity implements FeedPage.Host {
             }
             if (iconRings[i] != null) iconRings[i].setAlpha(Math.round(iconRingA[i] * 255));
         }
-        // v8.5: 视频源「文件夹」图标 —— 放在当前源图标右侧（底栏一侧），点开弹出全部源的文件夹面板
-        folderBtn = new ImageView(this);
-        folderBtn.setImageResource(R.drawable.ic_tab_folder);
-        folderBtn.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        folderBtn.setPadding(dp(3), dp(3), dp(3), dp(3));
-        folderBtn.setContentDescription("视频源文件夹");
-        folderBtn.setClickable(true);
-        folderBtn.setAlpha(0.9f);
-        folderBtn.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) {
-            try { com.sanhe.sv.diag.Diag.log("Main", "folder -> open sources"); } catch (Throwable ignored) {}
-            showSourceMenu();
-        } });
-        folderBtn.setOnTouchListener(new SwipeForward(host, android.view.ViewConfiguration.get(this).getScaledTouchSlop(), new SwipeForward.Target() {
-            @Override public void onSwipeForward(android.view.MotionEvent e) {
-                FeedPage p = pages[cur];
-                if (p != null && p.getVisibility() == View.VISIBLE) p.onSwipeForward(e);
-            }
-        }));
-        FrameLayout.LayoutParams flp = new FrameLayout.LayoutParams(dp(ICON_DP), dp(ICON_DP), Gravity.CENTER);
-        bottomIcons.addView(folderBtn, flp);
-        folderBtn.setTranslationX(dp(FOLDER_DX_DP));
 
         // v2.9: the loading spinner is drawn on the selected (centre) icon slot of the bottom row, on top of the icons
         tabSpinner = new SpinnerView(this);
@@ -589,15 +574,13 @@ public class MainActivity extends Activity implements FeedPage.Host {
         return 0;
     }
 
-    // v8.5: 底栏只放「当前源图标（居中）」+ 右侧一个「视频源文件夹」图标；其它源（含当前源）全收在文件夹面板里。
-    private static final int FOLDER_DX_DP = 72;      // 文件夹图标相对底栏中心的水平偏移（放在当前源图标右侧）
-    private ImageView folderBtn;
-    private float targetTx(int i) { return 0f; }          // v8.5: 所有源图标都叠在底栏正中（只有当前源可见）
-    private float targetAlpha(int i) { return i == cur ? 1f : 0f; }
-    private float targetScale(int i) { return i == cur ? ICON_SEL_SCALE : 0.72f; }
+    // v8.6: 底栏 = 一排全部源图标（直接点图标切换）。图标各自在固定格里，不需要平移；只靠亮度/放大突出当前源。
+    private float targetTx(int i) { return 0f; }
+    private float targetAlpha(int i) { return i == cur ? 1f : ICON_IDLE_ALPHA; }
+    private float targetScale(int i) { return i == cur ? ICON_SEL_SCALE : ICON_IDLE_SCALE; }
 
     /** 槽位相对底栏中心的水平偏移（用于加载圈 / 暂停标记定位到「当前选中」那一格）。 */
-    private float slotDx(int slot) { return 0f; }   // v6.9: 底栏只有正中一格
+    private float slotDx(int slot) { return (slot - (TAB_COUNT - 1) / 2f) * dp(CELL_DP); }
 
     /** v8.0: 底栏两侧的小按钮（下载 / 我的）：图标 + 文字，和左右列里的格子同一套样式。 */
     private LinearLayout makeBarCell(int iconKind, String label, View.OnClickListener click) {
@@ -776,7 +759,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
         for (int i = 0; i < TAB_COUNT; i++) {
             boolean sel = i == cur;
             fromTx[i] = iconTx[i]; fromA[i] = iconAlpha[i]; fromS[i] = iconScale[i]; fromR[i] = iconRingA[i];
-            toTx[i] = targetTx(i);       // v8.5: 只有当前源在正中可见；切换时旧源缩小淡出、新源弹入放大
+            toTx[i] = targetTx(i);       // v8.6: 图标位置固定，切换时只需旧源变暗缩小、新源变亮放大
             toA[i] = targetAlpha(i);
             toS[i] = targetScale(i);
             toR[i] = sel ? 1f : 0f;
@@ -808,7 +791,6 @@ public class MainActivity extends Activity implements FeedPage.Host {
             iv.setAlpha(iconAlpha[i]);
             iv.setScaleX(iconScale[i]);
             iv.setScaleY(iconScale[i]);
-            iv.setClickable(i == cur);            // v8.5: 隐藏的源图标不拦点击（让居中的当前源图标收到点击）
             if (ringViews[i] != null) {
                 ringViews[i].setTranslationX(iconTx[i]);
                 ringViews[i].setScaleX(iconScale[i]);   // v6.5: 白圈跟着选中图标一起放大（同心）
@@ -817,7 +799,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
             if (iconRings[i] != null) iconRings[i].setAlpha(Math.max(0, Math.min(255, Math.round(iconRingA[i] * 255))));
         }
         // v6.5: 加载圈 / 暂停标记固定贴在最靠近当前选中格的位置（槽位固定之后不能再写死 slot 1）
-        float curDx = iconTx[cur];   // v6.9: 当前源图标固定在正中，加载圈 / 暂停标记也在正中
+        float curDx = slotDx(slotOf(cur));   // v8.6: 加载圈 / 暂停标记贴在当前选中那一格
         if (tabSpinner != null) tabSpinner.setTranslationX(curDx);
         if (tabPaused != null) tabPaused.setTranslationX(curDx);
     }
