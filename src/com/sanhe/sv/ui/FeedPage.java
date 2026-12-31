@@ -193,6 +193,11 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     // swiping on earlier cancels the timer and keeps the gate shut (the new clip then has to earn its own 3 s).
     private boolean prefetchGateOpen = false;
     private long swipeAt = 0;             // v8.2: 上次上滑/切条的时刻，用来记「上滑→出首帧」耗时
+    // v8.3: 慢起播诊断 —— 记下这一条走的起播路径和换档次数，首帧超过 1.5 s 时单独写一行 SLOW 日志（含原因）
+    private String lastPath = "";
+    private int tierTimeouts = 0;
+    private static final long SLOW_FIRST_FRAME_MS = 1500L;
+    private static final long FAST_TIER_TIMEOUT_MS = 3500L;   // v8.3: 未缓存直连时首档 3.5 s 没出帧就换下一档（原来是干等 10 s）
     private Runnable prefetchGateTask;
     // v4.0: 10 s load timeout report (one error_*.txt per load attempt, only when the first frame never arrived)
     private static final long LOAD_TIMEOUT_MS = 10000L;
@@ -859,6 +864,20 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
                             + " live=" + liveMode + " url=" + com.sanhe.sv.diag.Diag.urlForLog(lastHandedUrl)
                             + " splashGone→now=" + (sg > 0 ? (now - sg) + "ms" : "n/a") + " sinceBoot=" + com.sanhe.sv.diag.Diag.sinceBootMs() + "ms"
                             + " swipe→firstFrame=" + (swipeAt > 0 ? (now - swipeAt) + "ms" : "n/a"));
+                    // v8.3: 慢起播单独亮一行 —— 超过 1.5 s 就写 SLOW，带上走的哪条路、换没换过档、缓存/预取状态
+                    if (swipeAt > 0 && now - swipeAt > SLOW_FIRST_FRAME_MS) {
+                        long d = now - swipeAt;
+                        String why;
+                        if (tierTimeouts > 0) why = "tier-timeout x" + tierTimeouts + " 首档没出帧换档后才播出来";
+                        else if ("remote-refresh".equals(lastPath)) why = "链接过期先刷新再直连";
+                        else if ("loopback".equals(lastPath)) why = "预取还没下完，边下边播起播慢";
+                        else if ("local-file".equals(lastPath)) why = "本地文件已就绪但出首帧慢（解码/准备耗时）";
+                        else why = "未预取到本地且无半截文件，远程直连慢";
+                        com.sanhe.sv.diag.Diag.dlog(platform, "slow", "SLOW firstFrame key=" + showingKey + " swipe→firstFrame=" + d + "ms"
+                                + " path=" + lastPath + " cached=" + playingCached + " tier=" + (urlIdx + 1) + "/" + urlCandidates.size()
+                                + " tierTimeouts=" + tierTimeouts + " live=" + liveMode + " why=" + why);
+                        com.sanhe.sv.diag.Diag.log("Feed", "SLOW firstFrame " + showingKey + " " + d + "ms path=" + lastPath + " why=" + why);
+                    }
                 } catch (Throwable ignored) {}
                 frameShown = true; buffering = false; videoError = false;
                 // v5.3: 记下这次真正出画面的那条 + 起播地址，下次冷启动直接起播
@@ -1908,7 +1927,11 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         }};
         loadTimeoutTask = r;
         // v5.0: 直播没首帧就主动恢复/换房，视频仍是 10s；v6.2 直播每档 4s，最多再换 2 档 -> 8~12s 内必然有结果
-        main.postDelayed(r, liveMode ? LIVE_LOAD_TIMEOUT_MS : LOAD_TIMEOUT_MS);
+        long tmo = liveMode ? LIVE_LOAD_TIMEOUT_MS : LOAD_TIMEOUT_MS;
+        // v8.3: 还没缓存、远程直连、后面还有备选档位 —— 首档最多等 3.5 s（实测有 720p 网关档直接空转 10 s），
+        // 由 recoverLoadTimeout 立刻换下一档；最后一档仍按 10 s 走原来的超时流程。
+        if (!liveMode && !playingCached && urlIdx + 1 < urlCandidates.size()) tmo = FAST_TIER_TIMEOUT_MS;
+        main.postDelayed(r, tmo);
     }
 
     /** v6.2: 直播起不来 —— 停掉转圈，写出具体中文原因 + 「重试」按钮（上滑仍可换下一间）。 */
@@ -1974,6 +1997,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         }
         if (urlIdx + 1 < urlCandidates.size()) {
             urlIdx++;
+            tierTimeouts++;   // v8.3: 给 SLOW 日志留原因
             com.sanhe.sv.diag.Diag.log("Feed", "load-timeout -> next candidate " + urlIdx + "/" + urlCandidates.size() + " " + shortUrl(urlCandidates.get(urlIdx)));
             startUrl(urlCandidates.get(urlIdx));
             armLoadTimeout();
@@ -2034,6 +2058,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
                 try { com.sanhe.sv.diag.Diag.dlog("play", "onShow resume", platform + " key=" + showingKey + " at=" + lastPosMs + "ms playing=" + video.isPlaying()
                         + " hasPlayer=" + video.hasPlayer() + " prepared=" + video.isPrepared() + " loading=" + video.isPreparing() + " surface=" + video.hasSurface()
                         + " wantPlay=" + video.wantsPlay() + " startPos=" + video.startPositionMs() + " live=" + liveMode); } catch (Throwable ignored) {}
+                swipeAt = 0;        // v8.3: 从后台回来接着播不算「上滑起播」（原来会记出 62 万 ms 的假慢日志）
                 video.play();
                 armResumeCheck();   // v6.3: verify it really started; rebuild the player at the saved position if it did not
             } else if (bgWasPlaying) {
@@ -2710,6 +2735,8 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         if (cur == null || key == null || !key.equals(showingKey)) return;
         if (needMobileConsent()) { holdForMobile(); return; }   // v4.9: no 是 → no refresh / no load
         refreshing = true;
+        lastPath = "remote-refresh";   // v8.3
+        tierTimeouts = 0;
         frameShown = false; buffering = false; videoError = false;
         frameMask.setVisibility(VISIBLE);
         updateLoadingBadge();
@@ -3287,6 +3314,8 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         // 不再干等 CDN 建连/缓冲（实测冷启要 2~5.5 秒）；预取线程同时把当前这条排到最高优先级继续下完。
         String partial = (cached == null && prefetcher != null && !liveMode) ? prefetcher.streamUrl(it) : null;
         playingCached = cached != null;
+        lastPath = cached != null ? "local-file" : (partial != null ? "loopback" : "remote");
+        tierTimeouts = 0;   // v8.3
         resumeMs = 0; lastPosMs = 0;
         {
             Integer saved = resumeByKey.remove(it.key());
