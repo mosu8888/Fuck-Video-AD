@@ -250,7 +250,12 @@ public class DouyinApi {
         if (a == null) return null;
         {
             JSONArray images = a.optJSONArray("images");
-            if (images != null && images.length() > 0) return null; // skip image posts
+            if (images != null && images.length() > 0) {
+                // v16.5: 图文（抖音图文模板）不再丢弃 —— 解析图片列表，playUrl 留空。
+                Item im = parseImageAweme(a, images);
+                if (im != null) return im;
+                return null;
+            }
             JSONObject v = a.optJSONObject("video");
             if (v == null) return null;
             String direct = firstUrl(v.optJSONObject("play_addr"));
@@ -713,6 +718,60 @@ public class DouyinApi {
             if (eq > 0 && kv.substring(0, eq).equals(name)) return kv.substring(eq + 1);
         }
         return "";
+    }
+
+    /** v16.5: 抖音图文（images 数组）→ Item。playUrl 留空，看 images。 */
+    static Item parseImageAweme(JSONObject a, JSONArray images) {
+        if (a == null || images == null) return null;
+        try {
+            Item it = new Item();
+            it.platform = "dy";
+            it.id = a.optString("aweme_id", "");
+            it.title = a.optString("desc", "");
+            for (int i = 0; i < images.length(); i++) {
+                JSONObject im = images.optJSONObject(i);
+                if (im == null) continue;
+                String u = firstUrl(im);
+                if (u.isEmpty()) {
+                    JSONObject ou = im.optJSONObject("origin_url");
+                    if (ou != null) u = firstUrl(ou);
+                }
+                if (u.isEmpty()) u = im.optString("url", "");
+                if (!u.isEmpty()) it.images.add(u);
+            }
+            if (it.images.isEmpty()) return null;
+            JSONObject au = a.optJSONObject("author");
+            it.author = au == null ? "" : au.optString("nickname", "");
+            it.avatarUrl = au == null ? "" : firstUrl(au.optJSONObject("avatar_thumb"));
+            if (it.avatarUrl.isEmpty() && au != null) it.avatarUrl = firstUrl(au.optJSONObject("avatar_medium"));
+            if (au != null) {
+                String sec = au.optString("sec_uid", "");
+                if (!sec.isEmpty()) it.authorId = sec;
+                else {
+                    String uid = au.optString("uid", "");
+                    if (!uid.isEmpty()) it.authorId = "uid:" + uid;
+                }
+            }
+            JSONObject st = a.optJSONObject("statistics");
+            if (st != null) { it.diggCount = st.optLong("digg_count", -1); it.commentCount = st.optLong("comment_count", -1); }
+            JSONArray te = a.optJSONArray("text_extra");
+            if (te != null) {
+                StringBuilder tags = new StringBuilder();
+                for (int i = 0; i < te.length(); i++) {
+                    JSONObject o = te.optJSONObject(i);
+                    if (o == null) continue;
+                    String h = o.optString("hashtag_name", "");
+                    if (h != null && !h.isEmpty()) {
+                        if (tags.length() > 0) tags.append(',');
+                        tags.append(h);
+                    }
+                }
+                it.topics = tags.toString();
+            }
+            it.coverUrl = it.images.get(0);
+            it.extra = "images";
+            return it;
+        } catch (Throwable t) { return null; }
     }
 
     private static String firstUrl(JSONObject o) {
