@@ -79,6 +79,9 @@ description: 「上滑」安卓短视频聚合 App（仓库 mosu8888/Fuck-Video-
 | 构建产物 | `/tmp/build/{res.zip,base.apk,unsigned.apk,aligned.apk,final.apk}` |
 | 签名 keystore | `/tmp/build/debug.keystore`（不存在时脚本自动生成；**绝不提交**） |
 
+> **2026-12-31 新环境（已实测编出 v8.6 APK）**：原 `/tmp/tools` 环境已不存在，`sdkmanager` 过不了代理，改直下组件包。持久路径：JDK 17 在 `~/workspace/tools/jdk`，SDK 在 `~/workspace/tools/sdk`（platforms/android-34、build-tools/34.0.0、platform-tools），ECJ 在 `~/workspace/tools/dl/ecj.jar`，构建脚本 `~/workspace/tools/build-fva.sh`（等价于 `build.sh` 但路径指向新环境，产物 `~/workspace/tools/build/final.apk`）。
+> **签名警告**：新环境自动生成的 debug keystore 与手机上已装 v8.6 的签名**不一致**（已比对 Downloads 里 `202612311139v86.apk` 的证书指纹确认），旧 keystore 在用户电脑上未找到备份。因此新环境编的包**不能覆盖安装**，`adb install -r` 会报签名不一致；要装必须先卸载旧版（会清掉 Cookie/喜欢等本机数据），或找回旧 keystore。发新版前必须先和用户确认走哪条，不要直接装。
+
 > 换机器/换模型接手时：这些 `/tmp/tools`、`/tmp/dl/ecj.jar`、`/tmp/app` 是临时环境，不会跟着仓库走。需要自备 JDK 17+、Android SDK cmdline-tools（装 platform 34 与 build-tools 34）、下载一份 `ecj.jar`，或者改 `build.sh` 里的路径变量（建议改成相对脚本目录，便于别人直接用）。
 > 标准 `build.sh` 用法：`ANDROID_HOME=... ECJ_JAR=... ./build.sh`（仓库根目录的脚本为当前工作机版本，路径写死为 `/tmp` 下）。
 
