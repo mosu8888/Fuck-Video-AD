@@ -73,6 +73,10 @@ public final class LoudnessProbe {
         public int segments;
         public long tookMs;
         public String note = "";
+        // v8.4: 动态响度包络（只对「单段连续采样」的短视频生成；长片/多段为 null，走整条增益）
+        public float[] envGainDb;     // 节点 i 对应时间 envOffsetMs + i * envStepMs（毫秒），单位 dB
+        public int envStepMs = 100;   // 块步进 100ms（400ms 窗 75% 重叠）
+        public int envOffsetMs = 200; // 第 0 个块的中心时刻
     }
 
     private static final ThreadPoolExecutor EXEC;
@@ -133,6 +137,7 @@ public final class LoudnessProbe {
                     "key=" + maskKey(ck) + " ok=" + r.ok + " lufs=" + fmt(r.lufsDb) + " rms=" + fmt(r.rmsDb) + " peak=" + fmt(r.peakDb)
                     + " gain=" + fmt(r.gainDb) + "dB boost=" + r.boostMb + "mB vol=" + fmt2(r.volume)
                     + " sampled=" + r.sampledMs + "ms segs=" + r.segments + " took=" + r.tookMs + "ms"
+                    + (r.envGainDb != null ? (" env=" + r.envGainDb.length) : "")
                     + (r.note.isEmpty() ? "" : " note=" + r.note)); } catch (Throwable ignored) {}
             if (cbs != null) {
                 for (int i = 0; i < cbs.size(); i++) {
@@ -247,6 +252,8 @@ public final class LoudnessProbe {
         int ringIdx = 0, ringFill = 0;
         final ArrayList<Double> blocks = new ArrayList<>();   // 每个 400ms 块的 Σ_ch w_ch * mean_sq
         double peak = 0;
+        double hopPk = 0;              // v8.4: 本 hop 内样点峰值
+        final ArrayList<Double> hopPeaks = new ArrayList<>();   // v8.4: 每个 100ms hop 的峰值
         double sumSq = 0;              // 未加权 RMS（参考）
         long frames = 0;
         double[] tmp = new double[0];
@@ -270,6 +277,7 @@ public final class LoudnessProbe {
                     double v = interleaved[i + c];
                     double a = v < 0 ? -v : v;
                     if (a > peak) peak = a;
+                    if (a > hopPk) hopPk = a;
                     sumSq += v * v;
                     double y = f[c].process(v);
                     tot += w[c] * y * y;
@@ -289,6 +297,7 @@ public final class LoudnessProbe {
                 blocks.add(s / (4.0 * hopFrames));
             }
             hopSum = 0; hopPos = 0;
+            hopPeaks.add(hopPk); hopPk = 0;
         }
 
         void finish() {
@@ -444,7 +453,13 @@ public final class LoudnessProbe {
             r.tookMs = SystemClock.elapsedRealtime() - t0;
             r.segments = segDone;
             if (meter.frames < sampleRate / 10L || meter.blocks.isEmpty()) {
-                r.note = "too few samples " + meter.frames;
+                // v8.4: 失败明细（哪一步不够：帧数 / 段数 / 是否超预算 / 耗时 / 数据来源）
+                boolean budgetHit = "budget".equals(r.note);
+                String src = url != null && url.startsWith("http")
+                        ? ((url.contains("127.0.0.1") || url.contains("localhost")) ? "loopback" : "remote") : "local";
+                r.note = "too few samples frames=" + meter.frames + " spans=" + segs.length + " done=" + segDone
+                        + " budget=" + budgetHit + " wall=" + r.tookMs + "ms src=" + src
+                        + " sr=" + sampleRate + " ch=" + channels + " dur=" + (durUs / 1000L) + "ms";
                 return r;
             }
             r.sampledMs = (int) (meter.frames * 1000L / sampleRate);
@@ -472,6 +487,41 @@ public final class LoudnessProbe {
                 r.boostMb = 0;
                 r.volume = (float) Math.pow(10.0, Math.min(0f, gainDb) / 20.0);
                 if (r.volume > 1f) r.volume = 1f;
+            }
+            // v8.4: 动态包络 —— 单段连续采样（<=30s 的短片）按 400ms 窗逐窗算 LUFS，限幅 + 相邻节点差 <=3dB
+            if (segs.length == 1 && segDone == 1 && meter.blocks.size() >= 3) {
+                int n = meter.blocks.size();
+                float[] g = new float[n];
+                for (int i = 0; i < n; i++) {
+                    double b = meter.blocks.get(i);
+                    double l = b > 1e-12 ? (-0.691 + 10.0 * Math.log10(b)) : -70.0;
+                    float gv;
+                    if (l <= -69.5) {
+                        gv = 0f;                       // 这一段几乎无声：不提升底噪
+                    } else {
+                        gv = (float) (TARGET_LUFS - l);
+                        if (gv > MAX_BOOST_DB) gv = MAX_BOOST_DB;
+                        if (gv < MAX_CUT_DB) gv = MAX_CUT_DB;
+                        if (gv > 0f) {
+                            double wp = 0;
+                            for (int j = i; j < i + 4 && j < meter.hopPeaks.size(); j++) {
+                                double v = meter.hopPeaks.get(j);
+                                if (v > wp) wp = v;
+                            }
+                            if (wp < 1e-5) wp = 1e-5;
+                            float byPeak = (float) (PEAK_CEIL_DB - 20.0 * Math.log10(wp));
+                            if (gv > byPeak) gv = byPeak;
+                            if (gv < 0f) gv = 0f;
+                        }
+                    }
+                    g[i] = gv;
+                }
+                for (int i = 1; i < n; i++) {          // 相邻节点差 <=3 dB（前向限速）
+                    float d = g[i] - g[i - 1];
+                    if (d > 3f) g[i] = g[i - 1] + 3f;
+                    else if (d < -3f) g[i] = g[i - 1] - 3f;
+                }
+                r.envGainDb = g;
             }
             r.ok = true;
             return r;

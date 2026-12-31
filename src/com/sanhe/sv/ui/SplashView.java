@@ -41,7 +41,7 @@ public class SplashView extends FrameLayout {
         col.setGravity(Gravity.CENTER_HORIZONTAL);
 
         ImageView logo = new ImageView(c);
-        logo.setImageResource(R.drawable.ic_launcher);
+        logo.setImageResource(R.mipmap.ic_launcher);
         logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
         col.addView(logo, new LinearLayout.LayoutParams(dp(104), dp(104)));
 

@@ -963,13 +963,25 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         // One shared line: it only shows while the finger is down (speed boost or drag-to-seek), never in the middle.
         hintView = new TextView(c);
         hintView.setTextColor(0xFFFFFFFF);
-        hintView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        hintView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);      // v8.4: 11sp→14sp 加粗 + 深色圆角底，确保看得见
         hintView.setGravity(Gravity.CENTER);
         hintView.setSingleLine(true);
+        hintView.getPaint().setFakeBoldText(true);
+        hintView.setIncludeFontPadding(false);
+        hintView.setPadding(dp(14), dp(6), dp(14), dp(6));
+        try {
+            GradientDrawable hbg = new GradientDrawable();
+            hbg.setShape(GradientDrawable.RECTANGLE);
+            hbg.setColor(0x99000000);
+            hbg.setCornerRadius(dp(16));
+            hbg.setStroke(Math.max(1, dp(1)), 0x40FFFFFF);
+            hintView.setBackground(hbg);
+        } catch (Throwable ignored) {}
         hintView.setShadowLayer(dp(3f), 0f, dp(1f), 0xE6000000);
         hintView.setVisibility(GONE);
         hintView.setClickable(false);
         hintView.setFocusable(false);
+        hintView.setElevation(dp(20));                              // v8.4: 压在其它子视图之上
         LayoutParams hlp = new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
         hlp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
         hlp.topMargin = dp(8 + ISLAND_H_DP + 5);
@@ -1721,6 +1733,8 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
 
     @Override protected void onSizeChanged(int w, int h, int oldw, int oldh) {
         super.onSizeChanged(w, h, oldw, oldh);
+        boolean wasLand = oldw > oldh, nowLand = w > h;
+        boolean flip = oldw > 0 && oldh > 0 && wasLand != nowLand && visible && !profileMode && !liveMode;
         contentW = w;
         applyLayout();
         if (!dragging && !animating) {
@@ -1728,6 +1742,83 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             peekLayer.setTranslationY(h);
         }
         post(new Runnable() { @Override public void run() { updateProgressUi(); } });   // after children are laid out
+        if (flip) startOrientTransition(oldw, oldh, wasLand, w, h, nowLand);   // v8.4: 横竖屏切换平滑过渡
+    }
+
+    // ---------------- v8.4: 横屏 ↔ 竖屏切换过渡动画 ----------------
+    // 不重建播放器、不重新 prepare：同一路画面从旧画幅位置/大小 320ms 缓动缩放到新画幅，
+    // 同时新布局下的操作栏/标题/底栏等淡入（上下模糊倒影本来就有自己的淡入淡出）。
+    private android.animation.ValueAnimator orientAnim;
+    private final ArrayList<View> orientFade = new ArrayList<View>();
+
+    /** 在「band」（上下各让出 inset 的可见带）里按 fit-inside 方式居中放置 cw×ch 的画面，返回屏幕坐标矩形。 */
+    private static android.graphics.RectF fitIn(int bw, int bh, int cw, int ch, float topOff) {
+        float s = Math.min((float) bw / cw, (float) bh / ch);
+        float pw = cw * s, ph = ch * s;
+        float l = (bw - pw) / 2f, t = topOff + (bh - ph) / 2f;
+        return new android.graphics.RectF(l, t, l + pw, t + ph);
+    }
+
+    private void restoreOrientChrome() {
+        for (int i = 0; i < orientFade.size(); i++) { try { orientFade.get(i).setAlpha(1f); } catch (Throwable ignored) {} }
+        orientFade.clear();
+    }
+
+    private void startOrientTransition(int ow, int oh, boolean wasLand, int w, int h, boolean nowLand) {
+        if (video == null) return;
+        int vw = video.getVideoWidth(), vh = video.getVideoHeight();
+        if (vw <= 0 || vh <= 0 || video.isZoomed() || !video.hasFrame()) return;   // 画幅未知/放大中/还没出画面：不做
+        android.graphics.RectF op, np;
+        if (wasLand) op = fitIn(ow, oh - (topInset + bottomInset), vw, vh, topInset);
+        else op = fitIn(ow, oh, vw, vh, 0f);
+        int newTop = nowLand ? topInset : 0;
+        if (nowLand) np = fitIn(w, h - (topInset + bottomInset), vw, vh, topInset);
+        else np = fitIn(w, h, vw, vh, 0f);
+        if (np.width() <= 1f || np.height() <= 1f) return;
+        final float s0 = op.width() / np.width();
+        final float tx0 = op.left - s0 * np.left;
+        final float ty0 = op.top - newTop - s0 * (np.top - newTop);
+        if (Math.abs(s0 - 1f) < 0.01f && Math.abs(tx0) < 1f && Math.abs(ty0) < 1f) return;
+        if (orientAnim != null) { try { orientAnim.cancel(); } catch (Throwable ignored) {} orientAnim = null; }
+        restoreOrientChrome();
+        // 新布局下可见的 chrome（作者胶囊/标题/左右按钮列/切换按钮）先透明再淡入
+        View[] cand = new View[] { authorRow, titleView, likeBar, fixedBar, leftBar, rightFrame, rotateBtn };
+        for (int i = 0; i < cand.length; i++) {
+            View v = cand[i];
+            if (v != null && v.getVisibility() == VISIBLE) { v.setAlpha(0f); orientFade.add(v); }
+        }
+        final android.view.animation.AccelerateDecelerateInterpolator iv = new android.view.animation.AccelerateDecelerateInterpolator();
+        android.animation.ValueAnimator va = android.animation.ValueAnimator.ofFloat(0f, 1f);
+        va.setDuration(320);
+        va.setInterpolator(iv);
+        va.addUpdateListener(new android.animation.ValueAnimator.AnimatorUpdateListener() {
+            @Override public void onAnimationUpdate(android.animation.ValueAnimator an) {
+                float t = ((Float) an.getAnimatedValue()).floatValue();
+                float sc = s0 + (1f - s0) * t;
+                video.setTransientTransform(sc, tx0 * (1f - t), ty0 * (1f - t));
+                for (int i = 0; i < orientFade.size(); i++) { try { orientFade.get(i).setAlpha(t); } catch (Throwable ignored) {} }
+            }
+        });
+        va.addListener(new android.animation.AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(android.animation.Animator an) {
+                if (orientAnim != an) return;
+                orientAnim = null;
+                if (video != null) video.clearTransientTransform();
+                restoreOrientChrome();
+            }
+            @Override public void onAnimationCancel(android.animation.Animator an) {
+                if (orientAnim != an) return;
+                orientAnim = null;
+                if (video != null) video.clearTransientTransform();
+                restoreOrientChrome();
+            }
+        });
+        orientAnim = va;
+        va.start();
+        try { com.sanhe.sv.diag.Diag.dlog("app", "orient", "transition " + (wasLand ? "land" : "port") + "->" + (nowLand ? "land" : "port")
+                + " s0=" + String.format(java.util.Locale.US, "%.3f", s0) + " tx=" + Math.round(tx0) + " ty=" + Math.round(ty0)
+                + " oldPic=" + Math.round(op.width()) + "x" + Math.round(op.height()) + " newPic=" + Math.round(np.width()) + "x" + Math.round(np.height())
+                + " chrome=" + orientFade.size()); } catch (Throwable ignored) {}
     }
 
     // ---------------- playback progress ----------------
@@ -3942,7 +4033,8 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
                 downOnAuthor = false;
                 titleScrollDrag = false;
                 if (vt != null) { try { vt.recycle(); } catch (Throwable ignored) {} vt = null; }
-                hideHint();
+                hideHint("fingerUP_boost");
+                if (boosting) stopBoost();
                 return true;
             }
             float dx = e.getX() - downX, dy = e.getY() - downY;
@@ -3998,14 +4090,32 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         hintView.animate().cancel();
         hintView.setText(text);
         hintView.setAlpha(1f);
+        try {
+            if (hintView.getParent() instanceof android.view.ViewGroup) {
+                android.view.ViewGroup pg = (android.view.ViewGroup) hintView.getParent();
+                if (pg.indexOfChild(hintView) != pg.getChildCount() - 1) hintView.bringToFront();   // v8.4: 提到最上层
+            }
+            hintView.setElevation(dp(20));
+        } catch (Throwable ignored) {}
         if (hintView.getVisibility() != VISIBLE) hintView.setVisibility(VISIBLE);
+        try {
+            android.view.ViewGroup pg = (android.view.ViewGroup) hintView.getParent();
+            com.sanhe.sv.diag.Diag.dlog("app", "hint", "show text=\"" + text + "\" vis=" + hintView.getVisibility() + " alpha=" + hintView.getAlpha()
+                    + " w=" + hintView.getWidth() + " h=" + hintView.getHeight() + " top=" + hintView.getTop()
+                    + " z=" + hintView.getZ() + " idx=" + (pg == null ? -1 : pg.indexOfChild(hintView)) + "/" + (pg == null ? -1 : pg.getChildCount())
+                    + " contentVis=" + content.getVisibility() + " feedVis=" + getVisibility());
+        } catch (Throwable ignored) {}
     }
 
-    private void hideHint() {
+    private void hideHint(String why) {
         if (hintView == null) return;
         hintView.animate().cancel();
-        if (hintView.getVisibility() != GONE) hintView.setVisibility(GONE);
+        if (hintView.getVisibility() != GONE) {
+            hintView.setVisibility(GONE);
+            try { com.sanhe.sv.diag.Diag.dlog("app", "hint", "hide why=" + why + " boosting=" + boosting + " speedHold=" + speedHolding + " scrub=" + scrubActive); } catch (Throwable ignored) {}
+        }
     }
+    private void hideHint() { hideHint(""); }
 
     /** Drops every transient hint state (new clip, landscape, leaving the page). */
     private void clearHintState() {
@@ -4024,11 +4134,16 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
 
     /** Long press on the picture: 2.5x until the finger lifts. */
     private void startBoost() {
-        if (!canBoost()) return;
+        if (!canBoost()) {
+            try { com.sanhe.sv.diag.Diag.dlog("app", "hint", "boost denied live=" + liveMode + " land=" + landscapeNow + " frame=" + frameShown
+                    + " paused=" + userPaused + " blocked=" + blocked() + " zooming=" + zooming + " cur=" + (mgr != null && mgr.current() != null) + " video=" + (video != null)); } catch (Throwable ignored) {}
+            return;
+        }
         boosting = true;
         speedHolding = true;                            // v6.7: 从这一刻到松手，上下滑一律不响应
         video.setSpeed(BOOST_SPEED);
         showHint("2.5x 倍速播放中");
+        try { com.sanhe.sv.diag.Diag.dlog("app", "hint", "boost start speed=" + BOOST_SPEED); } catch (Throwable ignored) {}
         try { performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS); } catch (Throwable ignored) {}
     }
 

@@ -428,7 +428,19 @@ public class MainActivity extends Activity implements FeedPage.Host {
         boolean land = w > h;
         if (land == sideways) return;
         sideways = land;
-        if (bottomIcons != null) bottomIcons.setVisibility(sideways ? View.GONE : View.VISIBLE);
+        if (bottomIcons != null) {
+            // v8.4: 横竖屏切换时底栏淡出/淡入，配合画面过渡动画
+            bottomIcons.animate().cancel();
+            if (sideways) {
+                bottomIcons.animate().alpha(0f).setDuration(160).withEndAction(new Runnable() { @Override public void run() {
+                    if (sideways && bottomIcons != null) bottomIcons.setVisibility(View.GONE);
+                } }).start();
+            } else {
+                bottomIcons.setVisibility(View.VISIBLE);
+                bottomIcons.setAlpha(0f);
+                bottomIcons.animate().alpha(1f).setDuration(300).start();
+            }
+        }
         updateSearchVisibility();
     }
 

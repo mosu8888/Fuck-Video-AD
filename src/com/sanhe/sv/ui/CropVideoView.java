@@ -51,6 +51,16 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
     private int appliedBoostMb = 0;
     private float appliedVolume = 1f;
     private int loudAppliedGen = -1;     // v7.6: 这一路音频已经应用过增益的 gen（避免 cached + async 重复应用）
+    // v8.4: 动态响度包络（随播放位置逐窗变化，tick 每 200ms 调一次，每次最多变 1.2 dB）
+    private float[] envGain = null;
+    private int envStepMs = 100, envOffsetMs = 200;
+    private float envAppliedDb = 0f;
+    private boolean envActive = false;
+    // v8.4: 卡顿诊断
+    private long prepAtMs = 0, stallStartAt = 0, stallTotalMs = 0;
+    private int stallCount = 0;
+    private boolean stallActive = false;
+    private String warmTag = "none";
     private String clipKey = "";         // v6.7: 响度归一的缓存键（视频 key），由 FeedPage 在 setSource 前设置
     private final Handler main = new Handler(Looper.getMainLooper());
     private Runnable progressTick;
@@ -90,6 +100,7 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
         @Override public void run() {
             if (player == null || !prepared) return;
             if (progressTick != null) progressTick.run();
+            stepEnvGain();                       // v8.4: 动态响度包络
             main.postDelayed(this, 200);
         }
     };
@@ -262,6 +273,7 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
      */
     private void releaseClip() {
         loading = false;
+        prepAtMs = 0; stallStartAt = 0; stallTotalMs = 0; stallCount = 0; stallActive = false; warmTag = "none";
         main.removeCallbacks(fallbackFrame);
         main.removeCallbacks(tick);
         resetAudioLevel(true);           // v6.0: drop the old clip's gain before the player is reused
@@ -281,6 +293,7 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
         appliedBoostMb = 0;
         appliedVolume = 1f;
         loudAppliedGen = -1;
+        envGain = null; envActive = false; envAppliedDb = 0f;
         if (e != null) {
             try { e.setEnabled(false); } catch (Throwable ignored) {}
             try { e.release(); } catch (Throwable ignored) {}
@@ -339,7 +352,12 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
             appliedVolume = vol;
         } catch (Throwable ignored) {}
         float enhGot = -1f; boolean enhOn = false; String enhErr = "";
-        if (r.boostMb > 0) {
+        float[] env = r.envGainDb;
+        boolean envPos = false;
+        if (env != null && env.length > 1) {
+            for (int i = 0; i < env.length; i++) { if (env[i] > 0.05f) { envPos = true; break; } }
+        }
+        if (r.boostMb > 0 || envPos) {
             try {
                 if (enhancer != null) { try { enhancer.release(); } catch (Throwable ignored) {} enhancer = null; }
                 enhancer = new android.media.audiofx.LoudnessEnhancer(m.getAudioSessionId());
@@ -350,15 +368,68 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
                 try { enhOn = enhancer.getEnabled(); } catch (Throwable ignored) {}
             } catch (Throwable t) { enhErr = " enhancerErr=" + t; appliedBoostMb = 0; }
         }
+        envGain = null; envActive = false; envAppliedDb = 0f;
+        if (env != null && env.length > 1) {
+            // v8.4: 动态包络：先应用位置 0 的增益，之后由 tick 随位置平滑跟随
+            envGain = env;
+            envStepMs = r.envStepMs > 0 ? r.envStepMs : 100;
+            envOffsetMs = r.envOffsetMs;
+            envActive = true;
+            envAppliedDb = envGainAt(0);
+            applyEnvGain(m, envAppliedDb);
+        }
         loudAppliedGen = gen;
+        float emin = 0f, emax = 0f;
+        if (env != null && env.length > 0) {
+            emin = env[0]; emax = env[0];
+            for (int i = 1; i < env.length; i++) { if (env[i] < emin) emin = env[i]; if (env[i] > emax) emax = env[i]; }
+        }
         try {
             com.sanhe.sv.diag.Diag.dlog("audio", "loud", "APPLIED key=" + ck + " src=" + src
                     + " lufs=" + fmtDb(r.lufsDb) + " rms=" + fmtDb(r.rmsDb) + " peak=" + fmtDb(r.peakDb)
                     + " -> gain=" + fmtDb(r.gainDb) + "dB boost=" + appliedBoostMb + "mB vol=" + fmt2(appliedVolume)
                     + (r.boostMb > 0 ? (" enhTarget=" + fmtDb(enhGot) + "mB enhEnabled=" + enhOn) : "")
                     + " sampled=" + r.sampledMs + "ms segs=" + r.segments + " took=" + r.tookMs + "ms"
+                    + (envActive ? (" env=" + env.length + " envRange=" + fmtDb(emin) + ".." + fmtDb(emax) + "dB") : "")
                     + (r.note.isEmpty() ? "" : " note=" + r.note) + enhErr);
         } catch (Throwable ignored) {}
+    }
+
+    /** v8.4: 包络在播放位置 posMs 处的目标增益（dB）；节点间线性插值，两端保持不变。 */
+    private float envGainAt(int posMs) {
+        float[] g = envGain;
+        if (g == null || g.length == 0) return 0f;
+        float x = (posMs - envOffsetMs) / (float) envStepMs;
+        if (x <= 0f) return g[0];
+        int i = (int) x;
+        if (i >= g.length - 1) return g[g.length - 1];
+        float f = x - i;
+        return g[i] + (g[i + 1] - g[i]) * f;
+    }
+
+    /** 应用一个增益值：正 → LoudnessEnhancer 提升（音量 1）；负 → setVolume 衰减（enhancer 目标 0）。 */
+    private void applyEnvGain(MediaPlayer m, float db) {
+        if (m == null) return;
+        int mb = 0;
+        float vol = 1f;
+        if (db > 0.05f) { mb = Math.round(db * 100f); }
+        else if (db < -0.05f) { float c = db < -20f ? -20f : db; vol = (float) Math.pow(10.0, c / 20.0); }
+        try { if (enhancer != null) enhancer.setTargetGain(mb); } catch (Throwable ignored) {}
+        appliedBoostMb = mb;
+        try {
+            if (Math.abs(vol - appliedVolume) > 0.004f) { m.setVolume(vol, vol); appliedVolume = vol; }
+        } catch (Throwable ignored) {}
+    }
+
+    /** v8.4: 每 200ms 一次，向包络目标值平滑靠近（每步最多 1.2 dB，避免音量台阶）。 */
+    private void stepEnvGain() {
+        if (!envActive || envGain == null || player == null || !prepared) return;
+        float tgt = envGainAt(getPositionMs());
+        float d = tgt - envAppliedDb;
+        if (d > 1.2f) d = 1.2f; else if (d < -1.2f) d = -1.2f;
+        if (Math.abs(d) < 0.01f) return;
+        envAppliedDb += d;
+        applyEnvGain(player, envAppliedDb);
     }
 
     private static String fmtDb(float v) { try { return String.format(java.util.Locale.US, "%.1f", v); } catch (Throwable t) { return "" + v; } }
@@ -444,8 +515,10 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
                 player = mp;
                 resetAudioLevel(true);
                 mp.setLooping(looping);
+                warmTag = readyNow ? "hit" : "pending";
                 try { com.sanhe.sv.diag.Diag.log("Play", "warm adopt " + shortName(url) + " prepared=" + readyNow); } catch (Throwable ignored) {}
             } else {
+                warmTag = warmMp != null ? "miss" : "none";
                 if (warmMp != null) releaseWarm();     // 预热的是别的片子：丢掉
                 mp = player;
                 if (mp == null) { mp = new MediaPlayer(); player = mp; }
@@ -491,9 +564,20 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
         m.setOnInfoListener(new MediaPlayer.OnInfoListener() {
             @Override public boolean onInfo(MediaPlayer mp, int what, int extra) {
                 if (mp != player) return false;
-                if (what == MediaPlayer.MEDIA_INFO_BUFFERING_START) { if (listener != null) listener.onBuffering(true); }
-                else if (what == MediaPlayer.MEDIA_INFO_BUFFERING_END) { if (listener != null) listener.onBuffering(false); }
-                else if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) { fireFirstFrame(); }
+                long now = android.os.SystemClock.elapsedRealtime();
+                if (what == MediaPlayer.MEDIA_INFO_BUFFERING_START) {
+                    if (!stallActive) { stallActive = true; stallStartAt = now; }
+                    try { com.sanhe.sv.diag.Diag.dlog("play", "stall", "BUFFERING_START key=" + stallKey() + " pos=" + getPositionMs() + "ms total=" + stallTotalMs + "ms count=" + stallCount); } catch (Throwable ignored) {}
+                    if (listener != null) listener.onBuffering(true);
+                } else if (what == MediaPlayer.MEDIA_INFO_BUFFERING_END) {
+                    if (stallActive) {
+                        long d = now - stallStartAt; stallActive = false; stallCount++; stallTotalMs += d;
+                        try { com.sanhe.sv.diag.Diag.dlog("play", "stall", "BUFFERING_END dur=" + d + "ms " + (d > 300 ? "STALL" : "ok") + " pos=" + getPositionMs() + "ms total=" + stallTotalMs + "ms count=" + stallCount); } catch (Throwable ignored) {}
+                    }
+                    if (listener != null) listener.onBuffering(false);
+                } else if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
+                    fireFirstFrame();
+                }
                 return false;
             }
         });
@@ -510,6 +594,7 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
                 prepared = false;
                 main.removeCallbacks(tick);
                 main.removeCallbacks(fallbackFrame);
+                try { com.sanhe.sv.diag.Diag.dlog("play", "stall", "ERROR key=" + stallKey() + " what=" + what + " extra=" + extra + " pos=" + getPositionMs() + "ms warm=" + warmTag); } catch (Throwable ignored) {}
                 if (listener != null) listener.onError("视频播放出错 (" + what + "/" + extra + ")");
                 return true;
             }
@@ -521,6 +606,7 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
         if (m != player) return;
         loading = false;
         prepared = true;
+        prepAtMs = android.os.SystemClock.elapsedRealtime();
         try { if (m.getVideoWidth() > 0) { videoW = m.getVideoWidth(); videoH = m.getVideoHeight(); } } catch (Throwable ignored) {}
         applyCrop();
         if (videoW > 0 && videoH > 0 && listener != null) listener.onVideoSize(videoW, videoH);
@@ -542,6 +628,8 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
     private void fireFirstFrame() {
         if (frameFired) return;
         frameFired = true;
+        long ff = prepAtMs > 0 ? (android.os.SystemClock.elapsedRealtime() - prepAtMs) : -1;
+        try { com.sanhe.sv.diag.Diag.dlog("play", "stall", "FIRSTFRAME key=" + stallKey() + " afterPrepare=" + ff + "ms " + (ff > 300 ? "SLOW " : "") + "warm=" + warmTag + " dur=" + getDurationMs() + "ms size=" + videoW + "x" + videoH + " loop=" + looping + " size=" + getWidth() + "x" + getHeight()); } catch (Throwable ignored) {}
         setAlpha(1f);                 // v3.2: reveal the surface only now that the new clip is on it
         main.removeCallbacks(fallbackFrame);
         if (listener != null) listener.onFirstFrame();
@@ -677,6 +765,36 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
         boolean had = zoom != MIN_ZOOM || zoomTx != 0f || zoomTy != 0f || getScaleX() != 1f || getTranslationX() != 0f || getTranslationY() != 0f;
         zoom = MIN_ZOOM; zoomTx = 0f; zoomTy = 0f;
         if (had) applyZoomProps();
+    }
+
+    private String stallKey() {
+        String k = clipKey != null && !clipKey.isEmpty() ? clipKey : url;
+        if (k == null) return "";
+        try { if (k.startsWith("http")) return com.sanhe.sv.diag.Diag.urlForLog(k); } catch (Throwable ignored) {}
+        return k.length() > 60 ? k.substring(0, 60) : k;
+    }
+
+    /**
+     * v8.4: 当前画面（视频内容本身，不含黑边）在这个 view 坐标里的矩形。
+     * 用于横竖屏切换动画：把新布局下的画面矩形从旧布局的位置/大小平滑过渡到新位置。
+     */
+    public android.graphics.RectF getPictureRect() {
+        int w = getWidth(), h = getHeight();
+        if (w <= 0 || h <= 0 || videoW <= 0 || videoH <= 0) return null;
+        float s = Math.min((float) w / videoW, (float) h / videoH);
+        float pw = videoW * s, ph = videoH * s;
+        float l = (w - pw) / 2f, t = (h - ph) / 2f;
+        return new android.graphics.RectF(l, t, l + pw, t + ph);
+    }
+
+    /** v8.4: 横竖屏切换过渡期间临时施加的缩放/位移（pivot 在 0,0，与捏合缩放同一套映射）。 */
+    public void setTransientTransform(float sx, float tx, float ty) {
+        setScaleX(sx); setScaleY(sx); setTranslationX(tx); setTranslationY(ty);
+    }
+
+    /** v8.4: 过渡结束，回到正常状态（有捏合缩放则按缩放状态，否则 1x 无位移）。 */
+    public void clearTransientTransform() {
+        applyZoomProps();
     }
 
     /** v7.8: the 「还原」 button — glide back to the fitted size instead of snapping. */
