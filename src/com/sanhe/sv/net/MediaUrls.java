@@ -87,14 +87,8 @@ public final class MediaUrls {
             String d = it.id == null ? null : direct.get(it.platform + ":" + it.id);
             if (d != null && d.length() > 20) return c;
         } catch (Throwable ignored) {}
-        String vid = DouyinApi.queryParam(it.playUrl, "video_id");
-        if (vid.isEmpty()) return c;
-        List<String> out = new ArrayList<>();
-        // v5.0: 移动网络下先用 540p 起播（首帧更快），其余档位仍在后面兜底
-        String fast = DouyinApi.playUrl(vid, NetState.mobile() ? "540p" : "720p");
-        if (!out.contains(fast)) out.add(fast);
-        for (String u : c) if (!out.contains(u)) out.add(u);
-        return out;
+        // v16.2: 优先最清晰档起播，低清只兜底（用户要求，不要先播720p出马赛克）
+        return c;
     }
 
     // ---------------- v3.5: link expiry ----------------

@@ -178,7 +178,7 @@ public final class Prefetcher {
                     if (it == null || it.playUrl == null || it.playUrl.isEmpty()) continue;
                     String n = fileName(it);
                     if (!keep.add(n)) continue;
-                    if (!new File(dir, n).exists() && !failed.contains(n) && queue.size() < aheadNow()) queue.add(it);
+                    File pf = new File(dir, n + ".part"); if (!new File(dir, n).exists() && !failed.contains(n) && !(pf.exists() && pf.length() >= 8L*1024*1024) && queue.size() < aheadNow()) queue.add(it);   // v16.1: 头部已下完不重下
                 }
             }
             allowed.clear();
@@ -188,7 +188,7 @@ public final class Prefetcher {
                 try {
                     String cn = fileName(current);
                     File cp = new File(dir, cn + ".part");
-                    if (!new File(dir, cn).exists() && cp.exists() && cp.length() > 0 && !failed.contains(cn) && !inflight.contains(cn)) {
+                    if (!new File(dir, cn).exists() && cp.exists() && cp.length() > 0 && cp.length() < 8L*1024*1024 && !failed.contains(cn) && !inflight.contains(cn)) {
                         for (int k = queue.size() - 1; k >= 0; k--) { if (fileName(queue.get(k)).equals(cn)) queue.remove(k); }
                         queue.add(0, current);
                     }
