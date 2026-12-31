@@ -567,12 +567,12 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
                 long now = android.os.SystemClock.elapsedRealtime();
                 if (what == MediaPlayer.MEDIA_INFO_BUFFERING_START) {
                     if (!stallActive) { stallActive = true; stallStartAt = now; }
-                    try { com.sanhe.sv.diag.Diag.dlog("play", "stall", "BUFFERING_START key=" + stallKey() + " pos=" + getPositionMs() + "ms total=" + stallTotalMs + "ms count=" + stallCount); } catch (Throwable ignored) {}
+                    try { com.sanhe.sv.diag.Diag.dlog("app", "stall", "BUFFERING_START key=" + stallKey() + " pos=" + getPositionMs() + "ms total=" + stallTotalMs + "ms count=" + stallCount); } catch (Throwable ignored) {}
                     if (listener != null) listener.onBuffering(true);
                 } else if (what == MediaPlayer.MEDIA_INFO_BUFFERING_END) {
                     if (stallActive) {
                         long d = now - stallStartAt; stallActive = false; stallCount++; stallTotalMs += d;
-                        try { com.sanhe.sv.diag.Diag.dlog("play", "stall", "BUFFERING_END dur=" + d + "ms " + (d > 300 ? "STALL" : "ok") + " pos=" + getPositionMs() + "ms total=" + stallTotalMs + "ms count=" + stallCount); } catch (Throwable ignored) {}
+                        try { com.sanhe.sv.diag.Diag.dlog("app", "stall", "BUFFERING_END dur=" + d + "ms " + (d > 300 ? "STALL" : "ok") + " pos=" + getPositionMs() + "ms total=" + stallTotalMs + "ms count=" + stallCount); } catch (Throwable ignored) {}
                     }
                     if (listener != null) listener.onBuffering(false);
                 } else if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
@@ -594,7 +594,7 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
                 prepared = false;
                 main.removeCallbacks(tick);
                 main.removeCallbacks(fallbackFrame);
-                try { com.sanhe.sv.diag.Diag.dlog("play", "stall", "ERROR key=" + stallKey() + " what=" + what + " extra=" + extra + " pos=" + getPositionMs() + "ms warm=" + warmTag); } catch (Throwable ignored) {}
+                try { com.sanhe.sv.diag.Diag.dlog("app", "stall", "ERROR key=" + stallKey() + " what=" + what + " extra=" + extra + " pos=" + getPositionMs() + "ms warm=" + warmTag); } catch (Throwable ignored) {}
                 if (listener != null) listener.onError("视频播放出错 (" + what + "/" + extra + ")");
                 return true;
             }
@@ -629,7 +629,7 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
         if (frameFired) return;
         frameFired = true;
         long ff = prepAtMs > 0 ? (android.os.SystemClock.elapsedRealtime() - prepAtMs) : -1;
-        try { com.sanhe.sv.diag.Diag.dlog("play", "stall", "FIRSTFRAME key=" + stallKey() + " afterPrepare=" + ff + "ms " + (ff > 300 ? "SLOW " : "") + "warm=" + warmTag + " dur=" + getDurationMs() + "ms size=" + videoW + "x" + videoH + " loop=" + looping + " size=" + getWidth() + "x" + getHeight()); } catch (Throwable ignored) {}
+        try { com.sanhe.sv.diag.Diag.dlog("app", "stall", "FIRSTFRAME key=" + stallKey() + " afterPrepare=" + ff + "ms " + (ff > 300 ? "SLOW " : "") + "warm=" + warmTag + " dur=" + getDurationMs() + "ms size=" + videoW + "x" + videoH + " loop=" + looping + " size=" + getWidth() + "x" + getHeight()); } catch (Throwable ignored) {}
         setAlpha(1f);                 // v3.2: reveal the surface only now that the new clip is on it
         main.removeCallbacks(fallbackFrame);
         if (listener != null) listener.onFirstFrame();
