@@ -161,8 +161,9 @@ public class VideoReflectionView extends View {
             float spaceTop = picTop, spaceBottom = h - picBottom;
             // v7.8: the two mirror strips are taller (0.30 -> 0.55 of the picture height, and up to 92% of the
             // letterbox space) so they fill much more of the black bands above / below a landscape clip.
-            float refHBottom = spaceBottom > dp(6) ? Math.min(dh * 0.55f, spaceBottom * 0.92f) : 0f;
-            float refHTop = spaceTop > dp(6) ? Math.min(dh * 0.55f, spaceTop * 0.92f) : 0f;
+            // v8.0: 再加大一点高度（0.55/0.92 -> 0.62/0.98），横向铺满整个屏宽
+            float refHBottom = spaceBottom > dp(6) ? Math.min(dh * 0.62f, spaceBottom * 0.98f) : 0f;
+            float refHTop = spaceTop > dp(6) ? Math.min(dh * 0.62f, spaceTop * 0.98f) : 0f;
             if (refHBottom < dp(8)) refHBottom = 0f;
             if (refHTop < dp(8)) refHTop = 0f;
             if (refHBottom <= 0 && refHTop <= 0) { finish(t0, 0, false); return; }
@@ -181,22 +182,22 @@ public class VideoReflectionView extends View {
             float fx = cw / (float) w, fy = ch / (float) h;
             // v7.8: blur strength stays as before — kernel sized from the old (0.30 / 0.74) strip height
             int blurPx = Math.max(2, Math.round(Math.min(dh * 0.30f, Math.min(spaceTop, spaceBottom) * 0.74f) * fy * 0.26f));
-            int picWcap = Math.max(1, Math.min(cw, Math.round(dw * fx)));
-            int xStart = Math.max(0, (cw - picWcap) / 2);
+            int picWcap = cw;      // v8.0: 横向采样整个屏宽
+            int xStart = 0;
             float[] rb = null, rt = null;
             if (refHBottom > 0) {
-                int ow = Math.max(4, Math.round(dw * fx));
+                int ow = Math.max(4, cw);   // v8.0: 倒影条取满整个屏宽
                 int oh = Math.max(4, Math.round(refHBottom * fy));
                 Bitmap b = build(src, cw, ch, wb, false, ow, oh, Math.round(picBottom * fy) - 1, xStart, picWcap, blurPx);
                 bot[wb] = b;
-                rb = new float[] { left, picBottom, left + dw, picBottom + refHBottom };
+                rb = new float[] { 0f, picBottom, w, picBottom + refHBottom };   // v8.0: 横向铺满整个屏宽
             }
             if (refHTop > 0) {
-                int ow = Math.max(4, Math.round(dw * fx));
+                int ow = Math.max(4, cw);   // v8.0: 倒影条取满整个屏宽
                 int oh = Math.max(4, Math.round(refHTop * fy));
                 Bitmap b = build(src, cw, ch, wb, true, ow, oh, Math.round(picTop * fy) + (oh - 1), xStart, picWcap, blurPx);
                 top[wb] = b;
-                rt = new float[] { left, picTop - refHTop, left + dw, picTop };
+                rt = new float[] { 0f, picTop - refHTop, w, picTop };
             }
             long t2 = SystemClock.uptimeMillis();
             if (!allowed) { finish(t0, t2 - t1, false); return; }

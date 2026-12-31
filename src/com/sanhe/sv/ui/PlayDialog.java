@@ -62,8 +62,7 @@ public class PlayDialog {
         root.setBackgroundColor(Color.BLACK);
 
         final Activity act = (ctx instanceof Activity) ? (Activity) ctx : null;
-        final boolean[] allowLandscape = {false};
-        final ContentObserver[] rotateObs = {null};
+        final boolean[] allowLandscape = {false};   // v8.1: manual toggle only (no auto-rotate observer)
         final FeedPage page = new FeedPage(ctx, it.platform, new FeedPage.Host() {
             @Override public void openMy() { d.dismiss(); }
             @Override public void onOrientationHint(boolean landscape) {
@@ -74,16 +73,6 @@ public class PlayDialog {
         activePage = page;
         activeDialog = d;
         showing = true;
-        if (act != null) {
-            // follow the system auto-rotate switch while the clip is on screen
-            rotateObs[0] = new ContentObserver(new Handler(Looper.getMainLooper())) {
-                @Override public void onChange(boolean selfChange) { Orientation.apply(act, allowLandscape[0]); }
-            };
-            try {
-                act.getContentResolver().registerContentObserver(
-                        Settings.System.getUriFor(Settings.System.ACCELEROMETER_ROTATION), false, rotateObs[0]);
-            } catch (Throwable ignored) {}
-        }
         root.addView(page, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         root.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
             @Override public WindowInsets onApplyWindowInsets(View v, WindowInsets in) {
@@ -113,12 +102,7 @@ public class PlayDialog {
                 if (activePage == page) activePage = null;
                 if (activeDialog == d) activeDialog = null;
                 showing = false;
-                if (act != null) {
-                    if (rotateObs[0] != null) {
-                        try { act.getContentResolver().unregisterContentObserver(rotateObs[0]); } catch (Throwable ignored) {}
-                    }
-                    Orientation.apply(act, false);      // back to the upright liked list
-                }
+                if (act != null) Orientation.restore(act);   // v8.1: 退出播放把方向交还系统
             }
         });
         d.show();

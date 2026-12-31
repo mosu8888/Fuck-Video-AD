@@ -32,9 +32,10 @@ import java.util.Locale;
  * kept until the page goes away). The total size is capped too.
  */
 public final class Prefetcher {
-    public static final int AHEAD = 2;                                   // prefetch the next 2 clips
-    /** v5.0: 移动网络只预取下 1 条，WiFi 仍是 2 条（省流量、少抢带宽）。 */
-    public static int aheadNow() { return com.sanhe.sv.net.NetState.mobile() ? 1 : AHEAD; }
+    public static final int AHEAD = 6;                                   // v8.0: 提前并行预加载接下来最多 6 条
+    public static final int WORKERS = 3;                                 // v8.0: 3 条同时下，最近的下一条排在最前
+    /** v8.0: 移动网络只预取 2 条，WiFi 6 条（省流量、少抢带宽）。 */
+    public static int aheadNow() { return com.sanhe.sv.net.NetState.mobile() ? 2 : AHEAD; }
     private static final long MAX_CACHE_BYTES = 160L * 1024 * 1024;      // hard cap for one page's cache dir
 
     private final Context app;
@@ -45,7 +46,7 @@ public final class Prefetcher {
     private final HashSet<String> allowed = new HashSet<>();   // file names that may stay on disk
     private final HashSet<String> failed = new HashSet<>();    // names that failed this session (no retry loops)
     private final ArrayList<Item> queue = new ArrayList<>();   // clips waiting to be downloaded (nearest first)
-    private Thread worker;
+    private final ArrayList<Thread> workers = new ArrayList<>();   // v8.0: 多个并行下载线程
     private int gen = 0;
     private boolean stopped = false;
     private final boolean disabled;
@@ -189,7 +190,7 @@ public final class Prefetcher {
         synchronized (lock) {
             stopped = true;
             gen++;
-            worker = null;
+            workers.clear();
             queue.clear();
             allowed.clear();
             if (keep != null) allowed.add(fileName(keep));
@@ -210,7 +211,7 @@ public final class Prefetcher {
         synchronized (lock) {
             stopped = true;
             gen++;
-            worker = null;
+            workers.clear();
             queue.clear();
             allowed.clear();
             failed.clear();
@@ -223,11 +224,19 @@ public final class Prefetcher {
     // ---------------- worker ----------------
 
     private void ensureWorkerLocked() {
-        if (worker != null || (queue.isEmpty() && !needTrim) || stopped) return;
-        final int myGen = gen;
-        worker = new Thread(new Runnable() { @Override public void run() { loop(myGen); } }, "pf-" + platform);
-        worker.setDaemon(true);
-        worker.start();
+        if (stopped || (queue.isEmpty() && !needTrim && !needWipe)) return;
+        for (int i = workers.size() - 1; i >= 0; i--) {
+            Thread t = workers.get(i);
+            if (t == null || !t.isAlive()) workers.remove(i);
+        }
+        int want = Math.min(WORKERS, Math.max(1, queue.size()));
+        while (workers.size() < want) {
+            final int myGen = gen;
+            Thread t = new Thread(new Runnable() { @Override public void run() { loop(myGen); } }, "pf-" + platform + "-" + workers.size());
+            t.setDaemon(true);
+            workers.add(t);
+            t.start();
+        }
     }
 
     private boolean stillWanted(String name, int myGen) {
@@ -250,13 +259,13 @@ public final class Prefetcher {
                         }
                     }
                 }
-                if (myGen != gen || stopped) return;
+                if (myGen != gen || stopped) { workers.remove(Thread.currentThread()); return; }
                 while (queue.isEmpty()) {
-                    if (myGen != gen || stopped) return;
-                    try { lock.wait(30000); } catch (InterruptedException e) { return; }
-                    if (myGen != gen || stopped) return;
-                    if (queue.isEmpty()) {             // idle for a while: retire, setWindow() starts a fresh worker
-                        if (worker == Thread.currentThread()) worker = null;
+                    if (myGen != gen || stopped) { workers.remove(Thread.currentThread()); return; }
+                    try { lock.wait(4000); } catch (InterruptedException e) { workers.remove(Thread.currentThread()); return; }
+                    if (myGen != gen || stopped) { workers.remove(Thread.currentThread()); return; }
+                    if (queue.isEmpty()) {             // idle for a while: retire, setWindow() starts fresh workers
+                        workers.remove(Thread.currentThread());
                         return;
                     }
                 }
@@ -272,6 +281,7 @@ public final class Prefetcher {
     }
 
     private boolean fetch(Item it, int myGen) {
+        final long tStart = android.os.SystemClock.uptimeMillis();
         final String name = fileName(it);
         final File part = new File(dir, name + ".part");
         final File out = new File(dir, name);
@@ -334,6 +344,7 @@ public final class Prefetcher {
                     LocalStream.markDone(dir, name);
                 }
                 trim();
+                try { com.sanhe.sv.diag.Diag.log("Prefetch", "ready " + it.platform + " key=" + it.key() + " bytes=" + total + " tookMs=" + (android.os.SystemClock.uptimeMillis() - tStart)); } catch (Throwable ignored) {}
                 return true;
             } catch (Throwable t) {
                 try { if (fo != null) fo.close(); } catch (Exception ignored) {}

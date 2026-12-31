@@ -225,35 +225,21 @@ public class MainActivity extends Activity implements FeedPage.Host {
         iconSlot.addView(tabPaused, pplp);
         tabPaused.setTranslationX(slotDx(slotOf(cur)));
 
-        // v7.1: 当前源图标左边 = 「视频源」按钮：上方小切换图标 + 下方「视频源」文字（去掉 ▾ 箭头），点任一处弹视频源面板
-        LinearLayout srcWrap = new LinearLayout(this);
-        srcWrap.setOrientation(LinearLayout.VERTICAL);
-        srcWrap.setGravity(Gravity.CENTER_HORIZONTAL);
-        srcWrap.setPadding(dp(10), dp(4), dp(10), dp(5));
-        GradientDrawable sb = new GradientDrawable();
-        sb.setColor(0x33FFFFFF);
-        sb.setCornerRadius(dp(14));
-        sb.setStroke(Math.max(1, dp(1)), 0x66FFFFFF);
-        srcWrap.setBackground(sb);
-        srcWrap.setClickable(true);
-        srcWrap.setContentDescription("视频源");
-        srcWrap.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { showSourceMenu(); } });
-        IconView srcSwitch = new IconView(this, IconView.SWITCH);
-        srcWrap.addView(srcSwitch, new LinearLayout.LayoutParams(dp(15), dp(15)));
-        srcBtn = new TextView(this);
-        srcBtn.setText("视频源");
-        srcBtn.setTextColor(0xFFFFFFFF);
-        srcBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        srcBtn.setSingleLine(true);
-        srcBtn.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams stlp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        stlp.topMargin = dp(2);
-        srcWrap.addView(srcBtn, stlp);
-        // v7.2: 视频源 + 图标 合成一个整体在屏幕水平居中（整体中点 = 屏幕中线），两者间距 6dp
-        LinearLayout.LayoutParams srclp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        srclp.rightMargin = dp(6);
-        centerGroup.addView(srcWrap, srclp);
+        // v8.0: 去掉「视频源」按钮（连同上方切换图标）；点居中的当前源图标本身就打开视频源面板（见上）。
+        // v8.0: 底栏 = 「下载」+ 当前源图标（居中）+「我的」三者作为一个整体水平居中。
+        // 原先在左列里的「我的」「下载」两格已从 FeedPage 左列去掉，统一放到底栏这里，不再重复。
+        LinearLayout dlCell = makeBarCell(IconView.DOWNLOAD, "下载", new View.OnClickListener() { @Override public void onClick(View v) {
+            FeedPage p = pages[cur];
+            if (p != null) p.downloadCurrent(); else doMy();
+        } });
+        LinearLayout myCell = makeBarCell(IconView.PERSON, "我的", new View.OnClickListener() { @Override public void onClick(View v) { doMy(); } });
+        LinearLayout.LayoutParams cellLp = new LinearLayout.LayoutParams(dp(52), LinearLayout.LayoutParams.WRAP_CONTENT);
+        cellLp.rightMargin = dp(10);
+        centerGroup.addView(dlCell, cellLp);
         centerGroup.addView(iconSlot, new LinearLayout.LayoutParams(dp(72), dp(72)));
+        LinearLayout.LayoutParams cellRp = new LinearLayout.LayoutParams(dp(52), LinearLayout.LayoutParams.WRAP_CONTENT);
+        cellRp.leftMargin = dp(10);
+        centerGroup.addView(myCell, cellRp);
         FrameLayout.LayoutParams cglp = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
         bottomIcons.addView(centerGroup, cglp);
         // three slots wide, centred along the bottom edge; the playback progress bar sits right underneath (inside FeedPage)
@@ -594,6 +580,32 @@ public class MainActivity extends Activity implements FeedPage.Host {
     /** 槽位相对底栏中心的水平偏移（用于加载圈 / 暂停标记定位到「当前选中」那一格）。 */
     private float slotDx(int slot) { return 0f; }   // v6.9: 底栏只有正中一格
 
+    /** v8.0: 底栏两侧的小按钮（下载 / 我的）：图标 + 文字，和左右列里的格子同一套样式。 */
+    private LinearLayout makeBarCell(int iconKind, String label, View.OnClickListener click) {
+        LinearLayout cell = new LinearLayout(this);
+        cell.setOrientation(LinearLayout.VERTICAL);
+        cell.setGravity(Gravity.CENTER_HORIZONTAL);
+        cell.setClickable(true);
+        cell.setContentDescription(label);
+        cell.setOnClickListener(click);
+        IconView ic = new IconView(this, iconKind);
+        cell.addView(ic, new LinearLayout.LayoutParams(dp(30), dp(30)));
+        TextView tv = new TextView(this);
+        tv.setText(label);
+        tv.setTextColor(0xFFFFFFFF);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        tv.setGravity(Gravity.CENTER);
+        tv.setShadowLayer(dp(2.8f), 0f, dp(1), 0xE6000000);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        tlp.topMargin = dp(1);
+        cell.addView(tv, tlp);
+        return cell;
+    }
+
+    private void doMy() {
+        try { openMy(); } catch (Throwable ignored) {}
+    }
+
     /** v7.1: 「视频源」面板 —— 直接在底栏当前源图标正上方升起一条小面板：5 个平台图标横排一行，
      *  每个图标用浅色圆角边框框住（不带文字、不带标题）；菜单打开时只把视频画面高斯模糊（安卓 12+），
      *  底栏和面板保持清晰；点面板以外的模糊区域 / 返回键关闭。 */
@@ -798,19 +810,10 @@ public class MainActivity extends Activity implements FeedPage.Host {
         uiTick.postDelayed(tickRun, 600);
         if (splash != null) { uiTick.removeCallbacks(splashPoll); uiTick.post(splashPoll); }
         if (pages[cur] != null) pages[cur].syncHostIndicators();
-        // re-check the auto-rotate switch (it may have been toggled while we were in the background)
+        // v8.1: orientation is manual only — re-apply whatever the viewer chose (upright unless 切换横屏 was tapped)
         Orientation.apply(this, wantLandscape);
         updateBottomIcons();
         refreshDySearchProbe();        // v5.5: 回到前台 / 从设置页登录回来 -> 重新判定小抖放大镜
-        if (rotateObserver == null) {
-            rotateObserver = new ContentObserver(new Handler(Looper.getMainLooper())) {
-                @Override public void onChange(boolean selfChange) { Orientation.apply(MainActivity.this, wantLandscape); }
-            };
-        }
-        try {
-            getContentResolver().registerContentObserver(
-                    Settings.System.getUriFor(Settings.System.ACCELEROMETER_ROTATION), false, rotateObserver);
-        } catch (Throwable ignored) {}
     }
 
     @Override protected void onPause() {
@@ -819,9 +822,9 @@ public class MainActivity extends Activity implements FeedPage.Host {
         uiTick.removeCallbacks(tickRun);
         uiTick.removeCallbacks(splashPoll);
         for (FeedPage p : pages) if (p != null) p.onHide();
-        if (rotateObserver != null) {
-            try { getContentResolver().unregisterContentObserver(rotateObserver); } catch (Throwable ignored) {}
-        }
+        // v8.1: 离开播放页（去设置/我的等）时把方向策略交还系统
+        if (wantLandscape) { wantLandscape = false; }
+        Orientation.restore(this);
     }
 
     @Override protected void onDestroy() {

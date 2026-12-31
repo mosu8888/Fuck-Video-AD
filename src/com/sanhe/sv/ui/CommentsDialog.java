@@ -55,6 +55,11 @@ public class CommentsDialog {
     private static final float AVATAR_DP = 36f;
 
     public static void show(Context ctx, final String platform, Item item, DouyinApi dy, KsApi ks) {
+        show(ctx, platform, item, dy, ks, null);
+    }
+
+    /** v8.0: onClosed runs once the sheet has really gone (slide-out done / dismissed) — 评论区关闭后续播用。 */
+    public static void show(Context ctx, final String platform, Item item, DouyinApi dy, KsApi ks, final Runnable onClosed) {
         // v7.8: bottom sheet feel — slides up from the bottom on open, slides back down on close
         // (tap outside / back / drag down); the dim behind fades in and out with it.
         final SlideDismissDialog d = new SlideDismissDialog(ctx);
@@ -270,6 +275,9 @@ public class CommentsDialog {
             }});
             loadMore(dy, platform, item, main, adapter, status, statusText, bar, list, more, cursor, hasMore, loading, false);
         }
+        if (onClosed != null) d.setOnDismissListener(new android.content.DialogInterface.OnDismissListener() {
+            @Override public void onDismiss(android.content.DialogInterface di) { try { onClosed.run(); } catch (Throwable ignored) {} }
+        });
         d.show();
         outer.post(startOpen);
     }
