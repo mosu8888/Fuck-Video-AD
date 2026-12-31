@@ -33,6 +33,13 @@ public class Item {
     public long playCount = -1;
     public long danmakuCount = -1;
 
+    // v16.5: 图文笔记。images 为空 = 视频；非空 = 图文（看 images 里的图，没有视频可播）。
+    public List<String> images = new ArrayList<>();
+    public int imageIndex = 0;      // 当前展示到第几张（0 起）
+
+    /** v16.5: 是不是图文笔记。 */
+    public boolean isImageNote() { return images != null && !images.isEmpty(); }
+
     public List<String> topicList() {
         List<String> out = new ArrayList<>();
         if (topics == null) return out;
@@ -49,6 +56,12 @@ public class Item {
             o.put("extra", extra); o.put("badge", badge); o.put("viewers", viewers); o.put("quality", quality);
             if (qualityList != null && !qualityList.isEmpty()) o.put("qualityList", qualityList);
             if (lines != null && !lines.isEmpty()) o.put("lines", lines);
+            if (images != null && !images.isEmpty()) {
+                JSONArray ia = new JSONArray();
+                for (String u : images) ia.put(u);
+                o.put("images", ia);
+                o.put("imageIndex", imageIndex);
+            }
             return o;
         } catch (Exception e) { return new JSONObject(); }
     }
@@ -59,6 +72,12 @@ public class Item {
         it.author = o.optString("author"); it.playUrl = o.optString("playUrl"); it.coverUrl = o.optString("coverUrl"); it.avatarUrl = o.optString("avatarUrl"); it.authorId = o.optString("authorId");
         it.diggCount = o.optLong("diggCount", -1); it.commentCount = o.optLong("commentCount", -1);
         it.topics = o.optString("topics"); it.xsecToken = o.optString("xsecToken"); it.extra = o.optString("extra"); it.badge = o.optString("badge"); it.viewers = o.optString("viewers"); it.quality = o.optString("quality"); it.qualityList = o.optString("qualityList"); it.lines = o.optString("lines");
+        JSONArray ia = o.optJSONArray("images");
+        if (ia != null) for (int i = 0; i < ia.length(); i++) {
+            String u = ia.optString(i, "");
+            if (u != null && !u.isEmpty()) it.images.add(u);
+        }
+        it.imageIndex = o.optInt("imageIndex", 0);
         return it;
     }
 
