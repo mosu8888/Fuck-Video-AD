@@ -741,9 +741,26 @@ public class XhsApi {
             JSONObject o = arr.optJSONObject(i);
             if (o == null) continue;
             Item it = toItem(o, feed);
+            if (it == null) it = toItemFromDetail(o);   // v12.0: /feed 详情是 data.items[].note
             if (it != null) out.add(it);
         }
         return out;
+    }
+
+    /**
+     * v12.0: 解析 /api/sns/web/v1/feed 的详情条目。
+     * 结构：{"data":{"items":[{"id":..,"xsec_token":..,"note_card":{...}}]}}
+     * 或 {"data":{"items":[{"note":{...}}]}}，video 在 note.video.media.stream.h264[0].master_url。
+     */
+    private static Item toItemFromDetail(JSONObject wrap) {
+        if (wrap == null) return null;
+        JSONObject note = obj(wrap, "note", "noteCard", "note_card");
+        if (note == null) return null;
+        Item it = toItem(note, true);
+        if (it == null) return null;
+        if (it.id == null || it.id.isEmpty()) it.id = pick(wrap, "id", "note_id", "noteId");
+        if (it.xsecToken == null || it.xsecToken.isEmpty()) it.xsecToken = pick(wrap, "xsec_token", "xsecToken");
+        return it;
     }
 
     /** Reads the first non-empty string among the given keys (camelCase and snake_case both appear in the wild). */
