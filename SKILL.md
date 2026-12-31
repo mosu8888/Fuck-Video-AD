@@ -6,7 +6,7 @@ description: 「上滑」安卓短视频聚合 App（仓库 mosu8888/Fuck-Video-
 # 上滑 App 开发接手手册（SKILL）
 
 > 仓库：https://github.com/mosu8888/Fuck-Video-AD （public，分支 `main`）
-> 包名：`com.sanhe.sv` ｜ 当前版本：**v8.9**（versionCode 88）｜ 最近提交：`aa4f4f7`（2026-12-31 03:37，Asia/Shanghai）
+> 包名：`com.sanhe.sv` ｜ 当前版本：**v13.3**（versionCode 132；小红书源已隐藏 SHOW_XHS=false；微博游客访客系统可用；抖音/快手/微博/B站左上角分类按钮三列菜单；自动滑按钮记住开关；在线日志走 GitHub 私有仓库 mosu8888/shanghua-logs，上传成功后本地日志只留2条；响度均衡目标-15 LUFS、提升上限14dB；改完代码先出菜单问用户是否出包，不要直接放 Downloads）｜ 最近提交：`aa4f4f7`（2026-12-31 03:37，Asia/Shanghai）
 > 本文件是项目的「长期记忆」：需求口径以这里为准，改代码前先核对「用户偏好与界面规格」和「不要做的事」。
 
 ---
@@ -17,7 +17,7 @@ description: 「上滑」安卓短视频聚合 App（仓库 mosu8888/Fuck-Video-
 打开就是全屏视频，**上下滑换下一条**；底部一排平台图标切换来源。
 
 - 平台（`MainActivity.PLATFORMS`）：`dy` 抖音（小抖）、`ks` 快手（小快）、`bv` B站（小B）、`xhs` 小红书（小红）、`wb` 微博（小博）、`x` X（小X）；`xhs` 由 `Cookies.SHOW_XHS` 开关控制，**v6.6 起为 true（入口已重新打开，游客 + Cookie 都走 `XhsApi`）**。`PLATFORMS` 顺序 dy, ks, bv, xhs, wb, x。
-- 底部图标**显示顺序**与 PLATFORMS 下标无关（`MainActivity.ORDER`）：把抖音与 B 站对调后为 **bv, ks, dy, xhs, wb, x**（抖音固定第 3 格）。v8.8 起底栏只留抖音图标居中，点它弹出文件夹面板（全部 6 源、当前源高亮），点面板图标切换源；打开面板暂停、取消续播。
+- 底部图标**显示顺序**与 PLATFORMS 下标无关（`MainActivity.ORDER`）：把抖音与 B 站对调后为 **bv, ks, dy, xhs, wb, x**（抖音固定第 3 格）。v9.2 起底栏只显示当前源图标居中，点它弹出文件夹（只放其他 5 源），点面板图标与底栏互换并切换源；打开面板暂停、取消续播。
 - 能力：推荐流、上下滑（跟手 + 回弹 + 预取，v8.2 起上滑即播：下一条预取完成即预热播放器、未下完用本地回环流边下边播）、循环播放、点按暂停（v8.5 暂停/播放按钮缩放动效）、长按画面 2.5x 倍速（松手恢复，倍速期间上下滑不响应）、手动「切换横屏」（v8.0 起取消自动旋转，只有横屏画幅视频才显示该按钮，竖屏视频隐藏且自动回竖屏）、双指缩放 1x~5x（v7.8 改视图属性变换）、横屏上下模糊倒影（v7.8 加高、v7.9 放大时淡出停掉）、作者作品页（v7.8 去掉「喜欢」tab，只留居中「作品」）、喜欢列表、评论（v7.8 底部滑入滑出 + 下拉关闭，点头像/用户名进作者页）、很赞/垃圾（只存本机，用于调推荐口味；提示为应用内小气泡「赞啦」/「不推荐」，显示在点赞图标正上方）、下载到系统「下载」文件夹（MediaStore）、直播（抖音/快手/B站）、抖音搜索（先列表后播放）、B站搜索、清晰度切换菜单、动态响度均衡（v8.4）、日志上传（自动，设置页已无手动入口，见第 5 节）。
 - 账号：默认游客；各平台可在「我的 → Cookie 登录」（`SettingsActivity`）里用 WebView 网页登录并保存 Cookie（只存本机 SharedPreferences，也在 sherror 留一份排查副本）。微博/X 目前需要登录才能刷推荐流。
 - `AndroidManifest.xml`：minSdk 24，targetSdk 34，`usesCleartextTraffic=true`，`requestLegacyExternalStorage=true`。
@@ -91,7 +91,7 @@ description: 「上滑」安卓短视频聚合 App（仓库 mosu8888/Fuck-Video-
 
 ### 出包步骤（每次发版照做）
 
-1. 改 `AndroidManifest.xml`：`versionName` 小版本 +0.1（当前 `8.9`，下一版 `9.0`），`versionCode` **+1**（当前 `88`，下一版 `89`；注意历史上有跳号，如 7.1 有 66/68 两次、7.5=72 直接跳 7.8=76，不要用公式推算，以 manifest 现值为准 +1）。
+1. 改 `AndroidManifest.xml`：`versionName` 小版本 +0.1（当前 `10.0`，下一版 `10.1`），`versionCode` **+1**（当前 `99`，下一版 `100`；注意历史上有跳号，如 7.1 有 66/68 两次、7.5=72 直接跳 7.8=76，不要用公式推算，以 manifest 现值为准 +1）。
 2. 把最新源码同步到 `/tmp/app`（`AndroidManifest.xml`、`build.sh`、`res/`、`src/`，不带 `.git`），执行 `bash build.sh`，确认输出 `final.apk` 且构建无报错。
 3. 用 `aapt2 dump badging` / `apksigner verify` 核对包名、versionCode、versionName、签名。
 4. 重命名为 **纯数字时间戳 + `v` + 版本号** 的 APK 文件名：时间戳取本机时间 `yyyyMMddHHmm`，版本号取 versionName 去掉小数点（`8.6` → `v86`）。例：`202612310337v86.apk`。

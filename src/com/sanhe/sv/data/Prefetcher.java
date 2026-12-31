@@ -37,6 +37,9 @@ public final class Prefetcher {
     /** v8.0: 移动网络只预取 2 条，WiFi 6 条（省流量、少抢带宽）。 */
     public static int aheadNow() { return com.sanhe.sv.net.NetState.mobile() ? 2 : AHEAD; }
     private static final long MAX_CACHE_BYTES = 160L * 1024 * 1024;      // hard cap for one page's cache dir
+    // v9.0: 单条超过 48MB 不整段预取（日志实测有 162MB/40s、40MB/25s 的预取，长时间抢带宽拖慢当前播放）；
+    // 这类大文件直接远程播，预取带宽留给后面正常大小的条目。
+    private static final long MAX_PREFETCH_BYTES = 48L * 1024 * 1024;
 
     private final Context app;
     private final String platform;
@@ -328,7 +331,10 @@ public final class Prefetcher {
                 String ct = c.getContentType();
                 if (ct != null && ct.toLowerCase(Locale.US).startsWith("text/")) { c.disconnect(); continue; }
                 long len = c.getContentLength();
-                if (len > MAX_CACHE_BYTES) { c.disconnect(); continue; }
+                if (len > MAX_PREFETCH_BYTES) {
+                    try { com.sanhe.sv.diag.Diag.log("Prefetch", "skip large " + it.platform + " key=" + it.key() + " bytes=" + len); } catch (Throwable ignored) {}
+                    c.disconnect(); return true;   // 不是失败：不进 failed 名单，播放走远程
+                }
                 if (!dir.exists()) dir.mkdirs();
                 LocalStream.total(dir, name, len);                 // v2.5: lets the loopback stream answer Range requests
                 try {
@@ -344,7 +350,7 @@ public final class Prefetcher {
                 while ((n = in.read(buf)) > 0) {
                     fo.write(buf, 0, n);
                     total += n;
-                    if (total > MAX_CACHE_BYTES) throw new IOException("too large");
+                    if (total > MAX_PREFETCH_BYTES) throw new IOException("too large");
                     if (!stillWanted(name, myGen)) throw new IOException("cancelled");
                 }
                 fo.flush();

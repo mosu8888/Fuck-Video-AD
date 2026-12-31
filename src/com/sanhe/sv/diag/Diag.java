@@ -65,6 +65,7 @@ public final class Diag {
             String line;
             synchronized (TS) { line = TS.format(new Date()); }
             line = line.substring(11) + " [" + tag + "] " + msg;
+            try { GhLogUploader.note(line + "\n"); } catch (Throwable ignored) {}
             synchronized (RING_LOCK) {
                 RING[ringHead] = line;
                 ringHead = (ringHead + 1) % RING_CAP;
@@ -99,6 +100,7 @@ public final class Diag {
         // v6.0: 调试日志开关，默认关闭；只有用户在设置页手动打开后才写 debug_* 并上传
         try { DBG_ON = appCtx.getSharedPreferences(DBG_PREF, Context.MODE_PRIVATE).getBoolean("debug_log", false); } catch (Throwable t) { DBG_ON = false; }
         if (DBG_ON) { try { com.sanhe.sv.diag.LogUploader.onEnabled(appCtx); } catch (Throwable ignored) {} }
+        try { GhLogUploader.init(appCtx); } catch (Throwable ignored) {}
         log("Diag", "diagnostics installed");
     }
 
@@ -546,6 +548,44 @@ public final class Diag {
         return null;
     }
 
+    /** v13.0: 日志上传成功后清理本地 sherror 日志，只留最近 2 条。 */
+    public static void pruneLocalLogs() {
+        try {
+            java.util.ArrayList<File> dirs = new java.util.ArrayList<>();
+            try { File root = Environment.getExternalStorageDirectory(); if (root != null) dirs.add(new File(root, "sherror")); } catch (Throwable ignored) {}
+            try { if (appCtx != null && appCtx.getExternalFilesDir(null) != null) dirs.add(new File(appCtx.getExternalFilesDir(null), "sherror")); } catch (Throwable ignored) {}
+            try { if (appCtx != null) dirs.add(new File(appCtx.getFilesDir(), "sherror")); } catch (Throwable ignored) {}
+            java.util.ArrayList<File> all = new java.util.ArrayList<>();
+            for (File dir : dirs) {
+                File[] fs = dir.listFiles();
+                if (fs == null) continue;
+                for (File f : fs) if (f.isFile() && f.getName().endsWith(".txt") && !f.getName().startsWith("cookie_")) all.add(f);
+            }
+            java.util.Collections.sort(all, new java.util.Comparator<File>() {
+                @Override public int compare(File a, File b) { return Long.compare(b.lastModified(), a.lastModified()); }
+            });
+            for (int i = 2; i < all.size(); i++) { try { all.get(i).delete(); } catch (Throwable ignored) {} }
+            // MediaStore Download/sherror
+            if (appCtx != null && Build.VERSION.SDK_INT >= 29) {
+                android.database.Cursor cur = null;
+                try {
+                    cur = appCtx.getContentResolver().query(MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                        new String[]{MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.DATE_MODIFIED},
+                        MediaStore.MediaColumns.RELATIVE_PATH + " LIKE ?", new String[]{"Download/sherror/%"}, MediaStore.MediaColumns.DATE_MODIFIED + " DESC");
+                    int n = 0;
+                    while (cur != null && cur.moveToNext()) {
+                        String name = cur.getString(1);
+                        if (name == null || !name.endsWith(".txt") || name.startsWith("cookie_")) continue;
+                        n++;
+                        if (n > 2) {
+                            try { appCtx.getContentResolver().delete(android.content.ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cur.getLong(0)), null, null); } catch (Throwable ignored) {}
+                        }
+                    }
+                } catch (Throwable ignored) {} finally { if (cur != null) cur.close(); }
+            }
+        } catch (Throwable ignored) {}
+    }
+
     // ---------------- v4.8: cookie log files (cookie_<platform>_vNN_yyyyMMdd_HHmmss.txt) ----------------
 
     public static String verTagNow() { try { return verTag(); } catch (Throwable t) { return "v0"; } }
@@ -731,6 +771,7 @@ public final class Diag {
                 s.lines++;
             }
             try { com.sanhe.sv.diag.LogUploader.note(channel, line); } catch (Throwable ignored) {}
+            try { GhLogUploader.note(line); } catch (Throwable ignored) {}
             Handler h = dbgHandler;
             if (h != null) { h.removeCallbacks(DBG_FLUSH_RUN); h.postDelayed(DBG_FLUSH_RUN, 700); }
         } catch (Throwable ignored) {}

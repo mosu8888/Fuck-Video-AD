@@ -95,8 +95,11 @@ public class XhsApi {
     private static void requireLogin() throws XhsError {
         String ck = cookie();
         if (ck.isEmpty()) throw new XhsError("小红书需登录：我的 → Cookie → 小红书 → 去登录", true);
-        if (Cookies.loginKeyFoundPublic(PLATFORM, ck) == null)
+        if (Cookies.loginKeyFoundPublic(PLATFORM, ck) == null) {
+            // v10.6: 电脑浏览器导入的游客 Cookie（带 a1/webId 指纹字段）也放行，走正常 SSR+网页取流测试
+            if (ck.contains("a1=") && ck.contains("webId=")) { dx("guest", "imported guest cookie accepted (a1+webId)"); return; }
             throw new XhsError("小红书的 Cookie 不是登录态（游客会话）：请到 我的 → Cookie → 小红书 → 去登录，登录成功后会自动返回", true);
+        }
     }
 
     /** Maps an API error code onto the message shown on the page. */
@@ -122,9 +125,12 @@ public class XhsApi {
         try {
             requireLogin();
         } catch (XhsError le) {
-            // v6.1: 没有登录态 -> 先试游客兜底（匿名 web_session + explore SSR），拿不到再如实提示
-            dx("guest", "no login state -> try guest first: " + le.getMessage());
-            List<Item> g = tryGuest();
+            // v9.1: 没有登录态 -> 先走真游客（隐藏 WebView 不带 cookie 打开 explore，页面自己种 cookie/签名，
+            // 和电脑端未登录浏览同一条路），再退 SSR 游客，拿不到才提示登录
+            dx("guest", "no login state -> try guest webview first: " + le.getMessage());
+            List<Item> g = tryGuestWeb();
+            if (g != null && !g.isEmpty()) return g;
+            g = tryGuest();
             if (g != null && !g.isEmpty()) return g;
             throw le;
         }
@@ -230,6 +236,7 @@ public class XhsApi {
 
     /** 游客兜底入口：explore 首页 → 搜索页 → 频道 explore（都只读页面 SSR 里的 __INITIAL_STATE__，不调需要签名的接口）。 */
     private static final String[] GUEST_ENTRIES = {
+            "https://www.xiaohongshu.com/",
             "https://www.xiaohongshu.com/explore",
             "https://www.xiaohongshu.com/search_result?keyword=%E7%BE%8E%E9%A3%9F&source=web_explore_feed",
             "https://www.xiaohongshu.com/explore?channel_id=homefeed.food_v2"
@@ -258,10 +265,9 @@ public class XhsApi {
         guestBusy = true;
         String old = com.sanhe.sv.net.XhsWebFeed.cookieOverride;
         try {
-            String anon = anonSession();
-            String ck = "web_session=" + anon + "; a1=19" + randHex(18) + "; webId=" + randHex(24);
-            dx("guest", "try anon web_session prefix=" + anon.substring(0, 6) + " len=" + anon.length() + " (stored login cookie is NOT sent)");
-            com.sanhe.sv.net.XhsWebFeed.cookieOverride = ck;
+            // v9.1: 不再编造 cookie（指纹对不上被风控）；空手访问，靠 fetchExplore 的 cookie 罐接住服务器种的真游客 cookie
+            dx("guest", "try SSR guest with empty hands (server sets real guest cookies, jar keeps them)");
+            com.sanhe.sv.net.XhsWebFeed.cookieOverride = "";
             for (int i = 0; i < GUEST_ENTRIES.length; i++) {
                 long t0 = android.os.SystemClock.uptimeMillis();
                 com.sanhe.sv.net.XhsWebFeed.HtmlResult hr = com.sanhe.sv.net.XhsWebFeed.fetchExplore(GUEST_ENTRIES[i], 6000);
@@ -291,6 +297,163 @@ public class XhsApi {
             com.sanhe.sv.net.XhsWebFeed.cookieOverride = old;
             guestBusy = false;
         }
+    }
+
+    /** v9.1: 真游客 WebView：不注入 cookie 打开 explore，截页面自己发的 homefeed / __INITIAL_STATE__。 */
+    public static List<Item> tryGuestWeb() {
+        try {
+            com.sanhe.sv.net.XhsWebFeed.guestMode = true;
+            String web = null;
+            try { web = com.sanhe.sv.net.XhsWebFeed.nextFeedJson(9000L); } catch (Throwable t) { dx("guest", "webview failed " + t); }
+            if (web != null && !web.isEmpty()) {
+                List<Item> got = parseText(web, "data", "feeds", true);
+                if (got != null && !got.isEmpty()) {
+                    Diag.log("XhsWeb", "guest webview feed ok items=" + got.size());
+                    dx("guest", "OK webview items=" + got.size());
+                    probeCdn(got.get(0).playUrl);
+                    return got;
+                }
+            }
+            String sj = com.sanhe.sv.net.XhsWebFeed.lastStateJson();
+            if (sj != null && !sj.isEmpty()) {
+                List<Item> ws = parseState(sj);
+                if (ws != null && !ws.isEmpty()) {
+                    Diag.log("XhsWeb", "guest webview state ok items=" + ws.size());
+                    dx("guest", "OK webview state items=" + ws.size());
+                    probeCdn(ws.get(0).playUrl);
+                    return ws;
+                }
+            }
+            dx("guest", "webview gave nothing loginWall=" + com.sanhe.sv.net.XhsWebFeed.lastWasLoginRedirect()
+                    + " failCode=" + com.sanhe.sv.net.XhsWebFeed.lastFailCode());
+            return null;
+        } catch (Throwable t) {
+            dx("guest", "webview try failed " + t);
+            return null;
+        } finally {
+            com.sanhe.sv.net.XhsWebFeed.guestMode = false;
+        }
+    }
+
+    /** v9.9: 隐藏网页打开游客可进的入口页（搜索/RED），截页面接口数据解析视频。 */
+    public static List<Item> tryGuestWebUrl(String url) { return tryGuestWebUrl(url, null); }
+
+    public static List<Item> tryGuestWebUrl(String url, String apiMode) {
+        try {
+            com.sanhe.sv.net.XhsWebFeed.guestMode = true;
+            com.sanhe.sv.net.XhsWebFeed.guestTarget = url;
+            com.sanhe.sv.net.XhsWebFeed.guestApi = apiMode;
+            com.sanhe.sv.net.XhsWebFeed.reset();
+            String web = null;
+            try { web = com.sanhe.sv.net.XhsWebFeed.nextFeedJson(10000L); } catch (Throwable t) { dx("guest", "weburl failed " + t); }
+            if (web != null && !web.isEmpty()) {
+                List<Item> got = null;
+                try { got = parseText(web, "data", "items", true); } catch (Throwable ignored) {}
+                if (got == null || got.isEmpty()) { try { got = parseText(web, "data", "feeds", true); } catch (Throwable ignored) {} }
+                if (got == null || got.isEmpty()) { try { got = parseState(web); } catch (Throwable ignored) {} }
+                dx("guest", "weburl " + url + " captured parsed=" + (got == null ? 0 : got.size()));
+                if (got != null && !got.isEmpty()) { probeCdn(got.get(0).playUrl); return got; }
+            }
+            String sj = com.sanhe.sv.net.XhsWebFeed.lastStateJson();
+            if (sj != null && !sj.isEmpty()) {
+                List<Item> ws = parseState(sj);
+                dx("guest", "weburl state parsed=" + (ws == null ? 0 : ws.size()));
+                if (ws != null && !ws.isEmpty()) { probeCdn(ws.get(0).playUrl); return ws; }
+            }
+            return null;
+        } catch (Throwable t) {
+            dx("guest", "weburl try failed " + t);
+            return null;
+        } finally {
+            com.sanhe.sv.net.XhsWebFeed.guestMode = false;
+            com.sanhe.sv.net.XhsWebFeed.guestTarget = null;
+            com.sanhe.sv.net.XhsWebFeed.guestApi = null;
+        }
+    }
+
+    /** v9.8: 调试用：SSR 抓任意入口页解析视频（搜索页/RED频道/笔记页等游客可开的页面）。 */
+    public static List<Item> tryGuestEntry(String url) {
+        String old = com.sanhe.sv.net.XhsWebFeed.cookieOverride;
+        try {
+            com.sanhe.sv.net.XhsWebFeed.cookieOverride = "";
+            com.sanhe.sv.net.XhsWebFeed.HtmlResult hr = com.sanhe.sv.net.XhsWebFeed.fetchExplore(url, 8000);
+            String fu = hr.finalUrl == null ? "" : hr.finalUrl;
+            int hlen = hr.html == null ? 0 : hr.html.length();
+            dx("guest", "entry " + url + " HTTP " + hr.code + " final=" + com.sanhe.sv.diag.Diag.urlForLog(fu)
+                    + " len=" + hlen + " hasState=" + (hlen > 0 && hr.html.indexOf("__INITIAL_STATE__") >= 0)
+                    + " hasMaster=" + (hlen > 0 && hr.html.indexOf("masterUrl") >= 0));
+            if (hlen == 0) return null;
+            String raw = extractInitialState(hr.html);
+            if (raw == null) return null;
+            List<Item> got = parseState(raw);
+            dx("guest", "entry parsed videos=" + (got == null ? 0 : got.size()));
+            return got;
+        } catch (Throwable t) {
+            dx("guest", "entry failed " + t);
+            return null;
+        } finally {
+            com.sanhe.sv.net.XhsWebFeed.cookieOverride = old;
+        }
+    }
+
+    /** v11.0: 必应搜索小红书笔记链接（带 xsec_token），再 SSR 打开笔记页解析视频。 */
+    public static List<Item> tryBing() {
+        String old = com.sanhe.sv.net.XhsWebFeed.cookieOverride;
+        try {
+            com.sanhe.sv.net.XhsWebFeed.cookieOverride = "";
+            String q = java.net.URLEncoder.encode("site:xiaohongshu.com/explore 美食 视频", "UTF-8");
+            com.sanhe.sv.net.XhsWebFeed.HtmlResult hr = com.sanhe.sv.net.XhsWebFeed.fetchExplore("https://www.bing.com/search?q=" + q, 10000);
+            String html = hr.html == null ? "" : hr.html;
+            dx("bing", "HTTP " + hr.code + " len=" + html.length());
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile("xiaohongshu\\.com/(?:explore|discovery/item)/([0-9a-f]{24})[^\"'<> ]*").matcher(html);
+            java.util.LinkedHashSet<String> ids = new java.util.LinkedHashSet<String>();
+            String firstFull = null;
+            while (m.find() && ids.size() < 10) { ids.add(m.group(1)); if (firstFull == null) firstFull = m.group(0); }
+            dx("bing", "note ids=" + ids.size() + " first=" + (firstFull == null ? "none" : firstFull.substring(0, Math.min(120, firstFull.length()))));
+            for (String id : ids) {
+                List<Item> got = tryGuestEntry("https://www.xiaohongshu.com/explore/" + id + "?xsec_source=pc_search");
+                if (got != null && !got.isEmpty()) return got;
+            }
+            return null;
+        } catch (Throwable t) {
+            dx("bing", "failed " + t);
+            return null;
+        } finally {
+            com.sanhe.sv.net.XhsWebFeed.cookieOverride = old;
+        }
+    }
+
+    /** v11.0: 手机版 UA 打开发现页 SSR。 */
+    public static List<Item> tryMobile() {
+        try {
+            com.sanhe.sv.net.XhsWebFeed.uaOverride = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
+            List<Item> got = tryGuestEntry("https://www.xiaohongshu.com/explore");
+            if (got == null || got.isEmpty()) got = tryGuestEntry("https://www.xiaohongshu.com/discovery/item/6b10f0fd000000002903db0b");
+            return got;
+        } finally {
+            com.sanhe.sv.net.XhsWebFeed.uaOverride = null;
+        }
+    }
+
+    /** v11.8: 分享短链 -> discovery/item 带 xsec_token -> SSR 解析视频。 */
+    public static List<Item> tryShareLinks(String[] codes) {
+        for (String code : codes) {
+            try {
+                com.sanhe.sv.net.XhsWebFeed.HtmlResult hr = com.sanhe.sv.net.XhsWebFeed.fetchExplore("https://xhslink.com/o/" + code, 8000);
+                String fu = hr.finalUrl == null ? "" : hr.finalUrl;
+                dx("share", code + " -> " + com.sanhe.sv.diag.Diag.urlForLog(fu) + " len=" + (hr.html == null ? 0 : hr.html.length())
+                        + " master=" + (hr.html != null && hr.html.contains("masterUrl")));
+                if (hr.html != null && hr.html.contains("__INITIAL_STATE__")) {
+                    String raw = extractInitialState(hr.html);
+                    if (raw != null) {
+                        List<Item> got = parseState(raw);
+                        dx("share", code + " parsed=" + (got == null ? 0 : got.size()));
+                        if (got != null && !got.isEmpty()) return got;
+                    }
+                }
+            } catch (Throwable t) { dx("share", code + " failed " + t); }
+        }
+        return null;
     }
 
     private static void dx(String tag, String msg) { try { Diag.dlog("xhs", tag, msg); } catch (Throwable ignored) {} }

@@ -290,6 +290,37 @@ public class SettingsActivity extends Activity {
             btns.addView(clear, xlp);
         }
         card.addView(btns, blp);
+        if (Cookies.XHS.equals(p)) {
+            // v10.7: 粘贴电脑浏览器小红书 Cookie（游客/登录都行）导入测试
+            final android.widget.EditText ckField = new android.widget.EditText(this);
+            ckField.setHint("粘贴电脑浏览器小红书 Cookie（整段）");
+            ckField.setTextColor(Color.WHITE);
+            ckField.setHintTextColor(0xFF77777C);
+            ckField.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            ckField.setBackground(round(0xFF26262A, 10));
+            ckField.setPadding(dp(10), dp(8), dp(10), dp(8));
+            LinearLayout.LayoutParams ckLp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            ckLp.topMargin = dp(12);
+            card.addView(ckField, ckLp);
+            TextView ckSave = new TextView(this);
+            ckSave.setText("保存粘贴的Cookie");
+            ckSave.setTextColor(Color.WHITE);
+            ckSave.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            ckSave.setPadding(dp(14), dp(8), dp(14), dp(8));
+            ckSave.setBackground(round(0xFF6A1B9A, 10));
+            ckSave.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) {
+                String raw = ckField.getText().toString().trim();
+                if (raw.isEmpty()) { Toast.makeText(SettingsActivity.this, "先粘贴 Cookie", Toast.LENGTH_SHORT).show(); return; }
+                String r = Cookies.saveText(SettingsActivity.this, Cookies.XHS, raw);
+                Toast.makeText(SettingsActivity.this, "已保存：" + r, Toast.LENGTH_LONG).show();
+                build();
+            } });
+            LinearLayout ckRow = new LinearLayout(this);
+            ckRow.setOrientation(LinearLayout.HORIZONTAL);
+            ckRow.setPadding(0, dp(10), 0, 0);
+            ckRow.addView(ckSave, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+            card.addView(ckRow);
+        }
         return card;
     }
 
@@ -327,15 +358,64 @@ public class SettingsActivity extends Activity {
         card.addView(top);
 
         TextView desc = new TextView(this);
-        desc.setText("默认关闭。开启后会记录各平台加载过程的排查日志（不含 Cookie / 令牌的值），只保存在本机 sherror 文件夹里（内存卡根目录 sherror 或应用外部目录 sherror），不会上传到任何地方。关闭时不写任何调试日志。");
+        desc.setText("默认关闭。开启后记录排查日志（不含 Cookie / 令牌的值）保存在本机 sherror；下方填好 GitHub 私有仓库和 token 后，日志还会自动上传到该仓库，方便在线排查。");
         desc.setTextColor(0xFF9E9E9E);
         desc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         desc.setLineSpacing(dp(3), 1f);
         desc.setPadding(0, dp(8), 0, 0);
         card.addView(desc);
 
-        // v6.9: 按用户要求，设置页里「日志上传」的入口整个删掉（立即上传按钮 / 待上传 N 份 / 上传状态）；
-        // 调试日志只写本地 sherror 文件夹，需要时用电脑 adb 拉出来看。
+        // v10.2: GitHub 私有仓库日志上传配置（owner/repo/token 只存本机）
+        android.content.SharedPreferences sp = getSharedPreferences(com.sanhe.sv.diag.GhLogUploader.PREF, MODE_PRIVATE);
+        final android.widget.EditText[] fields = new android.widget.EditText[3];
+        String[] hints = {"GitHub 用户名（owner）", "私有仓库名（repo）", "Token（只限该仓库）"};
+        String[] keys = {"owner", "repo", "token"};
+        for (int i = 0; i < 3; i++) {
+            android.widget.EditText et = new android.widget.EditText(this);
+            et.setHint(hints[i]);
+            et.setText(sp.getString(keys[i], ""));
+            et.setTextColor(Color.WHITE);
+            et.setHintTextColor(0xFF77777C);
+            et.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            et.setSingleLine(true);
+            if (i == 2) et.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+            et.setBackground(round(0xFF26262A, 10));
+            et.setPadding(dp(10), dp(8), dp(10), dp(8));
+            LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            elp.topMargin = dp(8);
+            card.addView(et, elp);
+            fields[i] = et;
+        }
+        final TextView ghStatus = new TextView(this);
+        ghStatus.setText(com.sanhe.sv.diag.GhLogUploader.status());
+        ghStatus.setTextColor(0xFF9E9E9E);
+        ghStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        ghStatus.setPadding(0, dp(8), 0, 0);
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setPadding(0, dp(10), 0, 0);
+        TextView save = new TextView(this);
+        save.setText("保存并立即上传");
+        save.setTextColor(Color.WHITE);
+        save.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        save.setPadding(dp(14), dp(8), dp(14), dp(8));
+        save.setBackground(round(0xFF2E7D32, 10));
+        save.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) {
+            android.content.SharedPreferences.Editor ed = getSharedPreferences(com.sanhe.sv.diag.GhLogUploader.PREF, MODE_PRIVATE).edit();
+            ed.putString("owner", fields[0].getText().toString().trim());
+            ed.putString("repo", fields[1].getText().toString().trim());
+            ed.putString("token", fields[2].getText().toString().trim());
+            ed.apply();
+            com.sanhe.sv.diag.GhLogUploader.init(SettingsActivity.this);
+            ghStatus.setText("上传中…");
+            new Thread(new Runnable() { @Override public void run() {
+                final String r = com.sanhe.sv.diag.GhLogUploader.flushNow();
+                runOnUiThread(new Runnable() { @Override public void run() { ghStatus.setText(r); } });
+            } }).start();
+        } });
+        row.addView(save, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        card.addView(row);
+        card.addView(ghStatus);
         return card;
     }
 

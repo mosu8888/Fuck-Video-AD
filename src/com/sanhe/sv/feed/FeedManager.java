@@ -109,6 +109,15 @@ public class FeedManager {
         load(3);
     }
 
+    /** v12.1: 切分类时清空队列重拉，旧请求结果作废。 */
+    public synchronized void reset() {
+        loadGen++;
+        items.clear(); pool.clear(); seen.clear();
+        index = 0; maxIndex = 0; loading = false; error = null; errorNeedLogin = false; ended = false;
+        notifyUpdate();
+        load(6);
+    }
+
     /** Force another attempt after reaching the end. */
     public void retry() {
         if (hold) return;                 // v5.0: 移动网络等待「是/否」时不允许重试去拉推荐列表

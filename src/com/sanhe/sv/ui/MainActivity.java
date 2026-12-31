@@ -51,7 +51,8 @@ public class MainActivity extends Activity implements FeedPage.Host {
     }
 
     private final FeedPage[] pages = new FeedPage[TAB_COUNT];
-    private FrameLayout bottomIcons;       // v6.9: 底栏 = 当前源一个居中图标 + 左侧「视频源」菜单按钮
+    private FrameLayout bottomIcons;
+    private LinearLayout xhsDebug;   // v9.7: 小红书调试按钮行       // v6.9: 底栏 = 当前源一个居中图标 + 左侧「视频源」菜单按钮
     private TextView srcBtn;               // v6.9: 「视频源」按钮
     private FrameLayout srcOverlay;        // v7.1: 视频源小面板（直接叠在 rootView 上，不弹整屏 Dialog）
     private View srcPanel;
@@ -90,6 +91,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
     private static final boolean FRAMES_TO_BOTTOM = false;   // v3.5: space reserved above the bottom inset (= top edge of the bar frame)
     private FrameLayout host;
     private ImageView searchBtn;
+    private TextView wbCatBtn;   // v12.1: 微博分类按钮（左上角）
     private FrameLayout rootView;
     // v3.4 launch screen over the feed until the first clip is actually ready
     private SplashView splash;
@@ -162,7 +164,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
             iv.setClickable(true);
             // v8.8: 底栏只留抖音图标，点它打开文件夹面板选源；其余源图标收进面板（底栏隐藏）
             iv.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) {
-                if (idx == 0) { showSourceMenu(); return; }
+                if (idx == cur) { showSourceMenu(); return; }   // v9.2: 点底栏当前源图标打开文件夹
                 if (idx != cur) {
                     try { com.sanhe.sv.diag.Diag.log("Main", "tabIcon -> " + LABELS[idx]); } catch (Throwable ignored) {}
                     select(idx);
@@ -285,6 +287,23 @@ public class MainActivity extends Activity implements FeedPage.Host {
         root.addView(searchBtn, sblp);
         searchBtn.setVisibility(View.GONE);
 
+        // v12.1: 微博分类按钮（左上角，只在微博源显示），点开分类菜单
+        wbCatBtn = new TextView(this);
+        wbCatBtn.setText("分类");
+        wbCatBtn.setTextColor(0xFFFFFFFF);
+        wbCatBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        wbCatBtn.setPadding(dp(14), dp(8), dp(14), dp(8));
+        GradientDrawable cbg = new GradientDrawable();
+        cbg.setColor(0x66000000); cbg.setCornerRadius(dp(16)); cbg.setStroke(Math.max(1, dp(1)), 0xFFFFFFFF);
+        wbCatBtn.setBackground(cbg);
+        wbCatBtn.setClickable(true);
+        wbCatBtn.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { String pf = PLATFORMS[cur]; if ("dy".equals(pf)) showDyCategoryMenu(); else if ("ks".equals(pf)) showKsCategoryMenu(); else if ("bv".equals(pf)) showBiliCategoryMenu(); else showWbCategoryMenu(); } });
+        FrameLayout.LayoutParams clp = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
+        clp.gravity = Gravity.TOP | Gravity.START;
+        clp.leftMargin = dp(10); clp.topMargin = dp(44);   // v12.5: 与博主头像胶囊水平对齐
+        root.addView(wbCatBtn, clp);
+        wbCatBtn.setVisibility(View.GONE);
+
         // v4.0: only the first tab is built before the launch screen goes up; 小快 / 小B are created
         // right after it slides away (and on demand when tapped) so startup does not wait for them.
         ensurePage(0);
@@ -347,7 +366,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
         updateBottomIcons();
         select(0);
         // v5.1: 启动页不再等首批推荐 / 首帧 —— 第一帧画面（底部平台栏 + 「正在加载…」占位）画出来就滑走。
-        // 只保留 260ms 的最短展示（防闪一下）；网络、解析、起播全部在主页里异步继续。
+        // v9.0: 最短展示 260->120ms（日志实测首帧绘制约 90ms，人为等待白白多耗约 160ms）。
         try {
             final android.view.ViewTreeObserver vto = rootView.getViewTreeObserver();
             vto.addOnPreDrawListener(new android.view.ViewTreeObserver.OnPreDrawListener() {
@@ -359,7 +378,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
                     hit = true;
                     try { rootView.getViewTreeObserver().removeOnPreDrawListener(this); } catch (Throwable ignored) {}
                     long shown = android.os.SystemClock.uptimeMillis() - splashStartUptime;
-                    long wait = Math.max(0L, 260L - shown);
+                    long wait = Math.max(0L, 120L - shown);
                     com.sanhe.sv.diag.Diag.boot("first draw (+" + shown + "ms after splash) -> splash leaves in " + wait + "ms");
                     uiTick.postDelayed(new Runnable() { @Override public void run() { dismissSplash(); } }, wait);
                     return true;
@@ -401,9 +420,12 @@ public class MainActivity extends Activity implements FeedPage.Host {
                     // v4.6: the very first clipboard read waits until the launch screen has left the screen
                     com.sanhe.sv.diag.Diag.log("Clip", "splash gone, cold clipboard check");
                     // v4.7: dump the launch timeline (boot stages) to sherror/boot_v47_*.txt for profiling
-                    new Thread(new Runnable() { @Override public void run() {
-                        try { com.sanhe.sv.diag.Diag.flushBootLog(); } catch (Throwable ignored) {}
-                    } }, "boot-log").start();
+                    // v9.0: 延迟 2.5s 再导出启动日志，把首批推荐返回/首帧耗时也收进来（以前导出太早，日志里看不到起播）
+                    uiTick.postDelayed(new Runnable() { @Override public void run() {
+                        new Thread(new Runnable() { @Override public void run() {
+                            try { com.sanhe.sv.diag.Diag.flushBootLog(); } catch (Throwable ignored) {}
+                        } }, "boot-log").start();
+                    } }, 2500);
                     checkColdClipboard();
                 }}).start();
         splash = null;
@@ -539,19 +561,337 @@ public class MainActivity extends Activity implements FeedPage.Host {
         }
     }
 
+    /** v9.7: 小红书调试按钮：0 游客网页 1 SSR游客 2 清Cookie后游客网页 3 打开可见网页版。 */
+    private void xhsDebugRun(final int kind) {
+        if (kind == 1) {
+            try {
+                android.content.Intent in = new android.content.Intent(this, com.sanhe.sv.ui.WebLoginActivity.class);
+                in.putExtra(com.sanhe.sv.ui.WebLoginActivity.EXTRA_PLATFORM, "xhs");
+                startActivity(in);
+            } catch (Throwable t) { toast("打开失败 " + t); }
+            return;
+        }
+        toast("测试中…");
+        new Thread(new Runnable() { @Override public void run() {
+            String msg;
+            try {
+                java.util.List<com.sanhe.sv.model.Item> got;
+                got = com.sanhe.sv.net.XhsApi.tryShareLinks(new String[]{});
+                msg = (got == null || got.isEmpty()) ? "没拿到视频（看日志）" : "拿到 " + got.size() + " 条视频";
+                try { com.sanhe.sv.diag.Diag.log("XhsDebug", "kind=" + kind + " -> " + msg); } catch (Throwable ignored) {}
+            } catch (Throwable t) { msg = "出错 " + t; }
+            final String fm = msg;
+            runOnUiThread(new Runnable() { @Override public void run() { toast(fm); } });
+        } }, "xhs-debug").start();
+    }
+
+    private void showWbCategoryMenu() {
+        final String[][] cats = com.sanhe.sv.net.WeiboApi.CATEGORIES;
+        final android.app.Dialog dlg = new android.app.Dialog(this);
+        dlg.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(16), dp(18), dp(14));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(0xF21C1C20); bg.setCornerRadius(dp(20));
+        box.setBackground(bg);
+        TextView title = new TextView(this);
+        title.setText("微博分类");
+        title.setTextColor(0xFFFFFFFF);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
+        title.setPadding(dp(2), 0, 0, dp(12));
+        box.addView(title);
+        LinearLayout row = null;
+        for (int i = 0; i < cats.length; i++) {
+            if (i % 3 == 0) {
+                row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                box.addView(row);
+            }
+            final int idx = i;
+            boolean sel = cats[i][1].equals(com.sanhe.sv.net.WeiboApi.container);
+            TextView chip = new TextView(this);
+            chip.setText(cats[i][0]);
+            chip.setGravity(Gravity.CENTER);
+            chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+            chip.setTextColor(sel ? 0xFFFFFFFF : 0xCCFFFFFF);
+            chip.setPadding(0, dp(10), 0, dp(10));
+            GradientDrawable cbg = new GradientDrawable();
+            cbg.setCornerRadius(dp(12));
+            cbg.setColor(sel ? 0xFFFF8200 : 0xFF2A2A30);
+            chip.setBackground(cbg);
+            chip.setClickable(true);
+            chip.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) {
+                dlg.dismiss();
+                wbCatBtn.setText(cats[idx][0]);
+                if (pages[cur] != null) pages[cur].setWeiboCategory(cats[idx][1]);
+            }});
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            lp.setMargins(dp(4), dp(4), dp(4), dp(4));
+            row.addView(chip, lp);
+        }
+        // 补齐最后一行空格，保持 3 列等宽
+        int rem = cats.length % 3;
+        if (rem != 0 && row != null) {
+            for (int i = rem; i < 3; i++) {
+                View sp = new View(this);
+                row.addView(sp, new LinearLayout.LayoutParams(0, 1, 1f));
+            }
+        }
+        dlg.setContentView(box);
+        if (dlg.getWindow() != null) {
+            dlg.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(0x00000000));
+            dlg.getWindow().setLayout((int) (getResources().getDisplayMetrics().widthPixels * 0.86f),
+                    android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
+        }
+        dlg.show();
+    }
+
+    private void showDyCategoryMenu() {
+        final String[] cats = com.sanhe.sv.net.DouyinApi.CATEGORIES;
+        final android.app.Dialog dlg = new android.app.Dialog(this);
+        dlg.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(16), dp(18), dp(14));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(0xF21C1C20); bg.setCornerRadius(dp(20));
+        box.setBackground(bg);
+        TextView title = new TextView(this);
+        title.setText("抖音分类");
+        title.setTextColor(0xFFFFFFFF);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
+        title.setPadding(dp(2), 0, 0, dp(12));
+        box.addView(title);
+        LinearLayout row = null;
+        for (int i = 0; i < cats.length; i++) {
+            if (i % 3 == 0) {
+                row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                box.addView(row);
+            }
+            final int idx = i;
+            boolean sel = (i == 0 && com.sanhe.sv.net.DouyinApi.category.isEmpty()) || cats[i].equals(com.sanhe.sv.net.DouyinApi.category);
+            TextView chip = new TextView(this);
+            chip.setText(cats[i]);
+            chip.setGravity(Gravity.CENTER);
+            chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+            chip.setTextColor(sel ? 0xFFFFFFFF : 0xCCFFFFFF);
+            chip.setPadding(0, dp(10), 0, dp(10));
+            GradientDrawable cbg = new GradientDrawable();
+            cbg.setCornerRadius(dp(12));
+            cbg.setColor(sel ? 0xFFFF8200 : 0xFF2A2A30);
+            chip.setBackground(cbg);
+            chip.setClickable(true);
+            chip.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) {
+                dlg.dismiss();
+                wbCatBtn.setText(idx == 0 ? "分类" : cats[idx]);
+                if (pages[cur] != null) pages[cur].setDouyinCategory(idx == 0 ? "" : cats[idx]);
+            }});
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            lp.setMargins(dp(4), dp(4), dp(4), dp(4));
+            row.addView(chip, lp);
+        }
+        // 补齐最后一行空格，保持 3 列等宽
+        int rem = cats.length % 3;
+        if (rem != 0 && row != null) {
+            for (int i = rem; i < 3; i++) {
+                View sp = new View(this);
+                row.addView(sp, new LinearLayout.LayoutParams(0, 1, 1f));
+            }
+        }
+        dlg.setContentView(box);
+        if (dlg.getWindow() != null) {
+            dlg.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(0x00000000));
+            dlg.getWindow().setLayout((int) (getResources().getDisplayMetrics().widthPixels * 0.86f),
+                    android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
+        }
+        dlg.show();
+    }
+
+
+    private void showKsCategoryMenu() {
+        final String[] cats = com.sanhe.sv.net.KsApi.CATEGORIES;
+        final android.app.Dialog dlg = new android.app.Dialog(this);
+        dlg.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(16), dp(18), dp(14));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(0xF21C1C20); bg.setCornerRadius(dp(20));
+        box.setBackground(bg);
+        TextView title = new TextView(this);
+        title.setText("快手分类");
+        title.setTextColor(0xFFFFFFFF);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
+        title.setPadding(dp(2), 0, 0, dp(12));
+        box.addView(title);
+        LinearLayout row = null;
+        for (int i = 0; i < cats.length; i++) {
+            if (i % 3 == 0) {
+                row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                box.addView(row);
+            }
+            final int idx = i;
+            boolean sel = (i == 0 && com.sanhe.sv.net.KsApi.category.isEmpty()) || cats[i].equals(com.sanhe.sv.net.KsApi.category);
+            TextView chip = new TextView(this);
+            chip.setText(cats[i]);
+            chip.setGravity(Gravity.CENTER);
+            chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+            chip.setTextColor(sel ? 0xFFFFFFFF : 0xCCFFFFFF);
+            chip.setPadding(0, dp(10), 0, dp(10));
+            GradientDrawable cbg = new GradientDrawable();
+            cbg.setCornerRadius(dp(12));
+            cbg.setColor(sel ? 0xFFFF8200 : 0xFF2A2A30);
+            chip.setBackground(cbg);
+            chip.setClickable(true);
+            chip.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) {
+                dlg.dismiss();
+                wbCatBtn.setText(idx == 0 ? "分类" : cats[idx]);
+                if (pages[cur] != null) pages[cur].setKsCategory(idx == 0 ? "" : cats[idx]);
+            }});
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            lp.setMargins(dp(4), dp(4), dp(4), dp(4));
+            row.addView(chip, lp);
+        }
+        // 补齐最后一行空格，保持 3 列等宽
+        int rem = cats.length % 3;
+        if (rem != 0 && row != null) {
+            for (int i = rem; i < 3; i++) {
+                View sp = new View(this);
+                row.addView(sp, new LinearLayout.LayoutParams(0, 1, 1f));
+            }
+        }
+        dlg.setContentView(box);
+        if (dlg.getWindow() != null) {
+            dlg.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(0x00000000));
+            dlg.getWindow().setLayout((int) (getResources().getDisplayMetrics().widthPixels * 0.86f),
+                    android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
+        }
+        dlg.show();
+    }
+
+
+
+    private void showBiliCategoryMenu() {
+        final String[][] cats = com.sanhe.sv.net.BiliApi.CATEGORIES;
+        final android.app.Dialog dlg = new android.app.Dialog(this);
+        dlg.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(16), dp(18), dp(14));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(0xF21C1C20); bg.setCornerRadius(dp(20));
+        box.setBackground(bg);
+        TextView title = new TextView(this);
+        title.setText("B站分区");
+        title.setTextColor(0xFFFFFFFF);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
+        title.setPadding(dp(2), 0, 0, dp(12));
+        box.addView(title);
+        LinearLayout row = null;
+        for (int i = 0; i < cats.length; i++) {
+            if (i % 3 == 0) {
+                row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                box.addView(row);
+            }
+            final int idx = i;
+            boolean sel = Integer.parseInt(cats[i][1]) == com.sanhe.sv.net.BiliApi.categoryRid;
+            TextView chip = new TextView(this);
+            chip.setText(cats[i][0]);
+            chip.setGravity(Gravity.CENTER);
+            chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+            chip.setTextColor(sel ? 0xFFFFFFFF : 0xCCFFFFFF);
+            chip.setPadding(0, dp(10), 0, dp(10));
+            GradientDrawable cbg = new GradientDrawable();
+            cbg.setCornerRadius(dp(12));
+            cbg.setColor(sel ? 0xFFFF8200 : 0xFF2A2A30);
+            chip.setBackground(cbg);
+            chip.setClickable(true);
+            chip.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) {
+                dlg.dismiss();
+                wbCatBtn.setText(idx == 0 ? "分类" : cats[idx][0]);
+                if (pages[cur] != null) pages[cur].setBiliCategory(Integer.parseInt(cats[idx][1]));
+            }});
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            lp.setMargins(dp(4), dp(4), dp(4), dp(4));
+            row.addView(chip, lp);
+        }
+        // 补齐最后一行空格，保持 3 列等宽
+        int rem = cats.length % 3;
+        if (rem != 0 && row != null) {
+            for (int i = rem; i < 3; i++) {
+                View sp = new View(this);
+                row.addView(sp, new LinearLayout.LayoutParams(0, 1, 1f));
+            }
+        }
+        dlg.setContentView(box);
+        if (dlg.getWindow() != null) {
+            dlg.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(0x00000000));
+            dlg.getWindow().setLayout((int) (getResources().getDisplayMetrics().widthPixels * 0.86f),
+                    android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
+        }
+        dlg.show();
+    }
+
+
+    private String catBtnLabel() {
+        String pf = PLATFORMS[cur];
+        if ("dy".equals(pf)) return com.sanhe.sv.net.DouyinApi.category.isEmpty() ? "分类" : com.sanhe.sv.net.DouyinApi.category;
+        if ("ks".equals(pf)) return com.sanhe.sv.net.KsApi.category.isEmpty() ? "分类" : com.sanhe.sv.net.KsApi.category;
+        if ("bv".equals(pf)) {
+            for (String[] c : com.sanhe.sv.net.BiliApi.CATEGORIES)
+                if (Integer.parseInt(c[1]) == com.sanhe.sv.net.BiliApi.categoryRid && com.sanhe.sv.net.BiliApi.categoryRid > 0) return c[0];
+            return "分类";
+        }
+        for (String[] c : com.sanhe.sv.net.WeiboApi.CATEGORIES)
+            if (c[1].equals(com.sanhe.sv.net.WeiboApi.container)) return c[0];
+        return "分类";
+    }
+
+    private void toast(String s) {
+        try { android.widget.Toast.makeText(this, s, android.widget.Toast.LENGTH_LONG).show(); } catch (Throwable ignored) {}
+    }
+
     private void select(int idx) {
+        final int prev = cur;
         cur = idx;
         ensurePage(idx);
         if (tabSpinner != null) tabSpinner.setVisibility(View.GONE);
         if (tabPaused != null) tabPaused.setVisibility(View.GONE);
+        // v9.4: 源切换用上下滑动动画（和上下滑刷视频一致）：新源槽位在后 -> 新页从下方升起、旧页向上退出；
+        // 槽位在前则反向。旧页先 onHide 暂停，但保留可见播完动画再隐藏。
+        final FeedPage oldPage = (prev != idx && prev >= 0 && prev < TAB_COUNT) ? pages[prev] : null;
+        final FeedPage newPage = pages[idx];
+        final int hostH = host == null ? 0 : host.getHeight();
+        final boolean up = slotOf(idx) > slotOf(prev);
         for (int i = 0; i < TAB_COUNT; i++) {
             boolean on = i == idx;
             if (pages[i] != null) {
                 if (on) { pages[i].setVisibility(View.VISIBLE); pages[i].onShow(); }
-                else { pages[i].onHide(); pages[i].setVisibility(View.GONE); }
+                else {
+                    pages[i].onHide();
+                    if (pages[i] != oldPage || hostH <= 0) pages[i].setVisibility(View.GONE);
+                }
             }
         }
+        if (oldPage != null && newPage != null && hostH > 0) {
+            oldPage.animate().cancel(); newPage.animate().cancel();
+            oldPage.setTranslationY(0f);
+            newPage.setTranslationY(up ? hostH : -hostH);
+            newPage.animate().translationY(0f).setDuration(300L)
+                    .setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f)).start();
+            oldPage.animate().translationY(up ? -hostH : hostH).setDuration(300L)
+                    .setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f))
+                    .withEndAction(new Runnable() { @Override public void run() {
+                        oldPage.setVisibility(View.GONE);
+                        oldPage.setTranslationY(0f);
+                    } }).start();
+        }
         updateSearchVisibility();
+        if (wbCatBtn != null) { wbCatBtn.setVisibility(("x".equals(PLATFORMS[cur])) ? View.GONE : View.VISIBLE); wbCatBtn.setText(catBtnLabel()); wbCatBtn.bringToFront(); }
         refreshDySearchProbe();        // v5.5: 切到小抖时确认抖音登录还是可用的
         // v3.2: old page's onHide() used to clear the shared spinner/pause badges after the new page
         // had set them -> black first screen with no spinner. Re-push the visible page's state now.
@@ -576,10 +916,10 @@ public class MainActivity extends Activity implements FeedPage.Host {
         return 0;
     }
 
-    // v8.8: 底栏只留抖音图标并平移到正中；其余源收进点击抖音弹出的文件夹面板（showSourceMenu）。
-    private float targetTx(int i) { return i == 0 ? -slotDx(slotOf(0)) : 0f; }
-    private float targetAlpha(int i) { return i == 0 ? 1f : 0f; }
-    private float targetScale(int i) { return i == 0 ? ICON_SEL_SCALE : ICON_IDLE_SCALE; }
+    // v9.2: 底栏只显示当前源图标并平移到正中；文件夹里只放其他源，点哪个就和底栏互换位置。
+    private float targetTx(int i) { return i == cur ? -slotDx(slotOf(i)) : 0f; }
+    private float targetAlpha(int i) { return i == cur ? 1f : 0f; }
+    private float targetScale(int i) { return i == cur ? ICON_SEL_SCALE : ICON_IDLE_SCALE; }
 
     /** 槽位相对底栏中心的水平偏移（用于加载圈 / 暂停标记定位到「当前选中」那一格）。 */
     private float slotDx(int slot) { return (slot - (TAB_COUNT - 1) / 2f) * dp(CELL_DP); }
@@ -619,7 +959,11 @@ public class MainActivity extends Activity implements FeedPage.Host {
         final java.util.ArrayList<String> mPf = new java.util.ArrayList<String>();
         final java.util.ArrayList<String> mLabel = new java.util.ArrayList<String>();
         final java.util.ArrayList<Integer> mIcon = new java.util.ArrayList<Integer>();
-        for (int i = 0; i < TAB_COUNT; i++) {
+        // v9.4: 文件夹按固定槽位顺序排（bv,ks,dy,xhs,wb,x），当前源那格空缺——
+        // 例如抖音切小红书后，抖音在文件夹里排第 3 位（它自己的槽位）
+        for (int oi = 0; oi < ORDER.length; oi++) {
+            int i = ORDER[oi];
+            if (i == cur) continue;   // 当前源在底栏，文件夹里不重复显示
             String pf = PLATFORMS[i];
             mPf.add(pf);
             mLabel.add("dy".equals(pf) ? "抖音" : "ks".equals(pf) ? "快手" : "bv".equals(pf) ? "B站"
@@ -755,29 +1099,20 @@ public class MainActivity extends Activity implements FeedPage.Host {
 
     private void animateIcons() {
         if (iconViews[0] == null || bottomIcons == null) return;
-        final float[] fromTx = new float[TAB_COUNT], fromA = new float[TAB_COUNT], fromS = new float[TAB_COUNT], fromR = new float[TAB_COUNT];
-        final float[] toTx = new float[TAB_COUNT], toA = new float[TAB_COUNT], toS = new float[TAB_COUNT], toR = new float[TAB_COUNT];
-        boolean moved = false;
+        // v9.2: 底栏只露当前源图标（切换后新源到正中，旧源进文件夹）
+        for (int i = 0; i < TAB_COUNT; i++) if (iconViews[i] != null)
+            iconViews[i].setVisibility(i == cur ? View.VISIBLE : View.GONE);
+        // v9.5: 图标不再做左右平移动画，状态直接到位；源切换只保留页面上下滑动动画
         for (int i = 0; i < TAB_COUNT; i++) {
-            boolean sel = i == cur;
-            fromTx[i] = iconTx[i]; fromA[i] = iconAlpha[i]; fromS[i] = iconScale[i]; fromR[i] = iconRingA[i];
-            toTx[i] = targetTx(i);       // v8.6: 图标位置固定，切换时只需旧源变暗缩小、新源变亮放大
-            toA[i] = targetAlpha(i);
-            toS[i] = targetScale(i);
-            toR[i] = sel ? 1f : 0f;
-            if (Math.abs(toTx[i] - fromTx[i]) > 0.5f || Math.abs(toA[i] - fromA[i]) > 0.005f || Math.abs(toS[i] - fromS[i]) > 0.002f || Math.abs(toR[i] - fromR[i]) > 0.005f) moved = true;
-        }
-        if (iconAnim != null) { iconAnim.cancel(); iconAnim = null; }
-        if (!moved) { applyIconFrame(0f, fromTx, fromA, fromS, fromR, toTx, toA, toS, toR); return; }
-        iconAnim = android.animation.ValueAnimator.ofFloat(0f, 1f);
-        iconAnim.setDuration(ICON_ANIM_MS);
-        iconAnim.setInterpolator(new android.view.animation.PathInterpolator(0.33f, 0f, 0.2f, 1f));   // ease-in-out
-        iconAnim.addUpdateListener(new android.animation.ValueAnimator.AnimatorUpdateListener() {
-            @Override public void onAnimationUpdate(android.animation.ValueAnimator a) {
-                applyIconFrame(a.getAnimatedFraction(), fromTx, fromA, fromS, fromR, toTx, toA, toS, toR);
+            iconTx[i] = targetTx(i); iconAlpha[i] = targetAlpha(i); iconScale[i] = targetScale(i); iconRingA[i] = i == cur ? 1f : 0f;
+            if (iconViews[i] != null) {
+                iconViews[i].setTranslationX(iconTx[i]);
+                iconViews[i].setAlpha(iconAlpha[i]);
+                iconViews[i].setScaleX(iconScale[i]); iconViews[i].setScaleY(iconScale[i]);
             }
-        });
-        iconAnim.start();
+        }
+        if (tabSpinner != null) tabSpinner.setTranslationX(0f);
+        if (tabPaused != null) tabPaused.setTranslationX(0f);
     }
 
     private void applyIconFrame(float t, float[] fromTx, float[] fromA, float[] fromS, float[] fromR,

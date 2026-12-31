@@ -27,8 +27,15 @@ public final class WeiboApi {
     public static final String UA = "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36";
     public static final String REFERER = "https://m.weibo.cn/";
     public static final String CONTAINER = "102803";   // 首页「推荐」（未登录会被要求登录）
+    public static final String[][] CATEGORIES = {
+        {"热门","102803"},{"榜单","102803_ctg1_8999_-_ctg1_8999_home"},{"同城","102803_2222"},
+        {"社会","102803_ctg1_4188_-_ctg1_4188"},{"科技","102803_ctg1_2088_-_ctg1_2088"},
+        {"明星","102803_ctg1_4288_-_ctg1_4288"},{"电影","102803_ctg1_3288_-_ctg1_3288"},
+        {"音乐","102803_ctg1_5288_-_ctg1_5288"},{"数码","102803_ctg1_5088_-_ctg1_5088"},
+        {"汽车","102803_ctg1_5188_-_ctg1_5188"},{"游戏","102803_ctg1_4888_-_ctg1_4888"}};
     private static final String API = "https://m.weibo.cn/api/container/getIndex?containerid=" + CONTAINER + "&openApp=0";
 
+    public static volatile String container = CONTAINER;   // v12.1: 当前分类 gid
     private String cookie = "";
     private String sinceId = "";
     private int rounds = 0;
@@ -52,7 +59,7 @@ public final class WeiboApi {
         if (cookie.isEmpty()) {
             throw new FeedError("微博推荐流需要登录：点下方「去登录微博」或到 我的 → Cookie → 微博 登录后再来", true);
         }
-        String url = API + (sinceId.isEmpty() ? "" : "&since_id=" + sinceId);
+        String url = "https://m.weibo.cn/api/container/getIndex?containerid=" + container + "&openApp=0" + (sinceId.isEmpty() ? "" : "&since_id=" + sinceId);
         long t0 = android.os.SystemClock.elapsedRealtime();
         Http.Resp r = Http.get(url, headers(cookie));
         long ms = android.os.SystemClock.elapsedRealtime() - t0;

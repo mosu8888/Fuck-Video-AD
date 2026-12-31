@@ -38,9 +38,14 @@ public class BiliApi {
     });
 
     private int fresh = 0;
+    public static volatile int categoryRid = 0;   // v12.8: 分区 rid（0=推荐）
+    public static final String[][] CATEGORIES = {{"推荐","0"},{"动画","1"},{"音乐","3"},{"游戏","4"},{"娱乐","5"},{"科技","36"},{"数码","188"},{"生活","160"},{"美食","211"},{"动物","217"},{"鬼畜","119"},{"时尚","155"},{"影视","181"},{"纪录片","177"},{"电影","23"},{"电视剧","11"}};
+    private int catOffset = 0;
+    private int catRidSeen = -1;
 
     /** One recommendation batch: 12 cards, each resolved to a progressive mp4 url. */
     public List<Item> feed() throws Exception {
+        if (categoryRid > 0) return rankingFeed(categoryRid);
         int idx = fresh++;
         String url = "https://api.bilibili.com/x/web-interface/wbi/index/top/feed/rcmd?web_location=1430650&y_num=4"
                 + "&fresh_type=4&feed_version=V8&fresh_idx=" + idx + "&fresh_idx_1h=" + idx
@@ -102,6 +107,52 @@ public class BiliApi {
             Item it = items.get(i);
             it.playUrl = u;
             out.add(it);
+        }
+        return out;
+    }
+
+    private List<Item> rankingFeed(int rid) throws Exception {
+        if (rid != catRidSeen) { catRidSeen = rid; catOffset = 0; }
+        String url = "https://api.bilibili.com/x/web-interface/ranking/v2?rid=" + rid + "&type=all";
+        Http.Resp r = Http.get(url, Http.map("User-Agent", UA, "Referer", REFERER, "Accept", "application/json"));
+        JSONObject d = new JSONObject(r.body);
+        if (d.optInt("code", -1) != 0) throw new Exception("B站分类返回异常");
+        JSONArray arr = d.optJSONObject("data") == null ? null : d.optJSONObject("data").optJSONArray("list");
+        if (arr == null || arr.length() == 0) return new ArrayList<>();
+        if (catOffset >= arr.length()) catOffset = 0;
+        final List<Item> items = new ArrayList<>();
+        final List<String> bvids = new ArrayList<>();
+        final List<Long> cids = new ArrayList<>();
+        for (int i = catOffset; i < Math.min(arr.length(), catOffset + 12); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o == null) continue;
+            String bvid = o.optString("bvid", "");
+            long cid = o.optLong("cid", 0);
+            if (bvid.isEmpty() || cid <= 0) continue;
+            Item it = new Item();
+            it.platform = "bv"; it.id = bvid; it.title = o.optString("title", "");
+            JSONObject owner = o.optJSONObject("owner");
+            if (owner != null) { it.author = owner.optString("name", ""); it.authorId = "bvmid:" + owner.optLong("mid", 0); it.avatarUrl = owner.optString("face", ""); }
+            it.coverUrl = o.optString("pic", "");
+            JSONObject stat = o.optJSONObject("stat");
+            if (stat != null) it.diggCount = stat.optLong("like", -1);
+            it.commentCount = -1;
+            it.extra = String.valueOf(cid);
+            items.add(it); bvids.add(bvid); cids.add(cid);
+        }
+        catOffset += 12;
+        List<Future<String>> futures = new ArrayList<>();
+        for (int i = 0; i < bvids.size(); i++) {
+            final String bv = bvids.get(i); final long cid = cids.get(i);
+            futures.add(POOL.submit(new Callable<String>() { @Override public String call() { return playUrl(bv, cid); } }));
+        }
+        List<Item> out = new ArrayList<>();
+        for (int i = 0; i < items.size(); i++) {
+            String u = null;
+            try { u = futures.get(i).get(12, TimeUnit.SECONDS); } catch (Throwable ignored) {}
+            if (u == null || u.isEmpty()) continue;
+            items.get(i).playUrl = u;
+            out.add(items.get(i));
         }
         return out;
     }

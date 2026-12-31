@@ -168,9 +168,24 @@ public class DouyinApi {
     private static String enc(String s) throws Exception { return URLEncoder.encode(s, "UTF-8"); }
 
     private int refreshIndex = 0;
+    public static volatile String category = "";   // v12.7: 当前分类关键词（空=推荐）
+    public static final String[] CATEGORIES = {"推荐","游戏","二次元","美食","音乐","知识","影视","体育","旅行","生活","亲子","动物","三农","汽车","美妆穿搭","小剧场","公开课"};
+    private int catOffset = 0;
+    private String catSearchId = "";
+    private String catKw = "";
 
     /** One web tab-feed call returns roughly 2-10 videos. */
     public synchronized List<Item> feed() throws Exception {
+        if (category != null && !category.isEmpty()) {
+            if (!category.equals(catKw)) { catKw = category; catOffset = 0; catSearchId = ""; }
+            SearchResult r = search(category, catOffset, catSearchId);
+            if (r != null && !r.items.isEmpty()) {
+                catOffset += r.items.size();
+                if (r.searchId != null && !r.searchId.isEmpty()) catSearchId = r.searchId;
+                return r.items;
+            }
+            throw new Exception(r != null && r.message != null && !r.message.isEmpty() ? r.message : "抖音分类暂时没有返回视频，稍后再试");
+        }
         // v4.7: if the request made with the cached ttwid / UIFID is refused, re-register the guest pair once
         // and try again (same behaviour as a cold start had before the cache existed).
         for (int attempt = 0; ; attempt++) {

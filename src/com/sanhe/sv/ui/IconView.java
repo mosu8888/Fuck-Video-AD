@@ -11,7 +11,7 @@ import android.view.View;
 
 /** Hand-drawn icons so the APK needs no image resources: heart / broken heart / comment / person. */
 public class IconView extends View {
-    public static final int HEART = 0, POOP = 1, COMMENT = 2, PERSON = 3, PLAY = 4, DOWNLOAD = 5, LIVE = 6, VIDEO = 7, SWITCH = 8;
+    public static final int HEART = 0, POOP = 1, COMMENT = 2, PERSON = 3, PLAY = 4, DOWNLOAD = 5, LIVE = 6, VIDEO = 7, SWITCH = 8, AUTOUP = 9, ROTATE = 10;
     private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
     private int type = HEART;
     private boolean active = false;
@@ -25,7 +25,8 @@ public class IconView extends View {
         // v3.7: 垃圾 uses exactly the same colours as 评论 / 很赞 — plain white normally, the same active red (was orange-red)
         if (type == POOP) { inactiveColor = 0xFFFFFFFF; activeColor = 0xFFFF2D55; }
         if (type == HEART) inactiveColor = 0xFFFFFFFF;                                  // v3.5: same plain white as 评论
-        if (type == COMMENT || type == PERSON || type == DOWNLOAD || type == LIVE || type == VIDEO || type == SWITCH) inactiveColor = 0xFFFFFFFF;
+        if (type == COMMENT || type == PERSON || type == DOWNLOAD || type == LIVE || type == VIDEO || type == SWITCH || type == AUTOUP || type == ROTATE) inactiveColor = 0xFFFFFFFF;
+        if (type == AUTOUP) activeColor = 0xFF2D9CFF;   // v12.3: 自动上滑开启 = 蓝色
     }
 
     public void setActive(boolean a) { if (active != a) { active = a; invalidate(); } }
@@ -165,6 +166,8 @@ public class IconView extends View {
             case LIVE: drawLive(cv, w, h); break;
             case VIDEO: drawVideo(cv, w, h); break;
             case SWITCH: drawSwitch(cv, w, h); break;
+            case AUTOUP: drawAutoUp(cv, w, h); break;
+            case ROTATE: drawRotate(cv, w, h); break;
             default: drawPerson(cv, w, h); break;
         }
     }
@@ -230,6 +233,43 @@ public class IconView extends View {
 
     /** Video camera: rounded body with the lens triangle on the right. */
     /** v5.0: 清晰度切换图标 —— 上下两支反向箭头（⇄）。 */
+    /** v12.3: 自动上滑 = 双层向上箭头。 */
+    private void drawAutoUp(Canvas cv, float w, float h) {
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(w * 0.13f);
+        p.setStrokeCap(Paint.Cap.ROUND);
+        p.setStrokeJoin(Paint.Join.ROUND);
+        Path a = new Path();
+        a.moveTo(w * 0.18f, h * 0.52f); a.lineTo(w * 0.5f, h * 0.20f); a.lineTo(w * 0.82f, h * 0.52f);
+        cv.drawPath(a, p);
+        Path b = new Path();
+        b.moveTo(w * 0.18f, h * 0.84f); b.lineTo(w * 0.5f, h * 0.52f); b.lineTo(w * 0.82f, h * 0.84f);
+        cv.drawPath(b, p);
+        p.setStyle(Paint.Style.FILL);
+    }
+
+    /** v12.4: 横竖屏切换 = 竖手机框 + 右上弯箭头。 */
+    private void drawRotate(Canvas cv, float w, float h) {
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(w * 0.09f);
+        p.setStrokeCap(Paint.Cap.ROUND);
+        p.setStrokeJoin(Paint.Join.ROUND);
+        RectF phone = new RectF(w * 0.30f, h * 0.22f, w * 0.70f, h * 0.88f);
+        cv.drawRoundRect(phone, w * 0.08f, w * 0.08f, p);
+        p.setStyle(Paint.Style.FILL);
+        cv.drawCircle(w * 0.5f, h * 0.79f, w * 0.035f, p);
+        p.setStyle(Paint.Style.STROKE);
+        RectF arc = new RectF(w * 0.18f, h * 0.04f, w * 0.92f, h * 0.62f);
+        cv.drawArc(arc, -95f, 105f, false, p);
+        Path head = new Path();
+        head.moveTo(w * 0.92f, h * 0.30f);
+        head.lineTo(w * 0.80f, h * 0.16f);
+        head.lineTo(w * 0.97f, h * 0.13f);
+        head.close();
+        p.setStyle(Paint.Style.FILL);
+        cv.drawPath(head, p);
+    }
+
     private void drawSwitch(Canvas cv, float w, float h) {
         float t = h * 0.135f;
         // top arrow: shaft left -> right, head on the right

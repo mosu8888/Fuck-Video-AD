@@ -85,6 +85,10 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     private boolean liveMode = false;
     private LinearLayout liveCell, downloadCellL, commentCellL;
     private IconView liveIcon;
+    private IconView autoIcon;
+    private LinearLayout autoCell;   // v12.3: 自动上滑开关
+    private boolean autoSwipe = false;
+    private String lastAutoKey = "";
     private TextView liveLabel;
     // v3.4: live-room info split out of the title — viewer count above 很赞 (right column), quality above 看直播/看视频 (left column)
     private TextView liveCountView, liveQualityView;
@@ -200,7 +204,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     private static final long FAST_TIER_TIMEOUT_MS = 3500L;   // v8.3: 未缓存直连时首档 3.5 s 没出帧就换下一档（原来是干等 10 s）
     private Runnable prefetchGateTask;
     // v4.0: 10 s load timeout report (one error_*.txt per load attempt, only when the first frame never arrived)
-    private static final long LOAD_TIMEOUT_MS = 10000L;
+    private static final long LOAD_TIMEOUT_MS = 4000L;   // v12.9: 首档没出帧 4s 就换档，不再等 10s
     private Runnable loadTimeoutTask;
     private boolean loadTimeoutLogged = false;
     // v6.2: 直播加载失败后的明确提示（不再无限转圈）——失败的是哪间房 / 原因 / 已尝试档位
@@ -355,6 +359,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             src = new FeedManager.Source() { @Override public List<Item> rawBatch() throws Exception {
                 // v5.0: 登录后优先用隐藏 WebView 打开已登录的抖音推荐页，截获页面自己签名的 tab/feed 响应
                 //（跟账号兴趣相关）；截不到/超时就退回下面的通用 tab/feed，并写日志。
+                if (!com.sanhe.sv.net.DouyinApi.category.isEmpty()) return api.feed();
                 if (com.sanhe.sv.net.DouyinWebFeed.usable()) {
                     // v5.4: 网页截获要是没抓住，之前要空等 14 s 才退回通用接口（日志里首条 15 s 就是这么来的）。
                     // 现在只给网页截获 2.5 s 的优先窗口：截到就用（跟着账号兴趣走）；没截到先用通用 tab/feed 起播，
@@ -421,13 +426,14 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         } else if ("wb".equals(platform)) {
             // v6.2: 微博 —— 直连带 Cookie 请求 m.weibo.cn 推荐容器；直连没拿到就退回隐藏 WebView 截 m.weibo.cn 自己的响应
             final com.sanhe.sv.net.WeiboApi api = new com.sanhe.sv.net.WeiboApi();
+            api.setCookie(com.sanhe.sv.auth.Cookies.header("wb"));
             src = new FeedManager.Source() { @Override public List<Item> rawBatch() throws Exception {
                 Exception first = null;
                 List<Item> got = null;
                 try { got = api.feed(); } catch (Exception e) { first = e; }
                 if (got != null && !got.isEmpty()) return got;
                 if (com.sanhe.sv.net.WeiboWebFeed.usable()) {
-                    String body = com.sanhe.sv.net.WeiboWebFeed.nextFeedJson(first == null ? 9000L : 4000L);
+                    String body = com.sanhe.sv.net.WeiboWebFeed.nextFeedJson(12000L);
                     if (body != null) {
                         List<Item> w = com.sanhe.sv.net.WeiboApi.parseWebBody(body);
                         if (!w.isEmpty()) return w;
@@ -1049,6 +1055,11 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         leftBar = new LinearLayout(c);
         leftBar.setOrientation(LinearLayout.VERTICAL);
         leftBar.setGravity(Gravity.CENTER_HORIZONTAL);
+        // v12.3: 自动上滑按钮在看直播上方，状态持久化
+        autoSwipe = c.getSharedPreferences("ui", Context.MODE_PRIVATE).getBoolean("auto_swipe", false);
+        autoIcon = addCell(leftBar, IconView.AUTOUP, "自动滑", new OnClickListener() { @Override public void onClick(View v) { toggleAutoSwipe(); } });
+        autoIcon.setActive(autoSwipe);
+        autoCell = (LinearLayout) autoIcon.getParent();
         if (liveTab) {
             // v5.5: 清晰度「切换」按钮 = 左列最上面一格，紧贴在 看直播/看视频 正上方；图标（原切换双箭头）+ 文字「切换」
             // 的尺寸 / 颜色 / 阴影和 看直播/看视频 那格完全一样（同一个 addCell 规格），同宽同框；只有直播多档清晰度时才显示。
@@ -1274,10 +1285,8 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         rb.setColor(0xB31A1A1E);
         rb.setStroke(Math.max(1, dp(1)), 0x40FFFFFF);
         rotateBtn.setBackground(rb);
-        rotateIco = new ImageView(c);
-        rotateIco.setImageResource(com.sanhe.sv.R.drawable.ic_rotate_screen);
-        rotateIco.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        rotateBtn.addView(rotateIco, new LinearLayout.LayoutParams(dp(24), dp(24)));
+        IconView rotateIcon = new IconView(c, IconView.ROTATE);
+        rotateBtn.addView(rotateIcon, new LinearLayout.LayoutParams(dp(26), dp(26)));
         rotateBtn.setVisibility(GONE);
         rotateBtn.setOnClickListener(new OnClickListener() { @Override public void onClick(View v) {
             manualLand = !manualLand;
@@ -1929,6 +1938,11 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
 
     private void setProgress(int pct) {
         if (liveMode) return;
+        // v12.5: 自动上滑用进度兜底（播完回调可能不触发）
+        if (autoSwipe && visible && pct >= 995 && showingKey != null && !showingKey.equals(lastAutoKey) && !animating && !dragging) {
+            lastAutoKey = showingKey;
+            main.post(new Runnable() { @Override public void run() { if (autoSwipe && visible && !liveMode) goNext(); } });
+        }
         if (pct < 0) pct = 0;
         if (pct > 1000) pct = 1000;
         progressPct = pct;
@@ -2195,6 +2209,38 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     }
 
     /** v3.4 splash: 重试 button -> ask the feed for another batch. */
+    /** v12.1: 微博切分类：换容器、清网页缓存队列、清空重拉。 */
+    public void setKsCategory(String kw) {
+        com.sanhe.sv.net.KsApi.category = kw;
+        video.pause(); showingKey = null; frameShown = false; buffering = false; videoError = false;
+        if (videoMgr != null) videoMgr.reset();
+        render();
+    }
+
+    public void setBiliCategory(int rid) {
+        com.sanhe.sv.net.BiliApi.categoryRid = rid;
+        video.pause(); showingKey = null; frameShown = false; buffering = false; videoError = false;
+        if (videoMgr != null) videoMgr.reset();
+        render();
+    }
+
+    public void setDouyinCategory(String kw) {
+        com.sanhe.sv.net.DouyinApi.category = kw;
+        video.pause();
+        showingKey = null; frameShown = false; buffering = false; videoError = false;
+        if (videoMgr != null) videoMgr.reset();
+        render();
+    }
+
+    public void setWeiboCategory(String gid) {
+        com.sanhe.sv.net.WeiboApi.container = gid;
+        com.sanhe.sv.net.WeiboWebFeed.reset();
+        video.pause();
+        showingKey = null; frameShown = false; buffering = false; videoError = false;
+        if (videoMgr != null) videoMgr.reset();
+        render();
+    }
+
     public void retryFirstScreen() {
         if (mgr != null && (mgr.error != null || mgr.ended)) mgr.retry();
     }
@@ -2203,7 +2249,15 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     public boolean isLiveMode() { return liveMode; }
 
     /** v3.2: 看直播 <-> 看视频. Swaps the 抖音 tab's queue between the video feed and the live-room feed. */
+    private void toggleAutoSwipe() {
+        autoSwipe = !autoSwipe;
+        getContext().getSharedPreferences("ui", Context.MODE_PRIVATE).edit().putBoolean("auto_swipe", autoSwipe).apply();
+        if (autoIcon != null) autoIcon.setActive(autoSwipe);
+        video.setLooping(!liveMode && !autoSwipe);
+    }
+
     private void toggleLive() {
+        try { com.sanhe.sv.diag.Diag.log("Live", "toggle platform=" + platform + " liveMode=" + liveMode + " mgrNull=" + (liveMgr == null) + " anim=" + animating + " drag=" + dragging); } catch (Throwable ignored) {}
         if (liveMgr == null || animating || dragging) return;
         setLiveMode(!liveMode);
     }
@@ -2229,6 +2283,8 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         dismissQualityMenu();
         render();
         if (visible) {
+            mgr.start();
+            if (mgr.current() == null) mgr.demandMore();   // v12.9: 直播手动队列进门就拉，不再一直加载中
             Item c = mgr.current();
             if (c != null) {
                 likeIcon.setActive(store.isLiked(c.key()));
@@ -2242,6 +2298,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
 
     /** Live-room chrome: no comment / download cells, no progress bar, no prefetch. */
     private void applyLiveChrome() {
+        if (autoCell != null) autoCell.setVisibility(liveMode ? GONE : VISIBLE);
         if (commentCellL != null) commentCellL.setVisibility(liveMode ? GONE : VISIBLE);
         if (downloadCellL != null) downloadCellL.setVisibility(liveMode ? GONE : VISIBLE);
         updateProgressUi();
@@ -3431,7 +3488,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         // v3.5: the link we are about to hand to the player has expired (or is about to): ask for a fresh
         // one first instead of waiting for the 403 to come back as a playback error
         if (!playingCached && partial == null && !refreshing && MediaUrls.isStale(it)) {
-            video.setLooping(!liveMode);
+            video.setLooping(!liveMode && !autoSwipe);
             frameMask.setVisibility(VISIBLE);
             updateZoomUi();
             refreshPrefetch();
@@ -3450,7 +3507,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         } else {
             first = urlCandidates.isEmpty() ? it.playUrl : urlCandidates.get(0);
         }
-        video.setLooping(!liveMode);                // v3.3: live rooms stop at the end instead of looping a stale buffer
+        video.setLooping(!liveMode && !autoSwipe);                // v3.3: live rooms stop at the end instead of looping a stale buffer
         com.sanhe.sv.diag.Diag.log("Feed", "start " + it.platform + " key=" + showingKey + " cached=" + (cached != null) + " partial=" + (partial != null) + " live=" + liveMode);
         if (partial != null) { try { com.sanhe.sv.diag.Diag.dlog(platform, "play", "partial stream key=" + showingKey); } catch (Throwable ignored) {} }
         lastHandedUrl = first;
@@ -4326,8 +4383,8 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             playOverlay.setPivotX(dp(42)); playOverlay.setPivotY(dp(42));
             playOverlay.setVisibility(VISIBLE);
             playOverlay.setAlpha(0f);
-            playOverlay.setScaleX(0.55f); playOverlay.setScaleY(0.55f);
-            playOverlay.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(240L)
+            playOverlay.setScaleX(0.35f); playOverlay.setScaleY(0.35f); playOverlay.setRotation(-18f);
+            playOverlay.animate().alpha(1f).scaleX(1f).scaleY(1f).rotation(0f).setDuration(320L)
                     .setInterpolator(new OvershootInterpolator(1.9f)).start();
             com.sanhe.sv.diag.Diag.dlog("play", "badge", "in " + platform + " hostSlot=" + (host != null && host.showsLoadingInIconBar() && !landscapeNow) + " land=" + landscapeNow);
         } catch (Throwable ignored) {}
@@ -4340,7 +4397,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             playOverlay.animate().cancel();
             playOverlay.setPivotX(dp(42)); playOverlay.setPivotY(dp(42));
             if (playOverlay.getVisibility() != VISIBLE) { hidePlayBadgeNow(); return; }
-            playOverlay.animate().alpha(0f).scaleX(0.6f).scaleY(0.6f).setDuration(170L)
+            playOverlay.animate().alpha(0f).scaleX(1.45f).scaleY(1.45f).rotation(12f).setDuration(260L)
                     .setInterpolator(new android.view.animation.AccelerateInterpolator(1.6f))
                     .withEndAction(new Runnable() { @Override public void run() {
                         if (!playBadgeShown && playOverlay != null) hidePlayBadgeNow();

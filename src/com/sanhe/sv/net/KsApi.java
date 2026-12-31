@@ -83,8 +83,22 @@ public class KsApi {
         return r.body;
     }
 
+    public static volatile String category = "";
+    public static final String[] CATEGORIES = {"推荐","搞笑","美食","游戏","音乐","舞蹈","影视","体育","旅行","生活","萌宠","汽车","美妆","三农","手工"};
+    private String catPcursor = "";
+    private String catKw = "";
+
     /** Fetches one recommendation batch (about 20 videos). */
     public List<Item> feed() throws Exception {
+        if (category != null && !category.isEmpty()) {
+            if (!category.equals(catKw)) { catKw = category; catPcursor = ""; }
+            SearchPage sp = search(category, catPcursor);
+            if (sp != null && sp.items != null && !sp.items.isEmpty()) {
+                catPcursor = sp.pcursor == null ? "" : sp.pcursor;
+                return sp.items;
+            }
+            throw new Exception("快手分类暂时没有返回视频，稍后再试");
+        }
         String body = gql("visionNewRecoFeed", "{\"page\":\"pc\"}", FEED_QUERY);
         JSONObject d = new JSONObject(body);
         JSONObject rec = d.optJSONObject("data") == null ? null : d.optJSONObject("data").optJSONObject("visionNewRecoFeed");

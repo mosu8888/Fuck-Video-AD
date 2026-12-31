@@ -85,7 +85,7 @@ public final class XhsWebFeed {
     }
 
     /** Injected before the page's own scripts (both into the HTML and on page events) as a safety net. */
-    private static final String HOOK = " (function(){  if(window.__xhsHook)return;window.__xhsHook=true;  function post(k,t){try{XhsBridge.onResponse(k,t);}catch(e){}}  function fail(base,st,code,msg){try{XhsBridge.onFail(String(base),String(st),String(code),String(msg));}catch(e){}}  function dg(m){try{XhsBridge.onDiag(String(m));}catch(e){}}  function want(t){return typeof t==='string'&&t.length>200&&(t.indexOf('\"feeds\"')>=0||t.indexOf('\"notes\"')>=0||t.indexOf('\"note_card\"')>=0);}  dg('hook installed fetch='+(typeof window.fetch)+' xhr='+(typeof XMLHttpRequest)+' webmsxyw='+(typeof window._webmsxyw)+' ua='+(navigator.userAgent||'').length);  try{   var _f=window.fetch;   if(_f){window.fetch=function(){var s=this,a=arguments,u='';try{u=String((a[0]&&a[0].url)||a[0]||'');}catch(e){}    return _f.apply(s,a).then(function(r){try{      var st=r.status,cu=(r&&r.url)||u,cli=String(cu).split('?')[0];      if(cli.indexOf('/api/')>=0)dg('fetch '+cli+' status='+st);      if(r&&r.clone){r.clone().text().then(function(t){if(want(t)){post('feed',t);dg('fetch HIT '+cli+' status='+st+' len='+t.length);}});}    }catch(e){}return r;});};}  }catch(e){dg('hook fetch err '+e);}  try{   var _o=XMLHttpRequest.prototype.open,_s=XMLHttpRequest.prototype.send;   XMLHttpRequest.prototype.open=function(m,u){try{this.__u=String(u).split('?')[0];}catch(e){}return _o.apply(this,arguments);};   XMLHttpRequest.prototype.send=function(){var x=this;try{x.addEventListener('load',function(){try{     if(String(x.__u||'').indexOf('/api/')>=0)dg('xhr '+x.__u+' status='+x.status);     if(x.status===200&&want(x.responseText)){post('feed',x.responseText);dg('xhr HIT '+x.__u+' status=200 len='+x.responseText.length);}   }catch(e){}});}catch(e){}return _s.apply(this,arguments);};  }catch(e){dg('hook xhr err '+e);}  window.__xhsNext=function(){try{var all=document.querySelectorAll('*');for(var i=0;i<all.length;i++){var e=all[i];try{if(e.scrollHeight&&e.clientHeight&&e.scrollHeight>e.clientHeight+60&&e.clientHeight>120){e.scrollTop=e.scrollHeight;try{e.dispatchEvent(new Event('scroll'));}catch(_){}}}catch(_){}}try{window.scrollTo(0,document.body.scrollHeight);window.dispatchEvent(new Event('scroll'));}catch(_){}try{window.dispatchEvent(new WheelEvent('wheel',{deltaY:1200,bubbles:true}));}catch(_){}}catch(e){}};  window.__xhsState=function(){try{    var n=-1,hk=!!window.__xhsHook;    try{var s=window.__INITIAL_STATE__;var arr=(s&&s.note&&s.note.noteData&&s.note.noteData.data&&s.note.noteData.data.notes)||null;n=arr?arr.length:-1;}catch(e){}    dg('state hook='+hk+' notes='+n+' sign='+(typeof window._webmsxyw)+' ready='+document.readyState+' url='+String(location.href).split('?')[0]+' title='+String(document.title||'').substring(0,40));  }catch(e){dg('state err '+e);}};  window.__xhsSelfFetch=function(base){try{    var body={cursor_score:'',num:18,refresh_type:1,note_index:0,unread_begin_note_id:'',unread_end_note_id:'',unread_note_count:0,category:'homefeed_recommend',search_key:'',need_num:8,image_formats:['jpg','webp','avif'],need_filter_image:false};    var path='/api/sns/web/v1/homefeed';    var hs={'Content-Type':'application/json;charset=UTF-8'};    var sign='none';    try{ if(typeof window._webmsxyw==='function'){var r=window._webmsxyw(path,body); if(r&&typeof r==='object'){sign='ok';for(var k in r){try{if(typeof r[k]==='string'||typeof r[k]==='number')hs[k]=String(r[k]);}catch(e){}}}else sign='bad';} }catch(e){sign='err '+e;}    dg('selffetch base='+base+' sign='+sign+' hdrNames='+Object.keys(hs).join(','));    fetch(base+path,{method:'POST',headers:hs,body:JSON.stringify(body),credentials:'include'}).then(function(r){return r.text().then(function(t){      dg('selffetch resp '+base+' status='+r.status+' len='+(t?t.length:0)+' prev='+String(t||'').replace(/\\s+/g,' ').substring(0,100));      if(want(t)){post('feed',t);}else if(t&&t.length<800){try{var j=JSON.parse(t);var c=(j&&j.code!==undefined&&j.code!==null)?j.code:-1;fail(base,r.status,c,String((j&&(j.msg||j.message))||'').substring(0,120));dg('selffetch FAIL base='+base+' status='+r.status+' code='+c);}catch(e2){fail(base,r.status,-99,String(t).substring(0,80));}}    });}).catch(function(e){dg('selffetch fail '+base+' '+e);fail(base,0,-98,String(e).substring(0,80));});  }catch(e){dg('selffetch err '+e);}};  window.__xhsDumpState=function(){try{var s=window.__INITIAL_STATE__;var t='';try{t=s?JSON.stringify(s):'';}catch(e){}try{XhsBridge.onState(t||'');}catch(e){}}catch(e){}};  dg('hook done next='+(typeof window.__xhsNext)+' state='+(typeof window.__xhsState)+' self='+(typeof window.__xhsSelfFetch)+' dump='+(typeof window.__xhsDumpState)); })(); ";
+    private static final String HOOK = " (function(){  if(window.__xhsHook)return;window.__xhsHook=true;  function post(k,t){try{XhsBridge.onResponse(k,t);}catch(e){}}  function fail(base,st,code,msg){try{XhsBridge.onFail(String(base),String(st),String(code),String(msg));}catch(e){}}  function dg(m){try{XhsBridge.onDiag(String(m));}catch(e){}}  function want(t){return typeof t==='string'&&t.length>200&&(t.indexOf('\"feeds\"')>=0||t.indexOf('\"notes\"')>=0||t.indexOf('\"note_card\"')>=0);}  dg('hook installed fetch='+(typeof window.fetch)+' xhr='+(typeof XMLHttpRequest)+' webmsxyw='+(typeof window._webmsxyw)+' ua='+(navigator.userAgent||'').length);  try{   var _f=window.fetch;   if(_f){window.fetch=function(){var s=this,a=arguments,u='';try{u=String((a[0]&&a[0].url)||a[0]||'');}catch(e){}    return _f.apply(s,a).then(function(r){try{      var st=r.status,cu=(r&&r.url)||u,cli=String(cu).split('?')[0];      if(cli.indexOf('/api/')>=0)dg('fetch '+cli+' status='+st);      if(r&&r.clone){r.clone().text().then(function(t){if(want(t)){post('feed',t);dg('fetch HIT '+cli+' status='+st+' len='+t.length);}});}    }catch(e){}return r;});};}  }catch(e){dg('hook fetch err '+e);}  try{   var _o=XMLHttpRequest.prototype.open,_s=XMLHttpRequest.prototype.send;   XMLHttpRequest.prototype.open=function(m,u){try{this.__u=String(u).split('?')[0];}catch(e){}return _o.apply(this,arguments);};   XMLHttpRequest.prototype.send=function(){var x=this;try{x.addEventListener('load',function(){try{     if(String(x.__u||'').indexOf('/api/')>=0)dg('xhr '+x.__u+' status='+x.status);     if(x.status===200&&want(x.responseText)){post('feed',x.responseText);dg('xhr HIT '+x.__u+' status=200 len='+x.responseText.length);}   }catch(e){}});}catch(e){}return _s.apply(this,arguments);};  }catch(e){dg('hook xhr err '+e);}  window.__xhsNext=function(){try{var all=document.querySelectorAll('*');for(var i=0;i<all.length;i++){var e=all[i];try{if(e.scrollHeight&&e.clientHeight&&e.scrollHeight>e.clientHeight+60&&e.clientHeight>120){e.scrollTop=e.scrollHeight;try{e.dispatchEvent(new Event('scroll'));}catch(_){}}}catch(_){}}try{window.scrollTo(0,document.body.scrollHeight);window.dispatchEvent(new Event('scroll'));}catch(_){}try{window.dispatchEvent(new WheelEvent('wheel',{deltaY:1200,bubbles:true}));}catch(_){}}catch(e){}};  window.__xhsState=function(){try{    var n=-1,hk=!!window.__xhsHook;    try{var s=window.__INITIAL_STATE__;var arr=(s&&s.note&&s.note.noteData&&s.note.noteData.data&&s.note.noteData.data.notes)||null;n=arr?arr.length:-1;}catch(e){}    dg('state hook='+hk+' notes='+n+' sign='+(typeof window._webmsxyw)+' ready='+document.readyState+' url='+String(location.href).split('?')[0]+' title='+String(document.title||'').substring(0,40));  }catch(e){dg('state err '+e);}};  window.__xhsSelfFetch=function(base){try{    var body={cursor_score:'',num:18,refresh_type:1,note_index:0,unread_begin_note_id:'',unread_end_note_id:'',unread_note_count:0,category:'homefeed_recommend',search_key:'',need_num:8,image_formats:['jpg','webp','avif'],need_filter_image:false};    var path='/api/sns/web/v1/homefeed';    var hs={'Content-Type':'application/json;charset=UTF-8'};    var sign='none';    try{ if(typeof window._webmsxyw==='function'){var r=window._webmsxyw(path,body); if(r&&typeof r==='object'){sign='ok';for(var k in r){try{if(typeof r[k]==='string'||typeof r[k]==='number')hs[k]=String(r[k]);}catch(e){}}}else sign='bad';} }catch(e){sign='err '+e;}    dg('selffetch base='+base+' sign='+sign+' hdrNames='+Object.keys(hs).join(','));    fetch(base+path,{method:'POST',headers:hs,body:JSON.stringify(body),credentials:'include'}).then(function(r){return r.text().then(function(t){      dg('selffetch resp '+base+' status='+r.status+' len='+(t?t.length:0)+' prev='+String(t||'').replace(/\\s+/g,' ').substring(0,100));      if(want(t)){post('feed',t);}else if(t&&t.length<800){try{var j=JSON.parse(t);var c=(j&&j.code!==undefined&&j.code!==null)?j.code:-1;fail(base,r.status,c,String((j&&(j.msg||j.message))||'').substring(0,120));dg('selffetch FAIL base='+base+' status='+r.status+' code='+c);}catch(e2){fail(base,r.status,-99,String(t).substring(0,80));}}    });}).catch(function(e){dg('selffetch fail '+base+' '+e);fail(base,0,-98,String(e).substring(0,80));});  }catch(e){dg('selffetch err '+e);}};  window.__xhsSelfSearch=function(kw){try{    var body={keyword:kw,page:1,page_size:20,search_id:'',sort:'general',note_type:0,ext_flags:[],image_formats:['jpg','webp','avif']};    var path='/api/sns/web/v1/search/notes';    var hs={'Content-Type':'application/json;charset=UTF-8'};    var sign='none';    try{ if(typeof window._webmsxyw==='function'){var r=window._webmsxyw(path,body); if(r&&typeof r==='object'){sign='ok';for(var k in r){try{if(typeof r[k]==='string'||typeof r[k]==='number')hs[k]=String(r[k]);}catch(e){}}}else sign='bad';} }catch(e){sign='err '+e;}    dg('selfsearch kw='+kw+' sign='+sign);    fetch('https://edith.xiaohongshu.com'+path,{method:'POST',headers:hs,body:JSON.stringify(body),credentials:'include'}).then(function(r){return r.text().then(function(t){      dg('selfsearch resp status='+r.status+' len='+(t?t.length:0)+' prev='+String(t||'').replace(/\\s+/g,' ').substring(0,140));      if(want(t)){post('feed',t);}    });}).catch(function(e){dg('selfsearch fail '+e);});  }catch(e){dg('selfsearch err '+e);}};  window.__xhsSelfApi=function(name){try{    var path='',body=null,method='POST';    if(name==='category'){path='/api/sns/web/v1/homefeed/category';method='GET';}    else if(name==='dual'){path='/api/sns/web/v1/common/dual_feed?cursor_score=&image_formats=jpg,webp,avif&biz_params=&scene=feature_feed&num=12&refresh_type=1&note_index=0&unread_begin_note_id=&unread_end_note_id=&unread_note_count=0&search_key=&need_num=2';method='GET';}    else if(name==='recommend'){path='/api/sns/web/v1/search/recommend';method='GET';}    else if(name==='notefeed'){path='/api/sns/web/v1/feed';body={source_note_id:'6b10f0fd000000002903db0b',image_formats:['jpg','webp','avif'],extra:{need_body_topic:'1'},xsec_source:'pc_feed',xsec_token:''};}    var hs={'Content-Type':'application/json;charset=UTF-8'};    var sign='none';    try{ if(typeof window._webmsxyw==='function'){var r=window._webmsxyw(path,body||{}); if(r&&typeof r==='object'){sign='ok';for(var k in r){try{if(typeof r[k]==='string'||typeof r[k]==='number')hs[k]=String(r[k]);}catch(e){}}}else sign='bad';} }catch(e){sign='err '+e;}    dg('selfapi '+name+' sign='+sign);    var opt={method:method,headers:hs,credentials:'include'}; if(body)opt.body=JSON.stringify(body);    fetch('https://edith.xiaohongshu.com'+path,opt).then(function(r){return r.text().then(function(t){      dg('selfapi '+name+' resp status='+r.status+' len='+(t?t.length:0)+' prev='+String(t||'').replace(/\\s+/g,' ').substring(0,140));      if(want(t)){post('feed',t);}    });}).catch(function(e){dg('selfapi '+name+' fail '+e);});  }catch(e){dg('selfapi err '+e);}};  window.__xhsDumpState=function(){try{var s=window.__INITIAL_STATE__;var t='';try{t=s?JSON.stringify(s):'';}catch(e){}try{XhsBridge.onState(t||'');}catch(e){}}catch(e){}};  dg('hook done next='+(typeof window.__xhsNext)+' state='+(typeof window.__xhsState)+' self='+(typeof window.__xhsSelfFetch)+' dump='+(typeof window.__xhsDumpState)); })(); ";
 
     private static final class Bridge {
         @JavascriptInterface public void onResponse(String kind, String body) {
@@ -136,6 +136,19 @@ public final class XhsWebFeed {
     /** v6.1: 游客兜底时临时改用另一套 Cookie（匿名 web_session）；null = 用已保存的 Cookie。 */
     public static volatile String cookieOverride = null;
 
+    /**
+     * v9.1: 真游客模式。电脑端未登录能播小红书，靠的是浏览器首次访问时服务器/页面 JS 自己种下的
+     * a1 / webId / gid / web_session 并由页面签名；以前 App 自己编造匿名 cookie 指纹对不上被风控。
+     * 游客模式下隐藏 WebView 不注入任何已保存 cookie、清掉旧的小红书 cookie，让页面走完整游客流程。
+     */
+    public static volatile boolean guestMode = false;
+    private static int guestRetries = 0;
+    /** v9.9: 游客目标页（搜索页/RED频道等不跳登录的入口）；null = 发现页。 */
+    public static volatile String guestTarget = null;
+    /** v10.4: 调试接口模式：category/dual/search/homefeed，null=默认。 */
+    public static volatile String guestApi = null;
+    public static volatile String uaOverride = null;
+
     private static String fieldNames(String ck) {
         try {
             if (ck == null || ck.isEmpty()) return "(none)";
@@ -161,7 +174,7 @@ public final class XhsWebFeed {
                 return null;
             }
             // v5.1: 登录后 cookie 变了 -> 重建隐藏页面，确保新 cookie（尤其 web_session）被带上
-            String nowCk = String.valueOf(Cookies.header(XHS_PF));
+            String nowCk = (guestMode ? "guest:" : "login:") + String.valueOf(Cookies.header(XHS_PF));
             if (!nowCk.equals(cookieFp)) {
                 Diag.log("XhsWeb", "cookie changed, rebuilding hidden page");
                 d("cookie", "changed -> rebuilding hidden page");
@@ -169,8 +182,16 @@ public final class XhsWebFeed {
                 try { if (!ensureWeb(ctx)) return null; } catch (Throwable t) { return null; }
             }
             lastLoginWall = false;
+            guestRetries = 0;
             synchronized (LOCK) { lastFailCode = ""; lastFailMsg = ""; lastFailStatus = 0; apiRejected = false; stateJson = null; }
-            if (!HOME.equals(currentUrl) || loginRedirect) { d("feed", "openTarget " + HOME + " (currentUrl=" + currentUrl + " loginRedirect=" + loginRedirect + ")"); openTarget(HOME); }
+            if (!guestMode && (!HOME.equals(currentUrl) || loginRedirect)) { d("feed", "openTarget " + HOME + " (currentUrl=" + currentUrl + " loginRedirect=" + loginRedirect + ")"); openTarget(HOME); }
+            if (guestMode && loginRedirect && captured.isEmpty()) {
+                // 游客被跳登录墙：重新预热一轮（清 cookie -> 首页 -> 发现页）
+                d("feed", "guest login wall -> rewarm");
+                loginRedirect = false;
+                resetAndWait();
+                try { if (!ensureWeb(ctx)) return null; } catch (Throwable t) { return null; }
+            }
             long start = SystemClock.uptimeMillis();
             long deadline = start + timeoutMs;
             long lastNudge = 0;
@@ -183,6 +204,19 @@ public final class XhsWebFeed {
                         served++;
                         d("feed", "got body len=" + body.length() + " after=" + (SystemClock.uptimeMillis() - start) + "ms");
                         return body;
+                    }
+                    if (loginRedirect && guestMode && guestRetries < 2) {
+                        // v9.7: 登录页本身会种 a1/webId 等 cookie 并调 login/activate 激活游客会话；
+                        // 等它种完再进发现页，而不是一见登录墙就放弃（电脑浏览器就是这样进的）
+                        guestRetries++;
+                        loginRedirect = false;
+                        d("feed", "guest login wall -> wait cookies then explore again retry=" + guestRetries);
+                        Handler h = main;
+                        if (h != null) h.postDelayed(new Runnable() { @Override public void run() {
+                            try { if (web != null) { String tg = guestTarget != null ? guestTarget : HOME; currentUrl = tg; web.loadUrl(tg); } } catch (Throwable ignored) {}
+                        } }, 2500L);
+                        try { LOCK.wait(2600); } catch (InterruptedException e) { break; }
+                        continue;
                     }
                     if (loginRedirect) {
                         lastLoginWall = true;
@@ -215,8 +249,10 @@ public final class XhsWebFeed {
                     // v6.0: 页面加载好就问一次 __INITIAL_STATE__（JSON.stringify，原生解析更可靠）
                     if (!askedState && now - start > 2600L) { askedState = true; js("window.__xhsState&&window.__xhsState();window.__xhsDumpState&&window.__xhsDumpState();"); }
                     // v5.5: 页面自己没发 homefeed 时，用页面里的签名函数主动补发（先 edith，再同域 www；edith 已明确拒绝就不再试 www）
-                    if (!sf1 && now - start > 3200L) { sf1 = true; js("window.__xhsSelfFetch&&window.__xhsSelfFetch('https://edith.xiaohongshu.com');"); }
-                    if (!sf2 && !apiRejected && now - start > 5600L) { sf2 = true; js("window.__xhsSelfFetch&&window.__xhsSelfFetch('https://www.xiaohongshu.com');"); }
+                    boolean searchMode = guestTarget != null && guestTarget.contains("search_result");
+                    String apiMode = guestApi;
+                    if (!sf1 && now - start > 3200L) { sf1 = true; if (apiMode != null) js("window.__xhsSelfApi&&window.__xhsSelfApi('" + apiMode + "');"); else if (searchMode) js("window.__xhsSelfSearch&&window.__xhsSelfSearch('美食');"); else js("window.__xhsSelfFetch&&window.__xhsSelfFetch('https://edith.xiaohongshu.com');"); }
+                    if (!sf2 && !apiRejected && now - start > 5600L) { sf2 = true; if (apiMode != null) js("window.__xhsSelfApi&&window.__xhsSelfApi('" + apiMode + "');"); else if (searchMode) js("window.__xhsSelfSearch&&window.__xhsSelfSearch('旅行');"); else js("window.__xhsSelfFetch&&window.__xhsSelfFetch('https://www.xiaohongshu.com');"); }
                     try { LOCK.wait(200); } catch (InterruptedException e) { break; }
                 }
             }
@@ -378,12 +414,22 @@ public final class XhsWebFeed {
             w.setLayoutParams(new ViewGroup.LayoutParams(1, 1));
             w.setVisibility(android.view.View.INVISIBLE);
             w.addJavascriptInterface(new Bridge(), "XhsBridge");
-            String ck = Cookies.header("xhs");
+            String ck = guestMode ? "" : Cookies.header("xhs");
             int n = 0;
             try {
                 CookieManager cm = CookieManager.getInstance();
                 cm.setAcceptCookie(true);
                 cm.setAcceptThirdPartyCookies(w, true);
+                if (guestMode) {
+                    // 清掉旧的小红书 cookie，让服务器/页面重新种一套真游客 cookie（不动其他平台的）
+                    String[] names = {"a1", "webId", "gid", "web_session", "websectiga", "sec_poison_id", "abRequestId", "xsecappid", "acw_tc", "webBuild"};
+                    for (String nm : names) {
+                        String exp = nm + "=; domain=.xiaohongshu.com; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT";
+                        cm.setCookie("https://www.xiaohongshu.com/", exp);
+                        cm.setCookie("https://edith.xiaohongshu.com/", exp);
+                    }
+                    d("web", "guest mode: cleared old xhs cookies, page will set its own");
+                }
                 for (Map.Entry<String, String> e : Cookies.parse(ck).entrySet()) {
                     // v5.1: 必须带 domain=.xiaohongshu.com —— 只写 host cookie 时，页面发往 edith.xiaohongshu.com 的
                     // homefeed 请求不带登录态，页面就会把 /explore 跳到登录页（日志里 captured=0 的直接原因）。
@@ -398,7 +444,7 @@ public final class XhsWebFeed {
             d("web", "create hidden WebView ua=" + Cookies.UA_DESKTOP + " home=" + HOME + " cookieFields=" + n + " names=" + fieldNames(ck) + " realLogin=" + hasRealLogin() + " a1=" + Cookies.parse(ck).containsKey("a1"));
             logDns("www.xiaohongshu.com");
             logDns("edith.xiaohongshu.com");
-            cookieFp = String.valueOf(Cookies.header(XHS_PF));
+            cookieFp = (guestMode ? "guest:" : "login:") + String.valueOf(Cookies.header(XHS_PF));
             loginRedirect = false;
             lastUrl = "";
             pageError = "";
@@ -448,6 +494,14 @@ public final class XhsWebFeed {
                     } catch (Throwable ignored) {}
                     try { v.evaluateJavascript("window.__xhsState&&window.__xhsState();window.__xhsDumpState&&window.__xhsDumpState();", null); } catch (Throwable ignored) {}
                     if (!login) {
+                        // v9.6: 游客预热完成（首页）-> 进发现页
+                        if (guestMode && url != null && (url.equals("https://www.xiaohongshu.com/") || url.equals("https://www.xiaohongshu.com"))) {
+                            d("page", "guest warmup done -> explore");
+                            final WebView fv = v;
+                            v.postDelayed(new Runnable() { @Override public void run() {
+                                try { currentUrl = HOME; fv.loadUrl(HOME); } catch (Throwable ignored) {}
+                            } }, 900L);
+                        }
                         // 已登录的 explore 页面自己会发 homefeed；若还没截到，主动催一次滚动
                         try { v.evaluateJavascript("window.__xhsNext&&window.__xhsNext();", null); } catch (Throwable ignored) {}
                     }
@@ -463,7 +517,10 @@ public final class XhsWebFeed {
                         } else if (host.indexOf("xiaohongshu") >= 0 && reqLogBudget > 0) {
                             reqLogBudget--; d("req", req.getMethod() + " " + host + path);
                         }
-                        if (req.isForMainFrame() && "GET".equalsIgnoreCase(req.getMethod())
+                        // v9.3: 游客模式不拦截主文档 —— 我们自己取 HTML 再喂给 WebView 会丢掉服务器的 Set-Cookie，
+                        // 页面没有 a1/web_session，homefeed 返回 -101 无登录信息随后跳登录墙（v9.1 日志实测）。
+                        // 让 WebView 直接加载，cookie 正常种下；钩子靠 onPageStarted 注入，另有 state/selfFetch 兜底。
+                        if (!guestMode && req.isForMainFrame() && "GET".equalsIgnoreCase(req.getMethod())
                                 && "www.xiaohongshu.com".equals(host) && (path.equals("/explore") || path.equals("/"))) {
                             WebResourceResponse r = injectMainFrame(u);
                             if (r != null) return r;
@@ -489,8 +546,10 @@ public final class XhsWebFeed {
                 }
             });
             web = w;
-            currentUrl = HOME;
-            try { w.loadUrl(HOME); } catch (Throwable t) { Diag.log("XhsWeb", "loadUrl " + t); d("web", "loadUrl failed " + t); }
+            // v9.6: 游客先开首页预热（服务器/JS 种 a1/gid/webId），再进发现页；直开 /explore 会被 302 到登录页
+            final String startUrl = guestMode ? (guestTarget != null ? guestTarget : "https://www.xiaohongshu.com/") : HOME;
+            currentUrl = startUrl;
+            try { w.loadUrl(startUrl); } catch (Throwable t) { Diag.log("XhsWeb", "loadUrl " + t); d("web", "loadUrl failed " + t); }
             Diag.log("XhsWeb", "webview started");
             d("web", "loadUrl " + HOME);
             return true;
@@ -515,6 +574,9 @@ public final class XhsWebFeed {
      * v5.5: 用本机保存的 cookie + 电脑 UA GET 一个 xiaohongshu 页面，手动跟 3 次跳转。
      * 永不抛异常：失败时 hr.error 有原因，hr.code=0。
      */
+    // v9.1: fetchExplore 的 cookie 罐：把服务器 Set-Cookie 存下来后续请求带上，像真浏览器一样维持游客会话
+    private static final java.util.LinkedHashMap<String, String> jar = new java.util.LinkedHashMap<>();
+
     public static HtmlResult fetchExplore(String url, int readTimeoutMs) {
         HtmlResult hr = new HtmlResult();
         hr.finalUrl = url == null ? "" : url;
@@ -528,15 +590,45 @@ public final class XhsWebFeed {
                 c.setConnectTimeout(8000);
                 c.setReadTimeout(readTimeoutMs);
                 c.setRequestMethod("GET");
-                c.setRequestProperty("User-Agent", Cookies.UA_DESKTOP);
+                c.setRequestProperty("User-Agent", uaOverride != null ? uaOverride : Cookies.UA_DESKTOP);
                 c.setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
                 c.setRequestProperty("Accept-Language", "zh-CN,zh;q=0.9");
                 c.setRequestProperty("Referer", REFERER);
+                // v11.2: 补齐电脑 Chrome 的 sec-ch-ua 等请求头，模拟真浏览器
+                c.setRequestProperty("sec-ch-ua", "\"Google Chrome\";v=\"159\", \"Not/A)Brand\";v=\"8\", \"Chromium\";v=\"159\"");
+                c.setRequestProperty("sec-ch-ua-mobile", "?0");
+                c.setRequestProperty("sec-ch-ua-platform", "\"Windows\"");
+                c.setRequestProperty("Sec-Fetch-Dest", "document");
+                c.setRequestProperty("Sec-Fetch-Mode", "navigate");
+                c.setRequestProperty("Sec-Fetch-Site", "same-origin");
+                c.setRequestProperty("Sec-Fetch-User", "?1");
+                c.setRequestProperty("Upgrade-Insecure-Requests", "1");
                 String ov = cookieOverride;
                 String ck = ov != null ? ov : Cookies.header("xhs");
+                synchronized (jar) {
+                    if (!jar.isEmpty()) {
+                        StringBuilder sb = new StringBuilder(ck == null ? "" : ck);
+                        for (Map.Entry<String, String> e : jar.entrySet()) {
+                            if (sb.length() > 0) sb.append("; ");
+                            sb.append(e.getKey()).append('=').append(e.getValue());
+                        }
+                        ck = sb.toString();
+                    }
+                }
                 if (ck != null && !ck.isEmpty()) c.setRequestProperty("Cookie", ck);
                 int code = c.getResponseCode();
                 hr.code = code;
+                try {
+                    java.util.List<String> scs = c.getHeaderFields().get("Set-Cookie");
+                    if (scs != null) synchronized (jar) {
+                        for (String sc : scs) {
+                            if (sc == null) continue;
+                            String pair = sc.split(";", 2)[0].trim();
+                            int eq = pair.indexOf('=');
+                            if (eq > 0) jar.put(pair.substring(0, eq).trim(), pair.substring(eq + 1).trim());
+                        }
+                    }
+                } catch (Throwable ignored) {}
                 if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
                     String loc = c.getHeaderField("Location");
                     try { c.disconnect(); } catch (Throwable ignored) {}

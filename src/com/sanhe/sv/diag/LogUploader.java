@@ -40,7 +40,7 @@ import java.util.Locale;
 public final class LogUploader {
     private LogUploader() {}
 
-    public static final String TOPIC = "slide_dbg_k7m2q9x4v1p8";
+    public static final String TOPIC = "shanghua_logs_disabled";   // ntfy 已停用，在线日志走 GhLogUploader
     public static final String NTFY_URL = "https://ntfy.sh/" + TOPIC;
 
     private static final String PREF = Diag.DBG_PREF;
@@ -68,8 +68,9 @@ public final class LogUploader {
 
     /** Turns the uploader on (called from Diag.setDebugEnabled / Diag.install when the switch is on). */
     public static void onEnabled(Context ctx) {
-        // v6.9: 按用户要求停用日志上传（设置页入口已删），日志只写本地 sherror，由电脑 adb 拉取。
+        // v11.1: ntfy 通道助手侧被网络策略拦截且刷屏重试，停用；在线日志走 GhLogUploader（GitHub 私有仓库）。
         if (true) return;
+        // 仍排除 cookie_*，上传前 sanitize 打码。
         if (ctx != null) appCtx = ctx.getApplicationContext();
         synchronized (LOCK) {
             if (enabled) return;
