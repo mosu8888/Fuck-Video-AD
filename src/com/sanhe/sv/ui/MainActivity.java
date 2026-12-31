@@ -160,8 +160,9 @@ public class MainActivity extends Activity implements FeedPage.Host {
             iv.setPadding(dp(3), dp(3), dp(3), dp(3));
             iv.setContentDescription(LABELS[i]);
             iv.setClickable(true);
-            // v8.6: 点哪个源图标就直接切到哪个源（旧源 onHide 暂停，新源 onShow 起播）；不再需要文件夹按钮
+            // v8.8: 底栏只留抖音图标，点它打开文件夹面板选源；其余源图标收进面板（底栏隐藏）
             iv.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) {
+                if (idx == 0) { showSourceMenu(); return; }
                 if (idx != cur) {
                     try { com.sanhe.sv.diag.Diag.log("Main", "tabIcon -> " + LABELS[idx]); } catch (Throwable ignored) {}
                     select(idx);
@@ -174,7 +175,8 @@ public class MainActivity extends Activity implements FeedPage.Host {
                     if (p != null && p.getVisibility() == View.VISIBLE) p.onSwipeForward(e);
                 }
             }));
-            // v8.6: 每个源图标在底栏里各占固定一格（按 ORDER 顺序排），全部显示、直接可点
+            // v8.8: 底栏只显示抖音图标（居中），其余源图标隐藏、收进点击抖音弹出的文件夹面板
+            if (i != 0) iv.setVisibility(View.GONE);
             FrameLayout.LayoutParams ilp = new FrameLayout.LayoutParams(dp(ICON_DP), dp(ICON_DP), Gravity.START | Gravity.CENTER_VERTICAL);
             ilp.leftMargin = dp(CELL_DP * slotOf(i) + (CELL_DP - ICON_DP) / 2f);
             iconSlot.addView(iv, ilp);
@@ -211,7 +213,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
         FrameLayout.LayoutParams splp = new FrameLayout.LayoutParams(dp(ICON_DP), dp(ICON_DP), Gravity.CENTER);
         iconSlot.addView(tabSpinner, splp);
         // v4.8: with four tabs the selected icon sits in slot 1 (half a cell left of the bar centre)
-        tabSpinner.setTranslationX(slotDx(slotOf(cur)));   // v6.5: 加载圈跟着「当前选中」那一格（固定槽位）
+        tabSpinner.setTranslationX(0f);   // v8.8: 加载圈贴居中的抖音图标
 
         // v3.0: pause mark on the same selected-icon slot (dark translucent disc + two white bars)
         tabPaused = new PauseBadge(this);
@@ -219,7 +221,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
         tabPaused.setVisibility(View.GONE);
         FrameLayout.LayoutParams pplp = new FrameLayout.LayoutParams(dp(ICON_DP), dp(ICON_DP), Gravity.CENTER);
         iconSlot.addView(tabPaused, pplp);
-        tabPaused.setTranslationX(slotDx(slotOf(cur)));
+        tabPaused.setTranslationX(0f);   // v8.8: 暂停标记贴居中的抖音图标
 
         // v8.0: 去掉「视频源」按钮（连同上方切换图标）；点居中的当前源图标本身就打开视频源面板（见上）。
         // v8.0: 底栏 = 「下载」+ 当前源图标（居中）+「我的」三者作为一个整体水平居中。
@@ -574,10 +576,10 @@ public class MainActivity extends Activity implements FeedPage.Host {
         return 0;
     }
 
-    // v8.6: 底栏 = 一排全部源图标（直接点图标切换）。图标各自在固定格里，不需要平移；只靠亮度/放大突出当前源。
-    private float targetTx(int i) { return 0f; }
-    private float targetAlpha(int i) { return i == cur ? 1f : ICON_IDLE_ALPHA; }
-    private float targetScale(int i) { return i == cur ? ICON_SEL_SCALE : ICON_IDLE_SCALE; }
+    // v8.8: 底栏只留抖音图标并平移到正中；其余源收进点击抖音弹出的文件夹面板（showSourceMenu）。
+    private float targetTx(int i) { return i == 0 ? -slotDx(slotOf(0)) : 0f; }
+    private float targetAlpha(int i) { return i == 0 ? 1f : 0f; }
+    private float targetScale(int i) { return i == 0 ? ICON_SEL_SCALE : ICON_IDLE_SCALE; }
 
     /** 槽位相对底栏中心的水平偏移（用于加载圈 / 暂停标记定位到「当前选中」那一格）。 */
     private float slotDx(int slot) { return (slot - (TAB_COUNT - 1) / 2f) * dp(CELL_DP); }
@@ -799,7 +801,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
             if (iconRings[i] != null) iconRings[i].setAlpha(Math.max(0, Math.min(255, Math.round(iconRingA[i] * 255))));
         }
         // v6.5: 加载圈 / 暂停标记固定贴在最靠近当前选中格的位置（槽位固定之后不能再写死 slot 1）
-        float curDx = slotDx(slotOf(cur));   // v8.6: 加载圈 / 暂停标记贴在当前选中那一格
+        float curDx = 0f;   // v8.8: 加载圈 / 暂停标记贴居中的抖音图标
         if (tabSpinner != null) tabSpinner.setTranslationX(curDx);
         if (tabPaused != null) tabPaused.setTranslationX(curDx);
     }
