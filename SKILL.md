@@ -6,7 +6,7 @@ description: 「上滑」安卓短视频聚合 App（仓库 mosu8888/Fuck-Video-
 # 上滑 App 开发接手手册（SKILL）
 
 > 仓库：https://github.com/mosu8888/Fuck-Video-AD （public，分支 `main`）
-> 包名：`com.sanhe.sv` ｜ 当前版本：**v8.6**（versionCode 85）｜ 最近提交：`aa4f4f7`（2026-12-31 03:37，Asia/Shanghai）
+> 包名：`com.sanhe.sv` ｜ 当前版本：**v8.7**（versionCode 86）｜ 最近提交：`aa4f4f7`（2026-12-31 03:37，Asia/Shanghai）
 > 本文件是项目的「长期记忆」：需求口径以这里为准，改代码前先核对「用户偏好与界面规格」和「不要做的事」。
 
 ---
@@ -80,7 +80,8 @@ description: 「上滑」安卓短视频聚合 App（仓库 mosu8888/Fuck-Video-
 | 签名 keystore | `/tmp/build/debug.keystore`（不存在时脚本自动生成；**绝不提交**） |
 
 > **2026-12-31 新环境（已实测编出 v8.6 APK）**：原 `/tmp/tools` 环境已不存在，`sdkmanager` 过不了代理，改直下组件包。持久路径：JDK 17 在 `~/workspace/tools/jdk`，SDK 在 `~/workspace/tools/sdk`（platforms/android-34、build-tools/34.0.0、platform-tools），ECJ 在 `~/workspace/tools/dl/ecj.jar`，构建脚本 `~/workspace/tools/build-fva.sh`（等价于 `build.sh` 但路径指向新环境，产物 `~/workspace/tools/build/final.apk`）。
-"> **签名警告（2026-12-31 已核实）**：旧 keystore 找不回——`C:\Users\zhiwen\.android\` 只有 adbkey、没有 debug.keystore，`C:\Android`、桌面、Downloads、文档、D:\software 均无 .keystore/.jks，旧云端沙箱 `/tmp/build/debug.keystore` 已清空。新包签名与手机已装 v8.6 不一致（旧包 `202612311139v86.apk` 证书 SHA256 `f8911bc6…f3d`），**不能覆盖安装**。
+"> **编码铁律（2026-12-31 踩坑）**：ecj 必须带 `-encoding UTF-8`，否则在非 UTF-8 locale 下源码中文全变乱码（v8.6 新签名包实测左右列标签全是 �，v8.7 已修复并验证 dex 无替换字符）。
+> **签名警告（2026-12-31 已核实）**：旧 keystore 找不回——`C:\Users\zhiwen\.android\` 只有 adbkey、没有 debug.keystore，`C:\Android`、桌面、Downloads、文档、D:\software 均无 .keystore/.jks，旧云端沙箱 `/tmp/build/debug.keystore` 已清空。新包签名与手机已装 v8.6 不一致（旧包 `202612311139v86.apk` 证书 SHA256 `f8911bc6…f3d`），**不能覆盖安装**。
 > **根治（已落地）**：固定 keystore `shanghua.keystore`（证书 SHA256 `fbcb6519…0fe`），VM 副本 `~/workspace/tools/shanghua.keystore` + 用户电脑备份 `C:\Users\zhiwen\.android\shanghua.keystore`，**不提交 Git**；构建脚本强制使用它，缺失直接报错，绝不自动生成新钥匙。
 > **安装铁律**：安装前先比对手机已装版本与新 APK 的签名指纹，不一致就停下报告，**绝不自动卸载**。
 > **换签名兜底（用户 2026-12-31 定）**：已装的是 debug 包，可 `adb shell run-as com.sanhe.sv` 把 `shared_prefs` 里的 Cookie/点赞数据备份出来，卸载装新包后再写回去，损失远小于从头来。执行前先确认手机连通与备份完整，再卸载。
@@ -90,7 +91,7 @@ description: 「上滑」安卓短视频聚合 App（仓库 mosu8888/Fuck-Video-
 
 ### 出包步骤（每次发版照做）
 
-1. 改 `AndroidManifest.xml`：`versionName` 小版本 +0.1（当前 `8.6`，下一版 `8.7`），`versionCode` **+1**（当前 `85`，下一版 `86`；注意历史上有跳号，如 7.1 有 66/68 两次、7.5=72 直接跳 7.8=76，不要用公式推算，以 manifest 现值为准 +1）。
+1. 改 `AndroidManifest.xml`：`versionName` 小版本 +0.1（当前 `8.7`，下一版 `8.8`），`versionCode` **+1**（当前 `86`，下一版 `87`；注意历史上有跳号，如 7.1 有 66/68 两次、7.5=72 直接跳 7.8=76，不要用公式推算，以 manifest 现值为准 +1）。
 2. 把最新源码同步到 `/tmp/app`（`AndroidManifest.xml`、`build.sh`、`res/`、`src/`，不带 `.git`），执行 `bash build.sh`，确认输出 `final.apk` 且构建无报错。
 3. 用 `aapt2 dump badging` / `apksigner verify` 核对包名、versionCode、versionName、签名。
 4. 重命名为 **纯数字时间戳 + `v` + 版本号** 的 APK 文件名：时间戳取本机时间 `yyyyMMddHHmm`，版本号取 versionName 去掉小数点（`8.6` → `v86`）。例：`202612310337v86.apk`。

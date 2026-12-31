@@ -8,7 +8,7 @@ rm -rf /tmp/build/gen /tmp/build/classes /tmp/build/dex
 mkdir -p /tmp/build/gen /tmp/build/classes /tmp/build/dex
 $BT/aapt2 compile --dir res -o /tmp/build/res.zip
 $BT/aapt2 link -I $AJ --manifest AndroidManifest.xml -o /tmp/build/base.apk --java /tmp/build/gen /tmp/build/res.zip --min-sdk-version 24 --target-sdk-version 34 --auto-add-overlay
-java -jar /tmp/dl/ecj.jar -8 -nowarn -bootclasspath $AJ -d /tmp/build/classes $(find src /tmp/build/gen -name '*.java')
+java -jar /tmp/dl/ecj.jar -8 -encoding UTF-8 -nowarn -bootclasspath $AJ -d /tmp/build/classes $(find src /tmp/build/gen -name '*.java')
 $BT/d8 --release --min-api 24 --lib $AJ --output /tmp/build/dex $(find /tmp/build/classes -name '*.class')
 cp /tmp/build/base.apk /tmp/build/unsigned.apk
 (cd /tmp/build/dex && zip -q -j /tmp/build/unsigned.apk classes.dex)
