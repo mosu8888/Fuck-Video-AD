@@ -85,6 +85,110 @@ public final class Downloader {
 
     public static synchronized boolean isBusy(Item it) { return it != null && BUSY.contains(it.key()); }
 
+    // ---------------- v16.5: 图片下载 ----------------
+
+    /** 图片下载的忙碌标记（按 url 记，避免和视频的 key 冲突）。 */
+    private static final Set<String> BUSY_IMG = new HashSet<>();
+
+    /** 图文笔记图片的文件名：平台_作者_时间_N.jpg */
+    public static String buildImageName(Item it, int index, int total) {
+        String author = clean(it.author, 14);
+        if (author.isEmpty()) author = "未知作者";
+        String ts = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
+        String suffix = total > 1 ? "_" + (index + 1) : "";
+        return platformName(it.platform) + "_" + author + "_" + ts + suffix + ".jpg";
+    }
+
+    public static synchronized boolean isImageBusy(String url) {
+        return url != null && BUSY_IMG.contains(url);
+    }
+
+    /** v16.5: 下载一张图片到手机「下载」文件夹。 */
+    public static void downloadImage(final Context ctx, final Item it, final String imageUrl, final String name, final Cb cb) {
+        if (imageUrl == null || imageUrl.isEmpty()) { cb.onError("这张图片没有可下载的地址"); return; }
+        synchronized (Downloader.class) {
+            if (!BUSY_IMG.add(imageUrl)) { cb.onError("这张图片正在下载，请稍候"); return; }
+        }
+        final Context app = ctx.getApplicationContext();
+        new Thread(new Runnable() { @Override public void run() {
+            try {
+                InputStream in = openImage(it, imageUrl);
+                try {
+                    if (Build.VERSION.SDK_INT >= 29) saveImageMediaStore(app, in, name, cb);
+                    else saveImageLegacy(app, in, name, cb);
+                } finally {
+                    try { in.close(); } catch (Exception ignored) {}
+                }
+            } catch (Throwable t) {
+                cb.onError(friendly(t));
+            } finally {
+                synchronized (Downloader.class) { BUSY_IMG.remove(imageUrl); }
+            }
+        } }, "dli-" + it.platform).start();
+    }
+
+    private static InputStream openImage(Item it, String url) throws IOException {
+        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        c.setInstanceFollowRedirects(true);
+        c.setConnectTimeout(15000);
+        c.setReadTimeout(30000);
+        if ("wb".equals(it.platform)) {
+            c.setRequestProperty("User-Agent", com.sanhe.sv.net.WeiboApi.UA);
+            c.setRequestProperty("Referer", com.sanhe.sv.net.WeiboApi.REFERER);
+        } else if ("x".equals(it.platform)) {
+            c.setRequestProperty("User-Agent", com.sanhe.sv.net.XApi.UA);
+            c.setRequestProperty("Referer", com.sanhe.sv.net.XApi.REFERER);
+        } else if ("dy".equals(it.platform)) {
+            c.setRequestProperty("User-Agent", DouyinApi.UA);
+            c.setRequestProperty("Referer", "https://www.douyin.com/");
+        } else if ("xhs".equals(it.platform)) {
+            c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36");
+            c.setRequestProperty("Referer", "https://www.xiaohongshu.com/");
+        } else {
+            c.setRequestProperty("User-Agent", KsApi.UA);
+            c.setRequestProperty("Referer", "https://www.kuaishou.com/");
+        }
+        c.setRequestProperty("Accept", "image/avif,image/webp,image/*,*/*;q=0.8");
+        int code = c.getResponseCode();
+        if (code == 200) return c.getInputStream();
+        c.disconnect();
+        throw new IOException("HTTP " + code);
+    }
+
+    private static void saveImageMediaStore(Context ctx, InputStream in, String name, Cb cb) throws Exception {
+        ContentResolver cr = ctx.getContentResolver();
+        ContentValues v = new ContentValues();
+        v.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
+        v.put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg");
+        v.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+        v.put(MediaStore.MediaColumns.IS_PENDING, 1);
+        Uri uri = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
+        if (uri == null) throw new IOException("无法在下载文件夹里创建文件");
+        try {
+            OutputStream out = cr.openOutputStream(uri);
+            if (out == null) throw new IOException("无法写入下载文件夹");
+            try { copy(in, out); } finally { try { out.close(); } catch (Exception ignored) {} }
+            ContentValues done = new ContentValues();
+            done.put(MediaStore.MediaColumns.IS_PENDING, 0);
+            cr.update(uri, done, null, null);
+        } catch (Exception e) {
+            try { cr.delete(uri, null, null); } catch (Exception ignored) {}
+            throw e;
+        }
+        cb.onDone(name, "手机「下载」文件夹");
+    }
+
+    private static void saveImageLegacy(Context ctx, InputStream in, String name, Cb cb) throws Exception {
+        File dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+        if (!dir.exists() && !dir.mkdirs()) throw new IOException("无法访问下载文件夹");
+        File f = new File(dir, name);
+        if (f.exists()) throw new IOException("同名文件已存在");
+        FileOutputStream out = new FileOutputStream(f);
+        try { copy(in, out); } finally { try { out.close(); } catch (Exception ignored) {} }
+        try { MediaScannerConnection.scanFile(ctx, new String[]{f.getAbsolutePath()}, new String[]{"image/jpeg"}, null); } catch (Exception ignored) {}
+        cb.onDone(name, "手机「下载」文件夹");
+    }
+
     public static void download(final Context ctx, final Item it, final Cb cb) {
         if (it == null || it.playUrl == null || it.playUrl.isEmpty()) { cb.onError("这个视频没有可下载的地址"); return; }
         final String key = it.key();
