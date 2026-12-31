@@ -47,6 +47,7 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
     private int videoW = 0, videoH = 0;
     // v6.0: 响度归一 state — one LoudnessEnhancer per audio session, reset on every clip switch
     private android.media.audiofx.LoudnessEnhancer enhancer;
+    private android.media.audiofx.DynamicsProcessing dynProc;   // v15.4: 实时压缩器
     private int audioGen = 0;            // bumped whenever the clip / player changes; stale probe results are dropped
     private int appliedBoostMb = 0;
     private float appliedVolume = 1f;
@@ -343,10 +344,38 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
      *   gain>0（太轻）：LoudnessEnhancer（挂在这个 MediaPlayer 的 audioSessionId 上）提升，并回读 getTargetGain/getEnabled 写日志确认。
      * 同一路音频（gen）只应用一次（pre/cache/async 谁先到谁生效）。
      */
+    // v15.4: DynamicsProcessing 实时压缩+限幅，响的压下去、轻的靠 postGain 抬起来
+    private void startDynProc(MediaPlayer m) {
+        try {
+            if (dynProc != null) { try { dynProc.release(); } catch (Throwable ignored) {} dynProc = null; }
+            android.media.audiofx.DynamicsProcessing.Config cfg =
+                new android.media.audiofx.DynamicsProcessing.Config.Builder(
+                    android.media.audiofx.DynamicsProcessing.VARIANT_FAVOR_TIME_RESOLUTION,
+                    2, false, 0, true, 1, false, 0, true).build();
+            dynProc = new android.media.audiofx.DynamicsProcessing(0, m.getAudioSessionId(), cfg);
+            android.media.audiofx.DynamicsProcessing.Mbc mbc = dynProc.getMbcByChannelIndex(0);
+            android.media.audiofx.DynamicsProcessing.MbcBand band = mbc.getBand(0);
+            band.setEnabled(true); band.setAttackTime(5f); band.setReleaseTime(120f);
+            band.setRatio(4f); band.setThreshold(-24f); band.setKneeWidth(6f);
+            band.setPreGain(0f); band.setPostGain(8f);
+            mbc.setBand(0, band); mbc.setEnabled(true);
+            dynProc.setMbcAllChannelsTo(mbc);
+            android.media.audiofx.DynamicsProcessing.Limiter lim = dynProc.getLimiterByChannelIndex(0);
+            lim.setEnabled(true); lim.setAttackTime(2f); lim.setReleaseTime(80f);
+            lim.setRatio(12f); lim.setThreshold(-3f); lim.setPostGain(0f);
+            dynProc.setLimiterAllChannelsTo(lim);
+            dynProc.setEnabled(true);
+            try { com.sanhe.sv.diag.Diag.log("Audio", "dynProc on=" + dynProc.getEnabled()); } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            try { com.sanhe.sv.diag.Diag.log("Audio", "dynProc err " + t); } catch (Throwable ignored) {}
+        }
+    }
+
     private void applyLoudness(MediaPlayer m, int gen, String u, com.sanhe.sv.media.LoudnessProbe.Result r, String src) {
         if (gen != audioGen) return;
         if (loudAppliedGen == gen) return;
         final String ck = clipKey == null || clipKey.isEmpty() ? u : clipKey;
+        startDynProc(m);
         if (r == null || !r.ok) {
             try { com.sanhe.sv.diag.Diag.dlog("audio", "skip", "key=" + ck + " src=" + src + " note=" + (r == null ? "null" : r.note) + " (保持原音量)"); } catch (Throwable ignored) {}
             return;

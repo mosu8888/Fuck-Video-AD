@@ -11,7 +11,7 @@ import android.view.View;
 
 /** Hand-drawn icons so the APK needs no image resources: heart / broken heart / comment / person. */
 public class IconView extends View {
-    public static final int HEART = 0, POOP = 1, COMMENT = 2, PERSON = 3, PLAY = 4, DOWNLOAD = 5, LIVE = 6, VIDEO = 7, SWITCH = 8, AUTOUP = 9, ROTATE = 10;
+    public static final int HEART = 0, POOP = 1, COMMENT = 2, PERSON = 3, PLAY = 4, DOWNLOAD = 5, LIVE = 6, VIDEO = 7, SWITCH = 8, AUTOUP = 9, ROTATE = 10, CLEAR = 11;
     private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
     private int type = HEART;
     private boolean active = false;
@@ -26,7 +26,8 @@ public class IconView extends View {
         if (type == POOP) { inactiveColor = 0xFFFFFFFF; activeColor = 0xFFFF2D55; }
         if (type == HEART) inactiveColor = 0xFFFFFFFF;                                  // v3.5: same plain white as 评论
         if (type == COMMENT || type == PERSON || type == DOWNLOAD || type == LIVE || type == VIDEO || type == SWITCH || type == AUTOUP || type == ROTATE) inactiveColor = 0xFFFFFFFF;
-        if (type == AUTOUP) activeColor = 0xFF2D9CFF;   // v12.3: 自动上滑开启 = 蓝色
+        if (type == AUTOUP) activeColor = 0xFF2D9CFF;
+        if (type == CLEAR) { inactiveColor = 0xFFFFFFFF; activeColor = 0xFFFFFFFF; }   // v14.2: 清屏保持白色，靠斜线区分   // v12.3: 自动上滑开启 = 蓝色
     }
 
     public void setActive(boolean a) { if (active != a) { active = a; invalidate(); } }
@@ -168,6 +169,7 @@ public class IconView extends View {
             case SWITCH: drawSwitch(cv, w, h); break;
             case AUTOUP: drawAutoUp(cv, w, h); break;
             case ROTATE: drawRotate(cv, w, h); break;
+            case CLEAR: drawClear(cv, w, h); break;
             default: drawPerson(cv, w, h); break;
         }
     }
@@ -249,6 +251,23 @@ public class IconView extends View {
     }
 
     /** v12.4: 横竖屏切换 = 竖手机框 + 右上弯箭头。 */
+    private void drawClear(Canvas cv, float w, float h) {
+        // v13.9: 眼睛加斜线（隐藏界面）
+        float cx = w / 2f, cy = h / 2f, u = Math.min(w, h) / 24f;
+        p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(2f * u);
+        p.setStrokeCap(Paint.Cap.ROUND); p.setStrokeJoin(Paint.Join.ROUND);
+        Path bp = new Path();
+        bp.moveTo(cx - 10f*u, cy);
+        bp.quadTo(cx, cy - 9f*u, cx + 10f*u, cy);
+        bp.quadTo(cx, cy + 9f*u, cx - 10f*u, cy);
+        cv.drawPath(bp, p);
+        p.setStyle(Paint.Style.FILL);
+        cv.drawCircle(cx, cy, 3.2f*u, p);
+        if (!active) {
+            p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(2.4f * u);
+            cv.drawLine(cx - 8f*u, cy + 8f*u, cx + 8f*u, cy - 8f*u, p);
+        }
+    }
     private void drawRotate(Canvas cv, float w, float h) {
         p.setStyle(Paint.Style.STROKE);
         p.setStrokeWidth(w * 0.09f);

@@ -204,7 +204,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     private static final long FAST_TIER_TIMEOUT_MS = 3500L;   // v8.3: 未缓存直连时首档 3.5 s 没出帧就换下一档（原来是干等 10 s）
     private Runnable prefetchGateTask;
     // v4.0: 10 s load timeout report (one error_*.txt per load attempt, only when the first frame never arrived)
-    private static final long LOAD_TIMEOUT_MS = 4000L;   // v12.9: 首档没出帧 4s 就换档，不再等 10s
+    private static final long LOAD_TIMEOUT_MS = 2500L;   // v12.9: 首档没出帧 4s 就换档，不再等 10s
     private Runnable loadTimeoutTask;
     private boolean loadTimeoutLogged = false;
     // v6.2: 直播加载失败后的明确提示（不再无限转圈）——失败的是哪间房 / 原因 / 已尝试档位
@@ -854,8 +854,11 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
                 main.post(new Runnable() { @Override public void run() { if (!landscapeNow) updateReflection(false); applyLayout(); } });   // v8.1: 尺寸出来了才知道是不是横屏视频 -> 刷新「切换横屏」按钮显隐
             }
             @Override public void onCompletion() {
-                // v3.3: a live room ended (host went offline / stream cut): quietly move to the next room
-                if (!liveMode) return;
+                try { com.sanhe.sv.diag.Diag.log("Auto", "completion auto=" + autoSwipe + " live=" + liveMode + " vis=" + visible + " key=" + showingKey); } catch (Throwable ignored) {}
+                if (!liveMode) {
+                    if (autoSwipe && visible) main.post(new Runnable() { @Override public void run() { if (autoSwipe && visible && !liveMode) goNext(); } });
+                    return;
+                }
                 final String keyAtEnd = showingKey;
                 main.post(new Runnable() { @Override public void run() {
                     if (!liveMode || keyAtEnd == null || !keyAtEnd.equals(showingKey) || !visible) return;
@@ -912,7 +915,12 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
                 frameMask.setVisibility(GONE);
                 updateLoadingBadge();
                 if (cover.getVisibility() == VISIBLE) {
-                    cover.postDelayed(new Runnable() { @Override public void run() { if (frameShown) cover.setVisibility(GONE); } }, 120);
+                    // v15.6: 封面淡出到第一帧，避免硬切
+                    cover.animate().cancel();
+                    cover.setAlpha(1f);
+                    cover.animate().alpha(0f).setDuration(320).withEndAction(new Runnable() {
+                        @Override public void run() { cover.setVisibility(GONE); cover.setAlpha(1f); }
+                    }).start();
                 }
                 refreshMoreText();
             }
@@ -1530,8 +1538,8 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
 
         // v2.5 landscape: only the author pill (avatar + name), the title and the bottom strip
         // (progress bar / platform icons) are hidden. The right-hand button column stays.
-        if (!profileMode || showAuthorPill) authorRow.setVisibility(land ? GONE : VISIBLE);   // v5.9: works playback shows the capsule
-        titleView.setVisibility(land || !titleHasText ? GONE : VISIBLE);
+        if (!profileMode || showAuthorPill) authorRow.setVisibility(land || uiHidden ? GONE : VISIBLE);   // v5.9: works playback shows the capsule
+        titleView.setVisibility(land || uiHidden || !titleHasText ? GONE : VISIBLE);
         peekAuthorRow.setVisibility(land ? GONE : VISIBLE);
         peekTitle.setVisibility(land || !peekTitleHasText ? GONE : VISIBLE);
         peekHint.setVisibility(land || !peekHintWanted ? GONE : VISIBLE);
@@ -1582,12 +1590,12 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             rflp.rightMargin = right + dp(4);
             rflp.height = fixedBarH + likeBarH + frameExtra;
             rightFrame.setLayoutParams(rflp);
-            rightFrame.setVisibility(VISIBLE);
+            rightFrame.setVisibility(uiHidden ? GONE : VISIBLE);
         }
         // v2.8: 我的 / 下载 sit at the lower left in portrait only
         int leftColReserve = 0;
         if (leftBar != null) {
-            leftBar.setVisibility(land || profileMode ? GONE : VISIBLE);
+            leftBar.setVisibility(land || profileMode || uiHidden ? GONE : VISIBLE);
             LayoutParams llp = (LayoutParams) leftBar.getLayoutParams();
             llp.bottomMargin = frameExtra > 0 ? 0 : barBottom;
             llp.leftMargin = left + dp(4);
@@ -1939,7 +1947,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     private void setProgress(int pct) {
         if (liveMode) return;
         // v12.5: 自动上滑用进度兜底（播完回调可能不触发）
-        if (autoSwipe && visible && pct >= 995 && showingKey != null && !showingKey.equals(lastAutoKey) && !animating && !dragging) {
+        if (autoSwipe && visible && pct >= 990 && showingKey != null && !showingKey.equals(lastAutoKey) && !animating && !dragging) {
             lastAutoKey = showingKey;
             main.post(new Runnable() { @Override public void run() { if (autoSwipe && visible && !liveMode) goNext(); } });
         }
@@ -2256,6 +2264,24 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         video.setLooping(!liveMode && !autoSwipe);
     }
 
+    private boolean uiHidden = false;
+    public void setUiHidden(boolean hide) {
+        uiHidden = hide;
+        View[] vs = new View[]{leftBar, likeBar, fixedBar, authorRow, titleView, rotateBtn, rightFrame, peekAuthorRow, peekTitle, peekLikeBar};
+        for (View v : vs) {
+            if (v == null) continue;
+            v.animate().cancel();
+            if (hide) {
+                final View fv = v;
+                v.animate().alpha(0f).setDuration(350L).withEndAction(new Runnable() {
+                    @Override public void run() { if (uiHidden) fv.setVisibility(GONE); }
+                }).start();
+            } else {
+                v.setVisibility(VISIBLE);
+                v.animate().alpha(1f).setDuration(350L).start();
+            }
+        }
+    }
     private void toggleLive() {
         try { com.sanhe.sv.diag.Diag.log("Live", "toggle platform=" + platform + " liveMode=" + liveMode + " mgrNull=" + (liveMgr == null) + " anim=" + animating + " drag=" + dragging); } catch (Throwable ignored) {}
         if (liveMgr == null || animating || dragging) return;
@@ -2747,7 +2773,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             video.setStartPositionMs(0);              // v4.7: no leftover seek position
             videoError = false;
             frameMask.setVisibility(VISIBLE);
-            cover.setVisibility(VISIBLE); cover.setImageDrawable(null);
+            cover.animate().cancel(); cover.setAlpha(1f); cover.setVisibility(VISIBLE); cover.setImageDrawable(null);
             likeIcon.setActive(false);
             refreshCounts(null);
             peekLikeBar.setVisibility(INVISIBLE);
@@ -2800,7 +2826,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             video.resetZoom();
             video.setStartPositionMs(0);              // v4.7: no leftover seek position
             frameMask.setVisibility(VISIBLE);
-            cover.setVisibility(VISIBLE); cover.setImageDrawable(null);
+            cover.animate().cancel(); cover.setAlpha(1f); cover.setVisibility(VISIBLE); cover.setImageDrawable(null);
             updateZoomUi();
             stateBox.setVisibility(VISIBLE);
             if (mgr.error != null) {
@@ -3125,7 +3151,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         titleHasText = !blankTitle(v);
         titleExpanded = false;
         titleView.setText(titleHasText ? v : "");
-        titleView.setVisibility(landscapeNow || !titleHasText ? GONE : VISIBLE);
+        titleView.setVisibility(landscapeNow || uiHidden || !titleHasText ? GONE : VISIBLE);
         applyTitleState();
     }
 
@@ -3416,7 +3442,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         // v3.2: live rooms never enter the watched ledger (they are ephemeral, not short videos)
         if (!liveMode) FeedManager.markWatched(store, it);
         if (mgr.index > mgr.maxIndex) mgr.maxIndex = mgr.index;   // v2.6: everything up to here may be revisited by swiping down
-        authorRow.setVisibility((profileMode && !showAuthorPill) || landscapeNow ? GONE : VISIBLE);   // v5.9
+        authorRow.setVisibility((profileMode && !showAuthorPill) || landscapeNow || uiHidden ? GONE : VISIBLE);   // v5.9
         String an = it.author == null || it.author.isEmpty() ? "" : it.author;
         if (liveMode) authorView.setText(an.isEmpty() ? hostName() : an);   // v3.4: just the streamer's name
         else authorView.setText(an.isEmpty() ? "未知作者" : an);
@@ -3764,7 +3790,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         if (likeBar != null) likeBar.setAlpha(1f);
         if (fixedBar != null) fixedBar.setAlpha(1f);
         if (leftBar != null) leftBar.setAlpha(1f);
-        if (rightFrame != null) rightFrame.setAlpha(1f);
+        if (rightFrame != null && !uiHidden) rightFrame.setAlpha(1f);
         if (liveCountView != null) liveCountView.setAlpha(1f);
         if (peekAuthorRow != null) peekAuthorRow.setAlpha(1f);
         if (peekTitle != null) peekTitle.setAlpha(1f);

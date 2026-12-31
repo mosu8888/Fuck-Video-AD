@@ -30,9 +30,9 @@ public class MainActivity extends Activity implements FeedPage.Host {
     // v4.8: fourth tab 小红 (小红书)
     // v6.2: 微博（小博）+ X（小X）接入底栏；小红书由 Cookies.SHOW_XHS 开关控制，默认隐藏
     private static final String[] PLATFORMS = com.sanhe.sv.auth.Cookies.SHOW_XHS
-            ? new String[]{"dy", "ks", "bv", "xhs", "wb", "x"} : new String[]{"dy", "ks", "bv", "wb", "x"};
+            ? new String[]{"dy", "ks", "bv", "xhs", "wb"} : new String[]{"dy", "ks", "bv", "wb"};   // v15.0: 去掉 X 源
     private static final String[] LABELS = com.sanhe.sv.auth.Cookies.SHOW_XHS
-            ? new String[]{"小抖", "小快", "小B", "小红", "小博", "小X"} : new String[]{"小抖", "小快", "小B", "小博", "小X"};
+            ? new String[]{"小抖", "小快", "小B", "小红", "小博"} : new String[]{"小抖", "小快", "小B", "小博"};
     private static final int TAB_COUNT = PLATFORMS.length;
     // v6.3: 底部图标行的显示顺序（只影响图标排列，不影响 PLATFORMS 下标 / 默认 tab / 各平台逻辑）
     // 用户要求：把「抖音」图标和「B站」图标的位置对调，其余图标不动 -> 显示顺序 bv, ks, dy, wb, x(, xhs)
@@ -91,7 +91,10 @@ public class MainActivity extends Activity implements FeedPage.Host {
     private static final boolean FRAMES_TO_BOTTOM = false;   // v3.5: space reserved above the bottom inset (= top edge of the bar frame)
     private FrameLayout host;
     private ImageView searchBtn;
-    private TextView wbCatBtn;   // v12.1: 微博分类按钮（左上角）
+    private TextView wbCatBtn;
+    private IconView clearBtn;
+    private LinearLayout clearCell;
+    private boolean clearScreen = false;   // v12.1: 微博分类按钮（左上角）
     private FrameLayout rootView;
     // v3.4 launch screen over the feed until the first clip is actually ready
     private SplashView splash;
@@ -148,8 +151,8 @@ public class MainActivity extends Activity implements FeedPage.Host {
         iconSlot.setClipToPadding(false);
         // v8.2: 底栏只留居中的当前源图标，去掉外面的白细框
         final int[] iconRes = com.sanhe.sv.auth.Cookies.SHOW_XHS
-                ? new int[]{R.drawable.ic_tab_douyin, R.drawable.ic_tab_kuaishou, R.drawable.ic_tab_bilibili, R.drawable.ic_tab_xiaohongshu, R.drawable.ic_tab_weibo, R.drawable.ic_tab_x}
-                : new int[]{R.drawable.ic_tab_douyin, R.drawable.ic_tab_kuaishou, R.drawable.ic_tab_bilibili, R.drawable.ic_tab_weibo, R.drawable.ic_tab_x};
+                ? new int[]{R.drawable.ic_tab_douyin, R.drawable.ic_tab_kuaishou, R.drawable.ic_tab_bilibili, R.drawable.ic_tab_xiaohongshu, R.drawable.ic_tab_weibo}
+                : new int[]{R.drawable.ic_tab_douyin, R.drawable.ic_tab_kuaishou, R.drawable.ic_tab_bilibili, R.drawable.ic_tab_weibo};
         // v3.5: three identical 46dp squares on one baseline (vertically centred in the 58dp bar), the
         // selected one gets a white ring drawn 4dp outside its square (same square size, never scaled).
         // v8.2: 底栏只留图标，白圈也去掉（ringViews / iconRings 全为 null）
@@ -303,6 +306,36 @@ public class MainActivity extends Activity implements FeedPage.Host {
         clp.leftMargin = dp(10); clp.topMargin = dp(44);   // v12.5: 与博主头像胶囊水平对齐
         root.addView(wbCatBtn, clp);
         wbCatBtn.setVisibility(View.GONE);
+
+        // v13.5: 清屏按钮在当前源图标右侧，点后只留源图标和清扫图标，其余淡出
+        clearBtn = new IconView(this, IconView.CLEAR);
+        clearCell = new LinearLayout(this);
+        clearCell.setOrientation(LinearLayout.VERTICAL);
+        clearCell.setGravity(Gravity.CENTER_HORIZONTAL);
+        clearCell.setContentDescription("清屏");
+        clearCell.setClickable(true);
+        clearCell.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { toggleClearScreen(); } });
+        clearCell.addView(clearBtn, new LinearLayout.LayoutParams(dp(40), dp(40)));
+        TextView clearLabel = new TextView(this);
+        clearLabel.setText("清屏");
+        clearLabel.setTextColor(0xFFFFFFFF);
+        clearLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        clearLabel.setGravity(Gravity.CENTER);
+        clearLabel.setShadowLayer(dp(2f), 0f, dp(1), 0xF0000000);
+        clearCell.addView(clearLabel);
+        FrameLayout.LayoutParams xlp = new FrameLayout.LayoutParams(dp(48), FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        xlp.leftMargin = dp(60); xlp.bottomMargin = dp(34);
+        root.addView(clearCell, xlp);
+        if (getSharedPreferences("ui", MODE_PRIVATE).getBoolean("clear_screen", false)) {
+            clearScreen = true;
+            if (clearBtn != null) clearBtn.setActive(true);
+            // 页面建好后应用清屏（post 等 ensurePage）
+            root.post(new Runnable() { @Override public void run() {
+                if (pages[cur] != null) pages[cur].setUiHidden(true);
+                if (wbCatBtn != null) wbCatBtn.setVisibility(View.GONE);
+                if (searchBtn != null) searchBtn.setVisibility(View.GONE);
+            } });
+        }
 
         // v4.0: only the first tab is built before the launch screen goes up; 小快 / 小B are created
         // right after it slides away (and on demand when tapped) so startup does not wait for them.
@@ -525,11 +558,11 @@ public class MainActivity extends Activity implements FeedPage.Host {
     @Override public boolean showsLoadingInIconBar() { return true; }
 
     @Override public void onLoadingState(boolean loading) {
-        if (tabSpinner != null) tabSpinner.setVisibility(loading ? View.VISIBLE : View.GONE);
+        if (tabSpinner != null) { tabSpinner.setVisibility(loading ? View.VISIBLE : View.GONE); if (loading) tabSpinner.bringToFront(); }
     }
 
     @Override public void onPausedState(boolean paused) {
-        if (tabPaused != null) tabPaused.setVisibility(paused ? View.VISIBLE : View.GONE);
+        if (tabPaused != null) { tabPaused.setVisibility(paused ? View.VISIBLE : View.GONE); if (paused) tabPaused.bringToFront(); }
     }
 
     /** v3.0: small round badge drawn on the bottom selected icon while the clip is paused. */
@@ -585,6 +618,28 @@ public class MainActivity extends Activity implements FeedPage.Host {
         } }, "xhs-debug").start();
     }
 
+    private void toggleClearScreen() {
+        clearScreen = !clearScreen;
+        getSharedPreferences("ui", MODE_PRIVATE).edit().putBoolean("clear_screen", clearScreen).apply();
+        if (pages[cur] != null) pages[cur].setUiHidden(clearScreen);
+        View[] vs = new View[]{wbCatBtn, searchBtn};
+        for (final View v : vs) {
+            if (v == null) continue;
+            v.animate().cancel();
+            if (clearScreen) {
+                v.animate().alpha(0f).setDuration(350L).withEndAction(new Runnable() {
+                    @Override public void run() { if (clearScreen) v.setVisibility(View.GONE); }
+                }).start();
+            } else if (v == searchBtn) {
+                updateSearchVisibility();
+                v.animate().alpha(1f).setDuration(350L).start();
+            } else {
+                v.setVisibility("x".equals(PLATFORMS[cur]) ? View.GONE : View.VISIBLE);
+                v.animate().alpha(1f).setDuration(350L).start();
+            }
+        }
+        if (clearBtn != null) clearBtn.setActive(clearScreen);
+    }
     private void showWbCategoryMenu() {
         final String[][] cats = com.sanhe.sv.net.WeiboApi.CATEGORIES;
         final android.app.Dialog dlg = new android.app.Dialog(this);
@@ -891,7 +946,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
                     } }).start();
         }
         updateSearchVisibility();
-        if (wbCatBtn != null) { wbCatBtn.setVisibility(("x".equals(PLATFORMS[cur])) ? View.GONE : View.VISIBLE); wbCatBtn.setText(catBtnLabel()); wbCatBtn.bringToFront(); }
+        if (wbCatBtn != null) { wbCatBtn.setVisibility((clearScreen || "x".equals(PLATFORMS[cur])) ? View.GONE : View.VISIBLE); if (clearScreen && pages[cur] != null) pages[cur].setUiHidden(true); wbCatBtn.setText(catBtnLabel()); wbCatBtn.bringToFront(); }
         refreshDySearchProbe();        // v5.5: 切到小抖时确认抖音登录还是可用的
         // v3.2: old page's onHide() used to clear the shared spinner/pause badges after the new page
         // had set them -> black first screen with no spinner. Re-push the visible page's state now.
@@ -1111,7 +1166,10 @@ public class MainActivity extends Activity implements FeedPage.Host {
                 iconViews[i].setScaleX(iconScale[i]); iconViews[i].setScaleY(iconScale[i]);
             }
         }
-        if (tabSpinner != null) tabSpinner.setTranslationX(0f);
+        if (iconViews[cur] != null) { iconViews[cur].setVisibility(View.VISIBLE); iconViews[cur].setAlpha(1f); iconViews[cur].bringToFront(); }
+        if (bottomIcons != null) bottomIcons.bringToFront(); if (clearCell != null) clearCell.bringToFront();
+        try { com.sanhe.sv.diag.Diag.log("Main", "icons cur=" + cur + " pf=" + PLATFORMS[cur] + " vis=" + (iconViews[cur] == null ? -1 : iconViews[cur].getVisibility()) + " alpha=" + (iconViews[cur] == null ? -1 : iconViews[cur].getAlpha()) + " tx=" + iconTx[cur]); } catch (Throwable ignored) {}
+        if (tabSpinner != null) { tabSpinner.setTranslationX(0f); tabSpinner.bringToFront(); } if (tabPaused != null) tabPaused.bringToFront();
         if (tabPaused != null) tabPaused.setTranslationX(0f);
     }
 

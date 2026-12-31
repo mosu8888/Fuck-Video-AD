@@ -6,7 +6,7 @@ description: 「上滑」安卓短视频聚合 App（仓库 mosu8888/Fuck-Video-
 # 上滑 App 开发接手手册（SKILL）
 
 > 仓库：https://github.com/mosu8888/Fuck-Video-AD （public，分支 `main`）
-> 包名：`com.sanhe.sv` ｜ 当前版本：**v13.3**（versionCode 132；小红书源已隐藏 SHOW_XHS=false；微博游客访客系统可用；抖音/快手/微博/B站左上角分类按钮三列菜单；自动滑按钮记住开关；在线日志走 GitHub 私有仓库 mosu8888/shanghua-logs，上传成功后本地日志只留2条；响度均衡目标-15 LUFS、提升上限14dB；改完代码先出菜单问用户是否出包，不要直接放 Downloads）｜ 最近提交：`aa4f4f7`（2026-12-31 03:37，Asia/Shanghai）
+> 包名：`com.sanhe.sv` ｜ 当前版本：**v16.0**（versionCode 159；小红书源隐藏、X源已去掉，只剩抖音/快手/B站/微博；四源图标已换新图；清屏按钮记住开关、清屏后只留源图标和清屏；分类按钮三列菜单；自动滑记住开关、播完自动下一条；响度目标-14 LUFS+实时压缩器；预加载提前8条4并行、大文件预取头部8MB；在线日志走 GitHub 私有仓库 mosu8888/shanghua-logs，上传后本地只留2条；改完代码先出菜单问是否出包）｜ 最近提交：`aa4f4f7`（2026-12-31 03:37，Asia/Shanghai）
 > 本文件是项目的「长期记忆」：需求口径以这里为准，改代码前先核对「用户偏好与界面规格」和「不要做的事」。
 
 ---

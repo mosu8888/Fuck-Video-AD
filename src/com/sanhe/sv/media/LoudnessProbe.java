@@ -45,10 +45,10 @@ import java.util.concurrent.TimeUnit;
 public final class LoudnessProbe {
     private LoudnessProbe() {}
 
-    public static final float TARGET_LUFS = -15f;
+    public static final float TARGET_LUFS = -14f;
     public static final float MAX_BOOST_DB = 14f;   // v13.3: 安静视频多提升，均衡更明显
     public static final float MAX_CUT_DB = -20f;
-    public static final float PEAK_CEIL_DB = 6f;
+    public static final float PEAK_CEIL_DB = 12f;
     private static final long SHORT_CLIP_MS = 30000L;   // <= 30s：从头整段采样（最多 10s）
     private static final long SINGLE_MAX_MS = 10000L;
     private static final long SEG_MAX_MS = 2500L;       // 长片：取 4 段 × 2.5s
