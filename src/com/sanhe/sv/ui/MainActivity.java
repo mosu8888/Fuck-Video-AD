@@ -139,6 +139,8 @@ public class MainActivity extends Activity implements FeedPage.Host {
         LinearLayout centerGroup = new LinearLayout(this);
         centerGroup.setOrientation(LinearLayout.HORIZONTAL);
         centerGroup.setGravity(Gravity.CENTER_VERTICAL);
+        centerGroup.setClipChildren(false);          // v8.5: 左右两格的图标要滑出 72dp 的 iconSlot
+        centerGroup.setClipToPadding(false);
         FrameLayout iconSlot = new FrameLayout(this);
         iconSlot.setClipChildren(false);
         iconSlot.setClipToPadding(false);
@@ -158,7 +160,8 @@ public class MainActivity extends Activity implements FeedPage.Host {
             iv.setPadding(dp(3), dp(3), dp(3), dp(3));
             iv.setContentDescription(LABELS[i]);
             iv.setClickable(true);
-            iv.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { showSourceMenu(); } });   // v6.9: 点居中图标也打开视频源菜单
+            // v8.5: 点居中的当前源图标 -> 打开「视频源文件夹」面板（面板打开期间暂停，取消续播）
+            iv.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { showSourceMenu(); } });
             // v5.6: 在底部平台图标上上滑 / 下滑也能切视频（短按仍旧是切换平台）
             iv.setOnTouchListener(new SwipeForward(host, android.view.ViewConfiguration.get(this).getScaledTouchSlop(), new SwipeForward.Target() {
                 @Override public void onSwipeForward(android.view.MotionEvent e) {
@@ -176,8 +179,8 @@ public class MainActivity extends Activity implements FeedPage.Host {
         for (int i = 0; i < TAB_COUNT; i++) {
             boolean sel = i == 0;
             iconTx[i] = targetTx(i);
-            iconAlpha[i] = sel ? 1f : 0f;     // v6.9: 未选中的源隐藏，底栏只留当前源图标
-            iconScale[i] = sel ? ICON_SEL_SCALE : ICON_IDLE_SCALE;
+            iconAlpha[i] = targetAlpha(i);     // v8.5: 只显示当前源（居中）
+            iconScale[i] = targetScale(i);
             iconRingA[i] = sel ? 1f : 0f;
         }
         for (int i = 0; i < TAB_COUNT; i++) {
@@ -186,6 +189,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
             iconViews[i].setAlpha(iconAlpha[i]);
             iconViews[i].setScaleX(iconScale[i]);
             iconViews[i].setScaleY(iconScale[i]);
+            iconViews[i].setClickable(i == cur);
             if (ringViews[i] != null) {
                 ringViews[i].setTranslationX(iconTx[i]);
                 ringViews[i].setScaleX(iconScale[i]);
@@ -193,6 +197,28 @@ public class MainActivity extends Activity implements FeedPage.Host {
             }
             if (iconRings[i] != null) iconRings[i].setAlpha(Math.round(iconRingA[i] * 255));
         }
+        // v8.5: 视频源「文件夹」图标 —— 放在当前源图标右侧（底栏一侧），点开弹出全部源的文件夹面板
+        folderBtn = new ImageView(this);
+        folderBtn.setImageResource(R.drawable.ic_tab_folder);
+        folderBtn.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        folderBtn.setPadding(dp(3), dp(3), dp(3), dp(3));
+        folderBtn.setContentDescription("视频源文件夹");
+        folderBtn.setClickable(true);
+        folderBtn.setAlpha(0.9f);
+        folderBtn.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) {
+            try { com.sanhe.sv.diag.Diag.log("Main", "folder -> open sources"); } catch (Throwable ignored) {}
+            showSourceMenu();
+        } });
+        folderBtn.setOnTouchListener(new SwipeForward(host, android.view.ViewConfiguration.get(this).getScaledTouchSlop(), new SwipeForward.Target() {
+            @Override public void onSwipeForward(android.view.MotionEvent e) {
+                FeedPage p = pages[cur];
+                if (p != null && p.getVisibility() == View.VISIBLE) p.onSwipeForward(e);
+            }
+        }));
+        FrameLayout.LayoutParams flp = new FrameLayout.LayoutParams(dp(ICON_DP), dp(ICON_DP), Gravity.CENTER);
+        bottomIcons.addView(folderBtn, flp);
+        folderBtn.setTranslationX(dp(FOLDER_DX_DP));
+
         // v2.9: the loading spinner is drawn on the selected (centre) icon slot of the bottom row, on top of the icons
         tabSpinner = new SpinnerView(this);
         tabSpinner.setClickable(false);
@@ -214,7 +240,8 @@ public class MainActivity extends Activity implements FeedPage.Host {
         // v8.0: 底栏 = 「下载」+ 当前源图标（居中）+「我的」三者作为一个整体水平居中。
         // 原先在左列里的「我的」「下载」两格已从 FeedPage 左列去掉，统一放到底栏这里，不再重复。
         // v8.2: 「下载」「我的」回到左列（FeedPage.leftBar），底栏只居中放当前源图标
-        centerGroup.addView(iconSlot, new LinearLayout.LayoutParams(dp(72), dp(72)));
+        // v8.5: iconSlot 撑满整条底栏（224dp）——左右两格图标在 ±70dp，必须落在可接收触摸的视图范围内才能点到
+        centerGroup.addView(iconSlot, new LinearLayout.LayoutParams(dp(BAR_W_DP), dp(72)));
         FrameLayout.LayoutParams cglp = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
         bottomIcons.addView(centerGroup, cglp);
         // three slots wide, centred along the bottom edge; the playback progress bar sits right underneath (inside FeedPage)
@@ -562,7 +589,12 @@ public class MainActivity extends Activity implements FeedPage.Host {
         return 0;
     }
 
-    private float targetTx(int i) { return 0f; }   // v6.9: 所有源图标都叠在底栏正中（只有一个可见 = 当前源）
+    // v8.5: 底栏只放「当前源图标（居中）」+ 右侧一个「视频源文件夹」图标；其它源（含当前源）全收在文件夹面板里。
+    private static final int FOLDER_DX_DP = 72;      // 文件夹图标相对底栏中心的水平偏移（放在当前源图标右侧）
+    private ImageView folderBtn;
+    private float targetTx(int i) { return 0f; }          // v8.5: 所有源图标都叠在底栏正中（只有当前源可见）
+    private float targetAlpha(int i) { return i == cur ? 1f : 0f; }
+    private float targetScale(int i) { return i == cur ? ICON_SEL_SCALE : 0.72f; }
 
     /** 槽位相对底栏中心的水平偏移（用于加载圈 / 暂停标记定位到「当前选中」那一格）。 */
     private float slotDx(int slot) { return 0f; }   // v6.9: 底栏只有正中一格
@@ -598,12 +630,11 @@ public class MainActivity extends Activity implements FeedPage.Host {
      *  底栏和面板保持清晰；点面板以外的模糊区域 / 返回键关闭。 */
     private void showSourceMenu() {
         if (srcMenuOpen || rootView == null) return;
-        // v7.1: 面板列「除当前源之外」的其余平台（5 个），底栏居中的当前源不会再在面板里重复出现
+        // v8.5: 「视频源文件夹」—— 列出全部源（含当前源，当前源那格高亮边框）
         final java.util.ArrayList<String> mPf = new java.util.ArrayList<String>();
         final java.util.ArrayList<String> mLabel = new java.util.ArrayList<String>();
         final java.util.ArrayList<Integer> mIcon = new java.util.ArrayList<Integer>();
         for (int i = 0; i < TAB_COUNT; i++) {
-            if (i == cur) continue;
             String pf = PLATFORMS[i];
             mPf.add(pf);
             mLabel.add("dy".equals(pf) ? "抖音" : "ks".equals(pf) ? "快手" : "bv".equals(pf) ? "B站"
@@ -627,7 +658,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
         View scrim = new View(this);
         scrim.setBackgroundColor(blurOk ? 0x1A000000 : 0x99000000);
         scrim.setClickable(true);
-        scrim.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { dismissSourceMenu(); } });
+        scrim.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { dismissSourceMenu(true); } });   // v8.5: 点面板外 = 取消 -> 接着播
         overlay.addView(scrim, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
         // 小面板：深色半透明圆角条 + 5 个带边框的图标格
@@ -641,7 +672,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
         pbg.setCornerRadius(dp(22));
         pbg.setStroke(Math.max(1, dp(1)), 0x33FFFFFF);
         panel.setBackground(pbg);
-        final int cell = 52, iconSz = 42, gap = 6;
+        final int cell = 46, iconSz = 38, gap = 5;   // v8.5: 全部 6 个源都进文件夹，格子略收紧（6*46+5*5+16=317dp，360dp 窄屏也放得下）
         for (int k = 0; k < menuPf.length; k++) {
             final int kk = k;
             boolean curOn = menuPf[k].equals(PLATFORMS[cur]);
@@ -658,10 +689,15 @@ public class MainActivity extends Activity implements FeedPage.Host {
             iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
             box.addView(iv, new FrameLayout.LayoutParams(dp(iconSz), dp(iconSz), Gravity.CENTER));
             box.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) {
-                dismissSourceMenu();
                 int idx = -1;
                 for (int i = 0; i < TAB_COUNT; i++) if (PLATFORMS[i].equals(menuPf[kk])) { idx = i; break; }
-                if (idx >= 0 && idx != cur) { com.sanhe.sv.diag.Diag.log("Main", "sourceMenu -> " + menuPf[kk]); select(idx); }
+                if (idx >= 0 && idx != cur) {
+                    dismissSourceMenu(false);   // v8.5: 确认切换 -> 不恢复旧源，直接切到新源并起播
+                    try { com.sanhe.sv.diag.Diag.log("Main", "sourceMenu -> " + menuPf[kk]); } catch (Throwable ignored) {}
+                    select(idx);
+                } else {
+                    dismissSourceMenu(true);    // 点了当前源本身 = 取消文件夹 -> 接着播
+                }
             } });
             LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(dp(cell), dp(cell));
             if (k > 0) blp.leftMargin = dp(gap);
@@ -677,6 +713,9 @@ public class MainActivity extends Activity implements FeedPage.Host {
         srcMenuOpen = true;
         rootView.addView(overlay);
         applyMenuBlur();
+        // v8.5: 面板打开期间先暂停当前视频；取消（关面板）时再接着播，确认切换则由新源自己起播
+        FeedPage cp = pages[cur];
+        if (cp != null) cp.pauseForSourceMenu();
 
         // 出现动画：从底栏位置向上弹出 + 放大 + 淡入
         scrim.setAlpha(0f);
@@ -689,10 +728,13 @@ public class MainActivity extends Activity implements FeedPage.Host {
                 .setInterpolator(new android.view.animation.DecelerateInterpolator(1.8f)).start();
     }
 
-    /** v7.1: 收起动画（向下滑出 + 缩小 + 淡出），结束后移除并清掉背景模糊。 */
-    private void dismissSourceMenu() {
+    /** v7.1: 收起动画（向下滑出 + 缩小 + 淡出），结束后移除并清掉背景模糊。
+     *  v8.5: resumePlay=true 表示「取消」（点面板外 / 返回键）-> 把面板打开时暂停的视频接着播；false 表示确认切换 -> 丢掉暂停标记。 */
+    private void dismissSourceMenu(boolean resumePlay) {
         if (!srcMenuOpen) return;
         srcMenuOpen = false;
+        FeedPage cp = pages[cur];
+        if (cp != null) { if (resumePlay) cp.resumeAfterSourceMenu(); else cp.clearMenuPause(); }
         final FrameLayout overlay = srcOverlay;
         final View panel = srcPanel, scrim = srcScrim;
         srcOverlay = null; srcPanel = null; srcScrim = null;
@@ -709,7 +751,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
     }
 
     @Override public void onBackPressed() {
-        if (srcMenuOpen) { dismissSourceMenu(); return; }
+        if (srcMenuOpen) { dismissSourceMenu(true); return; }
         super.onBackPressed();
     }
 
@@ -734,9 +776,9 @@ public class MainActivity extends Activity implements FeedPage.Host {
         for (int i = 0; i < TAB_COUNT; i++) {
             boolean sel = i == cur;
             fromTx[i] = iconTx[i]; fromA[i] = iconAlpha[i]; fromS[i] = iconScale[i]; fromR[i] = iconRingA[i];
-            toTx[i] = targetTx(i);
-            toA[i] = sel ? 1f : 0f;      // v6.9: 只显示当前源图标
-            toS[i] = sel ? ICON_SEL_SCALE : 0.72f;   // 旧的淡出时缩小一点，新的放大到 1.28
+            toTx[i] = targetTx(i);       // v8.5: 只有当前源在正中可见；切换时旧源缩小淡出、新源弹入放大
+            toA[i] = targetAlpha(i);
+            toS[i] = targetScale(i);
             toR[i] = sel ? 1f : 0f;
             if (Math.abs(toTx[i] - fromTx[i]) > 0.5f || Math.abs(toA[i] - fromA[i]) > 0.005f || Math.abs(toS[i] - fromS[i]) > 0.002f || Math.abs(toR[i] - fromR[i]) > 0.005f) moved = true;
         }
@@ -766,6 +808,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
             iv.setAlpha(iconAlpha[i]);
             iv.setScaleX(iconScale[i]);
             iv.setScaleY(iconScale[i]);
+            iv.setClickable(i == cur);            // v8.5: 隐藏的源图标不拦点击（让居中的当前源图标收到点击）
             if (ringViews[i] != null) {
                 ringViews[i].setTranslationX(iconTx[i]);
                 ringViews[i].setScaleX(iconScale[i]);   // v6.5: 白圈跟着选中图标一起放大（同心）

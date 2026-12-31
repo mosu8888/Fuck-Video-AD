@@ -207,7 +207,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     private String liveFailKey = null;
     private String liveFailMsg = "";
     private int liveTries = 0;
-    private static final long LIVE_LOAD_TIMEOUT_MS = 4000L;
+    private static final long LIVE_LOAD_TIMEOUT_MS = 3300L;   // v8.5: 直播每档 3.3s（2.5s 太短，CDN 拉 m3u8 实测 3.6~9.2s，还没播就被切走）
     private long loadStartedAt = 0;
     private String lastPlayerError = "";
     // v5.0 cellular-data guard: ONE 是 per mobile session — after that no more questions until Wi-Fi → mobile again.
@@ -230,7 +230,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     }};
     // v2.4 unplayable watchdog: 20 s without a first frame -> toast and skip to the next clip
     private static final long WATCHDOG_MS = 20000L;
-    private static final long LIVE_WATCHDOG_MS = 7000L;    // v5.0: 直播 7s 还没出首帧就跳下一间（原来是 12s）
+    private static final long LIVE_WATCHDOG_MS = 12500L;   // v8.5: 7s 自动跳下一间太快（用户刚点进就“失败已跳过”）；交给分档超时在 ~10s 内给明确结果
     private Runnable watchdog;
     private long watchdogDeadline = 0;
     private final HashSet<String> badKeys = new HashSet<>();   // clips that failed to start; never replayed
@@ -249,6 +249,8 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     private String showingKey = null;
     private boolean visible = false;
     private boolean userPaused = false;
+    private boolean menuPausedByUs = false; // v8.5: 「视频源」面板打开造成的临时暂停（面板关闭就续播，不算用户暂停）
+    private boolean playBadgeShown = false;  // v8.5: 中央/底部播放徽标此刻是否处于显示（暂停）态 -> 只在状态变化时播入场/退场动画
     private boolean bgWasPlaying = false;   // v5.2: the clip was playing when the app went to the background -> resume on return
     private boolean bgUserPaused = false;  // v6.3: the user had paused on purpose before hiding -> stay paused on return
     private boolean resumePending = false; // v6.3: resume watchdog (after returning to the foreground)
@@ -888,6 +890,10 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
                             store.saveQuickStart(qi, lastHandedUrl);
                     } catch (Throwable ignored) {}
                 }
+                if (liveMode) {
+                    try { com.sanhe.sv.diag.Diag.dlog("live", "live", "firstFrame key=" + showingKey + " in " + (android.os.SystemClock.uptimeMillis() - loadStartedAt)
+                            + "ms tier=" + (urlIdx + 1) + "/" + urlCandidates.size() + " label=" + liveTierLabel(mgr == null ? null : mgr.current())); } catch (Throwable ignored) {}
+                }
                 liveUserSwitch = false; liveSwitchTries = 0;
                 cancelReadyRace();                           // v8.0: current clip painted its first frame -> race over
                 resumeMs = 0;                                // v3.5: the resumed position has been reached
@@ -969,6 +975,9 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         hintView.getPaint().setFakeBoldText(true);
         hintView.setIncludeFontPadding(false);
         hintView.setPadding(dp(14), dp(6), dp(14), dp(6));
+        hintView.setText("2.5x 倍速播放中");                          // v8.5: 创建时就有文案 + 最小尺寸 -> 首次测量不为 0
+        hintView.setMinWidth(dp(112));
+        hintView.setMinHeight(dp(32));
         try {
             GradientDrawable hbg = new GradientDrawable();
             hbg.setShape(GradientDrawable.RECTANGLE);
@@ -2076,7 +2085,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         if (key == null) return false;
         if (liveMode) {
             // v6.2: 直播最多再换 2 档（每档 4s）；还不行就交给 showLiveError 明确报原因，不再无限转圈
-            if (urlIdx + 1 < urlCandidates.size() && liveTries < 2) {
+            if (urlIdx + 1 < urlCandidates.size() && liveTries < 3) {
                 liveTries++;
                 urlIdx++;
                 try { com.sanhe.sv.diag.Diag.dlog("live", "retry", "timeout -> next tier " + urlIdx + "/" + urlCandidates.size() + " key=" + key + " " + shortUrl(urlCandidates.get(urlIdx))); } catch (Throwable ignored) {}
@@ -2285,6 +2294,9 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         try { com.sanhe.sv.diag.Diag.dlog("play", "onHide", platform + " was=" + was + " bgWasPlaying=" + bgWasPlaying + " key=" + showingKey + " at=" + lastPosMs
                 + "ms playing=" + video.isPlaying() + " frame=" + frameShown + " bound=" + clipBound + " paused=" + userPaused + " live=" + liveMode); } catch (Throwable ignored) {}
         visible = false;
+        menuPausedByUs = false;   // v8.5: 离开页面后不再替旧页面记着面板暂停
+        playBadgeShown = false;   // v8.5: 离页立刻收起暂停徽标（回来时若仍是暂停态会重新播入场动效）
+        hidePlayBadgeNow();
         if (manualLand) { manualLand = false; syncRotateLabel(); }
         notifyOrientation();   // v8.1: leaving the tab/page -> back to upright
         mobileBlocked = false; pausedByGate = false;   // v5.0: mobileOk survives a tab switch / trip to the background
@@ -2598,6 +2610,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
                     u = (c == null || c.isEmpty()) ? it.playUrl : c.get(0);
                     h = hd;
                 }
+                if (u.contains(".m3u8") || u.contains(".flv")) continue;   // v8.5: 直播流不做响度预热
                 com.sanhe.sv.media.LoudnessProbe.warmUp(getContext(), key, u, h);
             }
         } catch (Throwable ignored) {}
@@ -3873,7 +3886,13 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         }
     }};
 
-    private void sendCancelToChild(MotionEvent cancel) { super.dispatchTouchEvent(cancel); }
+    private boolean syntheticCancel = false;
+    private void sendCancelToChild(MotionEvent cancel) {
+        // v8.5: 这份合成的 ACTION_CANCEL 只给子控件；若没有子控件接住，super.dispatchTouchEvent 会把它回灌到
+        // 本页 onTouchEvent，和真的抬手一样立刻结束长按倍速（日志里 show 后 2ms 就 fingerUP_boost）。
+        syntheticCancel = true;
+        try { super.dispatchTouchEvent(cancel); } catch (Throwable ignored) {} finally { syntheticCancel = false; }
+    }
 
     private static String plain(CharSequence cs) {
         if (cs == null) return "";
@@ -3949,6 +3968,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
 
     @Override public boolean onTouchEvent(MotionEvent e) {
         final int action = e.getActionMasked();
+        if (syntheticCancel) return true;   // v8.5: 自己合成的取消事件不算松手，长按倍速继续
         // two or more fingers = pinch zoom on the video; never a swipe or a tap
         if (e.getPointerCount() >= 2) {
             if (!zooming) {
@@ -4098,12 +4118,37 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             hintView.setElevation(dp(20));
         } catch (Throwable ignored) {}
         if (hintView.getVisibility() != VISIBLE) hintView.setVisibility(VISIBLE);
+        layoutHintNow();     // v8.5: 立刻量实际宽高 + 摆好位置，不等下一帧布局（以前 show 当下 w/h=0）
         try {
             android.view.ViewGroup pg = (android.view.ViewGroup) hintView.getParent();
             com.sanhe.sv.diag.Diag.dlog("app", "hint", "show text=\"" + text + "\" vis=" + hintView.getVisibility() + " alpha=" + hintView.getAlpha()
                     + " w=" + hintView.getWidth() + " h=" + hintView.getHeight() + " top=" + hintView.getTop()
                     + " z=" + hintView.getZ() + " idx=" + (pg == null ? -1 : pg.indexOfChild(hintView)) + "/" + (pg == null ? -1 : pg.getChildCount())
                     + " contentVis=" + content.getVisibility() + " feedVis=" + getVisibility());
+        } catch (Throwable ignored) {}
+    }
+
+    /** v8.5: 提示条按当前文案立即测量、写成固定像素宽高、并当场 layout 到顶部居中位置（不依赖下一帧布局）。 */
+    private void layoutHintNow() {
+        if (hintView == null) return;
+        try {
+            int maxW = content != null && content.getWidth() > 0 ? content.getWidth() - dp(24)
+                    : (getWidth() > 0 ? getWidth() - dp(24) : dp(360));
+            if (maxW <= 0) maxW = dp(360);
+            hintView.measure(MeasureSpec.makeMeasureSpec(maxW, MeasureSpec.AT_MOST), MeasureSpec.makeMeasureSpec(dp(64), MeasureSpec.AT_MOST));
+            int mw = hintView.getMeasuredWidth(), mh = hintView.getMeasuredHeight();
+            if (mw <= 0 || mh <= 0) return;
+            LayoutParams lp = (LayoutParams) hintView.getLayoutParams();
+            if (lp.width != mw || lp.height != mh) {
+                lp.width = mw; lp.height = mh;
+                hintView.setLayoutParams(lp);
+            }
+            android.view.View parent = (android.view.View) hintView.getParent();
+            int pw = parent != null ? parent.getWidth() - parent.getPaddingLeft() - parent.getPaddingRight() : 0;
+            int left = pw > 0 ? (pw - mw) / 2 + parent.getPaddingLeft() : 0;
+            int top = Math.max(0, lp.topMargin);
+            hintView.layout(left, top, left + mw, top + mh);
+            hintView.invalidate();
         } catch (Throwable ignored) {}
     }
 
@@ -4199,20 +4244,45 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         video.pause();
         moreText.setVisibility(GONE);
         updateLoadingBadge();
-        updatePauseUi();
-        if (playOverlay.getVisibility() == VISIBLE) {
-            playOverlay.setScaleX(0.6f); playOverlay.setScaleY(0.6f); playOverlay.setAlpha(0f);
-            playOverlay.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(180)
-                    .setInterpolator(new DecelerateInterpolator(2f)).start();
+        updatePauseUi();     // v8.5: 暂停徽标的入场动效统一在 updatePauseUi 里做（带一点回弹）
+    }
+
+    // ---------------- v8.5: 「视频源」面板打开 / 取消时的暂停与续播 ----------------
+    /** 面板打开 -> 暂停当前视频（没在播 / 用户已经手动暂停 / 被流量守卫挡住时什么都不做）。 */
+    public void pauseForSourceMenu() {
+        if (!visible || mgr == null || mgr.current() == null) return;
+        if (userPaused || blocked() || videoError) return;
+        boolean was = false;
+        try { was = video.isPlaying(); } catch (Throwable ignored) {}
+        menuPausedByUs = true;                      // 正在缓冲也先记下：面板期间 prepared 后不会自己起播
+        try { video.pause(); } catch (Throwable ignored) {}
+        try { com.sanhe.sv.diag.Diag.dlog("play", "menuPause", platform + " key=" + showingKey + " at=" + lastPosMs + "ms wasPlaying=" + was + " now=" + video.isPlaying()); } catch (Throwable ignored) {}
+    }
+
+    /** 面板取消（关闭）-> 如果这次暂停是面板造成的，就接着播；用户自己按的暂停保持暂停。 */
+    public void resumeAfterSourceMenu() {
+        if (!menuPausedByUs) return;
+        menuPausedByUs = false;
+        if (!visible || userPaused || blocked() || needMobileConsent() || mgr == null || mgr.current() == null) {
+            try { com.sanhe.sv.diag.Diag.dlog("play", "menuResume skip", platform + " visible=" + visible + " userPaused=" + userPaused
+                    + " blocked=" + blocked() + " consent=" + needMobileConsent()); } catch (Throwable ignored) {}
+            return;
         }
+        try { video.play(); } catch (Throwable ignored) {}
+        armResumeCheck();
+        try { com.sanhe.sv.diag.Diag.dlog("play", "menuResume", platform + " key=" + showingKey + " at=" + lastPosMs + "ms playing=" + video.isPlaying()); } catch (Throwable ignored) {}
+    }
+
+    /** 确认切换源：丢掉「面板暂停」标记（旧页面随后 onHide，新源 onShow 自己起播）。 */
+    public void clearMenuPause() {
+        if (menuPausedByUs) { menuPausedByUs = false; try { com.sanhe.sv.diag.Diag.dlog("play", "menuPause cleared", platform + " key=" + showingKey); } catch (Throwable ignored) {} }
     }
 
     private void resumeFromPause() {
         if (blocked()) return;
         if (needMobileConsent()) { askMobile(); return; }
         userPaused = false;
-        playOverlay.animate().cancel();
-        updatePauseUi();
+        updatePauseUi();     // v8.5: 播放徽标退场动效（缩小 + 淡出）也在这里做，不再瞬间隐藏
         video.play();
         refreshMoreText();
         updateLoadingBadge();
@@ -4229,16 +4299,65 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         boolean hostSlot = host != null && host.showsLoadingInIconBar() && !landscapeNow;
         if (host != null) host.onPausedState(visible && paused && !landscapeNow);
         if (playOverlay == null) return;
-        if (paused && !hostSlot) {
+        boolean show = paused && !hostSlot && visible;
+        if (show) {
             LayoutParams polp = (LayoutParams) playOverlay.getLayoutParams();
-            polp.gravity = landscapeNow ? Gravity.CENTER : (Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-            polp.topMargin = 0;
-            polp.bottomMargin = landscapeNow ? 0 : (bottomInset + dp(16));
-            playOverlay.setLayoutParams(polp);
-            playOverlay.setVisibility(VISIBLE);
-        } else {
-            playOverlay.setVisibility(GONE);
+            int g = landscapeNow ? Gravity.CENTER : (Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+            int bm = landscapeNow ? 0 : (bottomInset + dp(16));
+            if (polp.gravity != g || polp.topMargin != 0 || polp.bottomMargin != bm) {
+                polp.gravity = g;
+                polp.topMargin = 0;
+                polp.bottomMargin = bm;
+                playOverlay.setLayoutParams(polp);
+            }
+            if (!playBadgeShown) { playBadgeShown = true; animatePlayBadgeIn(); }
+        } else if (playBadgeShown || playOverlay.getVisibility() == VISIBLE) {
+            if (playBadgeShown) { playBadgeShown = false; animatePlayBadgeOut(); }
+            else hidePlayBadgeNow();
         }
+    }
+
+    // ---------------- v8.5: 暂停/播放按钮的动效 ----------------
+    /** 暂停：徽标从 0.55 倍弹到 1 倍（带一点过冲回弹）并淡入。 */
+    private void animatePlayBadgeIn() {
+        if (playOverlay == null) return;
+        try {
+            playOverlay.animate().cancel();
+            playOverlay.setPivotX(dp(42)); playOverlay.setPivotY(dp(42));
+            playOverlay.setVisibility(VISIBLE);
+            playOverlay.setAlpha(0f);
+            playOverlay.setScaleX(0.55f); playOverlay.setScaleY(0.55f);
+            playOverlay.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(240L)
+                    .setInterpolator(new OvershootInterpolator(1.9f)).start();
+            com.sanhe.sv.diag.Diag.dlog("play", "badge", "in " + platform + " hostSlot=" + (host != null && host.showsLoadingInIconBar() && !landscapeNow) + " land=" + landscapeNow);
+        } catch (Throwable ignored) {}
+    }
+
+    /** 播放：徽标缩到 0.6 倍并淡出，结束后才真正隐藏。 */
+    private void animatePlayBadgeOut() {
+        if (playOverlay == null) return;
+        try {
+            playOverlay.animate().cancel();
+            playOverlay.setPivotX(dp(42)); playOverlay.setPivotY(dp(42));
+            if (playOverlay.getVisibility() != VISIBLE) { hidePlayBadgeNow(); return; }
+            playOverlay.animate().alpha(0f).scaleX(0.6f).scaleY(0.6f).setDuration(170L)
+                    .setInterpolator(new android.view.animation.AccelerateInterpolator(1.6f))
+                    .withEndAction(new Runnable() { @Override public void run() {
+                        if (!playBadgeShown && playOverlay != null) hidePlayBadgeNow();
+                    } }).start();
+            com.sanhe.sv.diag.Diag.dlog("play", "badge", "out " + platform + " paused=" + userPaused + " vis=" + visible);
+        } catch (Throwable ignored) {}
+    }
+
+    /** 立刻隐藏徽标（不带动画）并恢复初始透明度/缩放，供下次入场用。 */
+    private void hidePlayBadgeNow() {
+        if (playOverlay == null) return;
+        try {
+            playOverlay.animate().cancel();
+            playOverlay.setVisibility(GONE);
+            playOverlay.setAlpha(1f);
+            playOverlay.setScaleX(1f); playOverlay.setScaleY(1f);
+        } catch (Throwable ignored) {}
     }
 
     private void setPausedUi(boolean paused) {

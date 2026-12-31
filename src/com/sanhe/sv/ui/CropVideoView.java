@@ -318,6 +318,11 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
         if (u == null || u.isEmpty()) return;
         final int gen = audioGen;
         final String ck = clipKey == null || clipKey.isEmpty() ? u : clipKey;   // v6.7: 按视频 key 缓存
+        // v8.5: 直播流（m3u8 / flv）系统提取器读不了，直接跳过响度探测 —— 以前每次都失败报 "Failed to instantiate extractor"
+        if (ck.contains("m3u8") || ck.contains(".flv") || u.contains(".m3u8") || u.contains(".flv")) {
+            try { com.sanhe.sv.diag.Diag.dlog("audio", "skip", "key=" + ck + " src=live(hls/flv) 跳过响度探测"); } catch (Throwable ignored) {}
+            return;
+        }
         final com.sanhe.sv.media.LoudnessProbe.Result cached = com.sanhe.sv.media.LoudnessProbe.cacheGet(ck);
         if (cached != null) { applyLoudness(m, gen, u, cached, "cache"); return; }
         try {

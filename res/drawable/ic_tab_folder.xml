@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="46dp"
+    android:height="46dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- v8.5: 视频源「文件夹」图标：圆角方块描边 + 2x2 九宫格 -->
+    <path
+        android:pathData="M15,6 h18 a9,9 0 0 1 9,9 v18 a9,9 0 0 1 -9,9 h-18 a9,9 0 0 1 -9,-9 v-18 a9,9 0 0 1 9,-9 z"
+        android:strokeColor="#E6FFFFFF"
+        android:strokeWidth="2.4"
+        android:fillColor="#00000000" />
+    <path
+        android:pathData="M14.5,14.5 h5 a1.5,1.5 0 0 1 1.5,1.5 v5 a1.5,1.5 0 0 1 -1.5,1.5 h-5 a1.5,1.5 0 0 1 -1.5,-1.5 v-5 a1.5,1.5 0 0 1 1.5,-1.5 z"
+        android:fillColor="#FFFFFFFF" />
+    <path
+        android:pathData="M28.5,14.5 h5 a1.5,1.5 0 0 1 1.5,1.5 v5 a1.5,1.5 0 0 1 -1.5,1.5 h-5 a1.5,1.5 0 0 1 -1.5,-1.5 v-5 a1.5,1.5 0 0 1 1.5,-1.5 z"
+        android:fillColor="#FFFFFFFF" />
+    <path
+        android:pathData="M14.5,27.5 h5 a1.5,1.5 0 0 1 1.5,1.5 v5 a1.5,1.5 0 0 1 -1.5,1.5 h-5 a1.5,1.5 0 0 1 -1.5,-1.5 v-5 a1.5,1.5 0 0 1 1.5,-1.5 z"
+        android:fillColor="#FFFFFFFF" />
+    <path
+        android:pathData="M28.5,27.5 h5 a1.5,1.5 0 0 1 1.5,1.5 v5 a1.5,1.5 0 0 1 -1.5,1.5 h-5 a1.5,1.5 0 0 1 -1.5,-1.5 v-5 a1.5,1.5 0 0 1 1.5,-1.5 z"
+        android:fillColor="#FFFFFFFF" />
+</vector>
