@@ -837,7 +837,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             }
             @Override public void onVideoSize(int w, int h) {
                 if (visible) notifyOrientation();
-                main.post(new Runnable() { @Override public void run() { if (!landscapeNow) updateReflection(false); } });
+                main.post(new Runnable() { @Override public void run() { if (!landscapeNow) updateReflection(false); applyLayout(); } });   // v8.1: 尺寸出来了才知道是不是横屏视频 -> 刷新「切换横屏」按钮显隐
             }
             @Override public void onCompletion() {
                 // v3.3: a live room ended (host went offline / stream cut): quietly move to the next room
@@ -1381,7 +1381,8 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     /** True while the clip on screen is a landscape video (and the page is the visible one). */
     // v8.1: 取消自动横竖屏 —— 只有手动点了「切换横屏」才转（不再看当前视频是不是横屏/系统自动旋转开关）
     public boolean wantsLandscape() {
-        return visible && !liveMode && manualLand;
+        // v8.1: 只有横屏画幅的视频才有「切换横屏」按钮；竖屏视频不显示按钮，也不允许转横屏
+        return visible && !liveMode && manualLand && video != null && video.isLandscape();
     }
 
     /** Tell the host whether the screen may turn sideways for the clip that is on screen now. */
@@ -1438,7 +1439,17 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         }}).start();
     }
 
+    /** v8.1: 当前视频是不是横屏画幅（尺寸已知且宽>高）。 */
+    private boolean clipIsLandscape() {
+        return video != null && video.isLandscape();
+    }
+
     private void notifyOrientation() {
+        // v8.1: 切到（或用尺寸判定的）竖屏视频时，手动横屏状态复位 -> 自动回竖屏、按钮隐藏
+        if (manualLand && video != null && video.getVideoWidth() > 0 && video.getVideoHeight() > 0 && !video.isLandscape()) {
+            manualLand = false;
+            syncRotateLabel();
+        }
         if (visible && host != null) host.onOrientationHint(wantsLandscape());
     }
 
@@ -1585,7 +1596,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
 
         // v8.1: 「切换横屏」按钮：竖屏时视频下方居中（右侧操作栏左边，紧贴底栏上沿）；横屏时最左侧居中。
         if (rotateBtn != null) {
-            boolean rbShow = visible && !liveMode && !profileMode && !animating;
+            boolean rbShow = visible && !liveMode && !profileMode && !animating && !videoError && clipIsLandscape();   // v8.1: 仅横屏画幅的视频才显示
             rotateBtn.setVisibility(rbShow ? VISIBLE : GONE);
             syncRotateLabel();
             LayoutParams blp2 = (LayoutParams) rotateBtn.getLayoutParams();
@@ -3300,6 +3311,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         video.setClipKey(it.key());                  // v6.7: 响度归一按视频 key 缓存（本地缓存文件 url 会变）
         video.setSource(first, playingCached ? null : vh);   // hides the old clip's frame until the new one renders (and resets zoom to 1x)
         com.sanhe.sv.diag.Diag.boot("setSource done cached=" + playingCached);
+        applyLayout();                            // v8.1: 新一条尺寸未知 -> 先藏起「切换横屏」，等 onVideoSize 判定是横屏画幅再显示
         updateZoomUi();
         if (visible && !userPaused && !blocked()) video.play();
         prefetchGateOpen = true;                  // v8.0: 不等首帧，立刻把接下来 6 条丢进并行预加载
