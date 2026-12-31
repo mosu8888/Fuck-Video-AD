@@ -52,7 +52,7 @@ public class PlayDialog {
             Toast.makeText(ctx, "直播不支持回放，去「" + tab + "」点「看直播」继续看", Toast.LENGTH_SHORT).show();
             return;
         }
-        if (!"dy".equals(it.platform) && !"ks".equals(it.platform) && !"bv".equals(it.platform)) {
+        if (!"dy".equals(it.platform) && !"ks".equals(it.platform) && !"bv".equals(it.platform) && !"xhs".equals(it.platform)) {
             Toast.makeText(ctx, "这个视频暂不支持播放", Toast.LENGTH_SHORT).show();
             return;
         }
