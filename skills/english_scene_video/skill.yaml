@@ -1,0 +1,8 @@
+name: "english_scene_video"
+title: "英语无字幕情景剧"
+description: "Generate short English dialogue scene videos with no subtitles (英语无字幕情景剧) with a visible script anchor, a dialogue budget that fits the verified model duration, and intelligibility checks before delivery."
+category: "Learning and customization"
+include_in_prompt: true
+skill_improvement:
+  managed: true
+  status: active

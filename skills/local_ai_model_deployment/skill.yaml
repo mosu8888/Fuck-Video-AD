@@ -1,0 +1,8 @@
+name: "local_ai_model_deployment"
+title: "Local AI Model Deployment"
+description: "Vet, install, test or remove a local AI model or model runner on the user's computer, from verified hardware and download route to a measured smoke test."
+category: "Work and knowledge"
+include_in_prompt: false
+skill_improvement:
+  managed: true
+  status: active

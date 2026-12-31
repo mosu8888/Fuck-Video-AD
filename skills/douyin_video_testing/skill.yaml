@@ -1,0 +1,8 @@
+name: "douyin_video_testing"
+title: "Douyin Video Testing"
+description: "Plan, generate, package and review Douyin (抖音) short videos as controlled tests, from full account data and topic scoring to the publish pack and post-publish review."
+category: "Media"
+include_in_prompt: true
+skill_improvement:
+  managed: true
+  status: active
