@@ -6,7 +6,7 @@ description: 「上滑」安卓短视频聚合 App（仓库 mosu8888/Fuck-Video-
 # 上滑 App 开发接手手册（SKILL）
 
 > 仓库：https://github.com/mosu8888/Fuck-Video-AD （public，分支 `main`）
-> 包名：`com.sanhe.sv` ｜ 当前版本：**v16.4**（versionCode 163；小红书游客取流链路重修：去掉游客 Cookie 放行、游客入口改 `search_result`、DOM 出现笔记卡片即点详情截 `/feed`（见第 7 节「小红书视频流现状」）；X源已去掉，只剩抖音/快手/B站/小红书/微博；四源图标已换新图；清屏按钮记住开关、清屏后只留源图标和清屏；分类按钮三列菜单；自动滑记住开关、播完自动下一条；响度目标-14 LUFS+实时压缩器；预加载提前8条4并行、大文件预取头部8MB；在线日志走 GitHub 私有仓库 mosu8888/shanghua-logs，上传后本地只留2条；改完代码先出菜单问是否出包）｜ 最近提交：`9f23148a`（2027-01-01，Asia/Shanghai）
+> 包名：`com.sanhe.sv` ｜ 当前版本：**v16.5**（versionCode 164；剪贴板小红书/抖音分享链接直接播放：**Android UA 走分享页 SSR** 拿 masterUrl，图文笔记改为图片展示（`ImageNoteDialog`），下载支持「下载当前图 / 下载全部图」；详见第 7 节「小红书视频流现状」与「剪贴板分享链接」）；X源已去掉，只剩抖音/快手/B站/小红书/微博；四源图标已换新图；清屏按钮记住开关、清屏后只留源图标和清屏；分类按钮三列菜单；自动滑记住开关、播完自动下一条；响度目标-14 LUFS+实时压缩器；预加载提前8条4并行、大文件预取头部8MB；在线日志走 GitHub 私有仓库 mosu8888/shanghua-logs，上传后本地只留2条；改完代码先出菜单问是否出包）｜ 最近提交：`7c77b842`（2027-01-01，Asia/Shanghai）
 > 本文件是项目的「长期记忆」：需求口径以这里为准，改代码前先核对「用户偏好与界面规格」和「不要做的事」。
 
 ---
@@ -202,6 +202,22 @@ v6.6 规则：
   - **仍未验证的方向**：只能靠隐藏 WebView 里页面自己的 JS 发 `/feed`（页面会带签好的 `x-s`），我们截响应。已加代码：`__xhsSignReady()` 轮询 `window.mnsv2`（新版签名函数，老的 `_webmsxyw` 已不存在）、`__xhsOpenNote()` 让 state 有笔记时点进第一条详情触发 `/feed`、`stateHasNotes()` 替代永远不命中的 `stateHasVideo()`、`want()`/`onResponse` 放宽接 `items`/`masterUrl`、`parseText` 加 `toItemFromDetail()` 解 `data.items[].note`。**但日志里从未跑到过这一段**（`signready`/`captured kind`/`guest webview` 三个新日志全 0 次），因为上面那条 Cookie 放行逻辑把流程挡在了前面。下一步：去掉/修正「游客 Cookie 直接放行」，让 `tryGuestWeb()` 有机会执行，再看 `signready` 是否为 `ok`。
   - **v16.4 改动（本次）**：① 
 equireLogin() 删掉「有 a1+webId 就放行」分支 —— 那条放行让游客 Cookie 直接进 SSR 分支，SSR 拿不到东西就抛登录错，	ryGuestWeb() 永远执行不到；现在统一抛「无登录态」，由 eed() catch 走 	ryGuestWeb()。② 游客模式 WebView 起始 URL 从 /（无笔记）改成 /search_result?keyword=...&source=web_search_result_notes（游客 200 且无登录墙，会异步拉笔记）。③ 触发点从「state 里有笔记」改成「DOM 里出现 section.note-item / .note-item / .cover 卡片」，每 2.5s 探测一次，出现即调 __xhsOpenNote() 点详情触发带签名的 /api/sns/web/v1/feed。④ 	ryGuestWeb() 解析同时试 data.items（/feed 详情）与 data.feeds（/homefeed）。**验收日志看三行**：[guest] no login state -> try guest webview first、[Diag] domcards N + [Diag] openNote clicked N/M、[Diag] signready ok + captured kind=feed。
+- **剪贴板分享链接（v16.5 实测，2027-01-01）——小红书/抖音链接直接播放，图文走图片展示**：
+  - **小红书游客态唯一可用入口：Android UA 走分享页 SSR。** 桌面 UA 开 discovery/item/<id>?xsec_token=... 会 302 到 /login；换成 Android UA 同一个 URL 直接 200，__INITIAL_STATE__ 里带完整 
+oteData（
+oteData.data.noteData：	ype/imageList/ideo.media.stream.h264[0].masterUrl/user/interactInfo）。这条链纯 HTTP，不需要 WebView/签名/登录。
+  - **必须带 xsec_token**：从 xhslink.com 短链 302 的 Location 里取（短链本身 302 到 login 但 redirectPath 带 note id + token；或长链里的 xsec_token=）。没有 token 时页面 404 error_code=300031 当前笔记暂时无法浏览。
+  - **state 不是标准 JSON**：含 undefined/
+ew Set(，解析前要清洗（同 XhsApi.parseState 的 replace 串）；顶层是 
+oteData 不是 
+ote。
+  - **视频笔记的 imageList 是封面帧**（10 张），不是图文；只有 	ype != "video" 才当图文笔记，否则会误判成图文。
+  - **图文展示** ui/ImageNoteDialog.java（v16.5 新增）：全屏看图，上一张/下一张/下载/关闭，顶部计数。
+  - **下载规则**：单张直接下；多张弹「下载当前图」/「下载全部图」。Downloader.downloadImage(ctx, it, url, name, cb) + uildImageName(it, index, total)；图片名 平台_作者_时间_N.jpg。
+  - **抖音图文**：DouyinApi.parseAweme 之前遇到 images 直接返回 null（跳过），v16.5 改为 parseImageAweme 解析成 Item.images（playUrl 留空）。
+  - **Item 新增 field**：List<String> images、int imageIndex、isImageNote()；	oJson/fromJson 已带上。
+  - **播放入口**：MainActivity.checkClipboard 里 it.isImageNote() → ImageNoteDialog.show，否则走 PlayDialog.show（已放开 xhs）。
+  - **已知未验证方向**：推荐流（/explore、/homefeed、/search/notes）游客全部 -101 无登录信息，签名合法也过不去；只有分享链接这条路能走。
 - **日志上传改单步直传 ntfy**（v6.6，SLIDELOG2，见第 5 节）；**设置页删日志上传入口**（v6.9，只留调试日志开关，上传自动触发）。
 - **X 登录改回 App 内 WebView**（v7.3，桌面 Chrome UA/第三方 Cookie/混合内容/拦截第三方登录跳回 x.com/只认 `auth_token`/粘贴 Cookie 兜底；v6.5 的屏蔽第三方登录与「推荐粘贴 Cookie」选择页已被取代）。
 - **登录页**：底栏提示在上、按钮在下（v6.4）；平台卡片未登录排最上面（v7.5）。
