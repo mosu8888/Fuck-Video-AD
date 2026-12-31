@@ -32,6 +32,9 @@ public final class ClipLink {
     private static final Pattern P_BV_SHORT = Pattern.compile("https?://b23\\.tv/[0-9A-Za-z]+");
     private static final Pattern P_KS_ID = Pattern.compile("kuaishou\\.com/(?:short-video|fw/photo)/([A-Za-z0-9_\\-]{6,})");
     private static final Pattern P_KS_SHORT = Pattern.compile("https?://(?:v\\.kuaishou\\.com|v\\.m\\.chenzhongtech\\.com)/[A-Za-z0-9_\\-]+");
+    // v16.5: 小红书分享链接。短链 xhslink.com/xxx，或长链 discovery/item/<id> / explore/<id>
+    private static final Pattern P_XHS_ID = Pattern.compile("xiaohongshu\\.com/(?:discovery/item|explore)/([0-9a-f]{24})");
+    private static final Pattern P_XHS_SHORT = Pattern.compile("https?://xhslink\\.com/[A-Za-z0-9_\\-/]+");
 
     /** Finds the first supported video link in a piece of text; null when there is none. */
     public static Found detect(String text) {
@@ -53,6 +56,10 @@ public final class ClipLink {
         if (m.find()) { f.platform = "ks"; f.id = m.group(1); f.url = m.group(); return f; }
         m = P_KS_SHORT.matcher(t);
         if (m.find()) { f.platform = "ks"; f.url = m.group(); return f; }
+        m = P_XHS_ID.matcher(t);
+        if (m.find()) { f.platform = "xhs"; f.id = m.group(1); f.url = m.group(); return f; }
+        m = P_XHS_SHORT.matcher(t);
+        if (m.find()) { f.platform = "xhs"; f.url = m.group(); return f; }
         return null;
     }
 
@@ -70,6 +77,7 @@ public final class ClipLink {
             if ("dy".equals(f.platform)) return resolveDy(id);
             if ("ks".equals(f.platform)) return resolveKs(id);
             if ("bv".equals(f.platform)) return resolveBv(id);
+            if ("xhs".equals(f.platform)) return resolveXhs(f.url, id);
         } catch (Throwable ignored) {}
         return null;
     }
@@ -103,10 +111,168 @@ public final class ClipLink {
         return cur;
     }
 
+    // ---------------- 小红书 v16.5 ----------------
+    // v16.5: 游客态走 Android UA 的“App 分享页”：服务端按 UA 分流，桌面 UA 会 302 去登录，
+    // Android UA 直接 200 且 __INITIAL_STATE__ 里带完整 noteData（视频 masterUrl / 图文 imageList）。
+    private static final String UA_XHS_ANDROID =
+            "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
+
+    private static Item resolveXhs(String shareUrl, String id) {
+        try {
+            if (shareUrl == null || shareUrl.isEmpty()) return null;
+            // 分享链接里必须带 xsec_token，它是游客查看单条笔记的凭证
+            String tok = "";
+            Matcher mt = Pattern.compile("[?&]xsec_token=([^&#]+)").matcher(shareUrl);
+            if (mt.find()) tok = mt.group(1);
+            if (tok.isEmpty()) {
+                // 短链或长链里没带，再展开一次拿完整 302 目标
+                String fin = expand(shareUrl, 5);
+                Matcher mt2 = Pattern.compile("[?&]xsec_token=([^&#]+)").matcher(fin);
+                if (mt2.find()) tok = mt2.group(1);
+            }
+            String url = "https://www.xiaohongshu.com/discovery/item/" + id;
+            if (!tok.isEmpty()) url += "?xsec_token=" + tok + "&xsec_source=app_share&type=video";
+            Http.Resp r = Http.get(url, Http.map(
+                    "User-Agent", UA_XHS_ANDROID,
+                    "Accept", "text/html,application/xhtml+xml,*/*"));
+            if (r.code != 200 || r.body == null) return null;
+            String body = r.body;
+            int at = body.indexOf("__INITIAL_STATE__");
+            if (at < 0) return null;
+            int s = body.indexOf('{', at);
+            if (s < 0) return null;
+            String json = braceJson(body, s);
+            if (json == null) return null;
+            // v16.5: 页面原文是 JS 对象字面量，含 undefined / new Set(...) 等 JSON 不认的写法，先清洗
+            json = json.replace(":undefined", ":null").replace(",undefined", ",null").replace("[undefined", "[null");
+            json = json.replace("new Set(", "(").replace("new Map(", "(");
+            JSONObject root = new JSONObject(json);
+            // v16.5: 分享页的 state 顶层是 noteData（不是 note），路径 noteData.data.noteData
+            JSONObject note = root.optJSONObject("noteData");
+            if (note == null) note = root.optJSONObject("note");
+            if (note == null) return null;
+            JSONObject nd = note.optJSONObject("data");
+            if (nd != null) nd = nd.optJSONObject("noteData");
+            if (nd == null) return null;
+            return parseXhsNote(nd, id);
+        } catch (Throwable t) { return null; }
+    }
+
+    /** Parses one XHS note object (video or image note) into an Item. */
+    private static Item parseXhsNote(JSONObject note, String id) {
+        try {
+            Item it = new Item();
+            it.platform = "xhs";
+            it.id = note.optString("noteId", id);
+            it.title = note.optString("title", "");
+            String desc = note.optString("desc", "");
+            if (it.title.isEmpty()) it.title = desc;
+            JSONObject user = note.optJSONObject("user");
+            if (user != null) {
+                it.author = user.optString("nickname", "");
+                it.avatarUrl = user.optString("avatar", "");
+                it.authorId = user.optString("userId", "");
+            }
+            JSONObject ii = note.optJSONObject("interactInfo");
+            if (ii != null) {
+                String lc = ii.optString("likedCount", "");
+                if (!lc.isEmpty()) try { it.diggCount = Long.parseLong(lc); } catch (Throwable ignored) {}
+                String cc = ii.optString("commentCount", "");
+                if (!cc.isEmpty()) try { it.commentCount = Long.parseLong(cc); } catch (Throwable ignored) {}
+            }
+            it.extra = "android_share";
+            it.xsecToken = "";
+
+            String type = note.optString("type", "");
+            boolean isVideo = "video".equals(type);
+            // 视频笔记的 imageList 是封面帧，不是图文；只有非 video 类型才当图片笔记
+            JSONArray imgs = note.optJSONArray("imageList");
+            if (!isVideo && imgs != null) {
+                for (int i = 0; i < imgs.length(); i++) {
+                    JSONObject im = imgs.optJSONObject(i);
+                    if (im == null) continue;
+                    String best = pickXhsImageUrl(im);
+                    if (best != null && !best.isEmpty()) it.images.add(best);
+                }
+            }
+            // 视频
+            JSONObject video = note.optJSONObject("video");
+            if (video != null) {
+                String mp4 = pickXhsVideoUrl(video);
+                if (mp4 != null && !mp4.isEmpty()) {
+                    it.playUrl = mp4;
+                    if (it.coverUrl.isEmpty()) it.coverUrl = video.optString("image", "") == null ? "" : video.optString("image", "");
+                }
+            }
+            if (isVideo && it.playUrl.isEmpty()) return null;   // 视频笔记没拿到流就不算成功
+            if (isVideo && imgs != null && it.coverUrl.isEmpty() && imgs.length() > 0) {
+                // 封面兜底
+                JSONObject im0 = imgs.optJSONObject(0);
+                if (im0 != null) it.coverUrl = pickXhsImageUrl(im0);
+            }
+            if (it.playUrl.isEmpty() && it.images.isEmpty()) return null;
+            // 纯图文：playUrl 留空，看 images
+            if (it.playUrl.isEmpty() && it.coverUrl.isEmpty() && !it.images.isEmpty()) it.coverUrl = it.images.get(0);
+            return it;
+        } catch (Throwable t) { return null; }
+    }
+
+    /** imageList[].infoList[]：优先 H5_DTL（详情页大图），否则取第一张。 */
+    private static String pickXhsImageUrl(JSONObject image) {
+        try {
+            JSONArray list = image.optJSONArray("infoList");
+            if (list == null) return image.optString("url", "");
+            String first = "";
+            for (int i = 0; i < list.length(); i++) {
+                JSONObject o = list.optJSONObject(i);
+                if (o == null) continue;
+                String u = o.optString("url", "");
+                if (u.isEmpty()) continue;
+                String scene = o.optString("imageScene", "");
+                if ("H5_DTL".equals(scene)) return u;
+                if (first.isEmpty()) first = u;
+            }
+            return first;
+        } catch (Throwable t) { return ""; }
+    }
+
+    /** video.media.stream.{h264,h265,av1}[].masterUrl / master_url / url / backup_urls[]. */
+    private static String pickXhsVideoUrl(JSONObject video) {
+        try {
+            // 本笔记可能是 imageList 里的 video（图文带视频的情况）
+            String direct = video.optString("masterUrl", "");
+            if (direct != null && !direct.isEmpty()) return direct;
+            String direct2 = video.optString("master_url", "");
+            if (direct2 != null && !direct2.isEmpty()) return direct2;
+            JSONObject media = video.optJSONObject("media");
+            if (media == null) media = video;
+            JSONObject stream = media.optJSONObject("stream");
+            if (stream == null) stream = media;
+            for (String codec : new String[]{"h264", "h265", "av1"}) {
+                JSONArray arr = stream.optJSONArray(codec);
+                if (arr == null || arr.length() == 0) continue;
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject o = arr.optJSONObject(i);
+                    if (o == null) continue;
+                    for (String k : new String[]{"masterUrl", "master_url", "url", "backup_url", "backupUrl"}) {
+                        String u = o.optString(k, "");
+                        if (u != null && !u.isEmpty()) return u;
+                    }
+                    JSONArray bk = o.optJSONArray("backup_urls");
+                    if (bk == null) bk = o.optJSONArray("backupUrls");
+                    if (bk != null && bk.length() > 0) {
+                        String u = bk.optString(0, "");
+                        if (u != null && !u.isEmpty()) return u;
+                    }
+                }
+            }
+            return "";
+        } catch (Throwable t) { return ""; }
+    }
+
     // ---------------- 抖音 ----------------
 
-    private static Item resolveDy(String id) {
-        try {
+    private static Item resolveDy(String id) {        try {
             Http.Resp r = Http.get("https://www.iesdouyin.com/share/video/" + id + "/",
                     Http.map("User-Agent", UA_IPHONE, "Accept", "text/html,application/xhtml+xml"));
             if (r.code != 200 || r.body == null) return null;
