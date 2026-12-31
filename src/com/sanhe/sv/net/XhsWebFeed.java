@@ -207,6 +207,7 @@ public final class XhsWebFeed {
             long deadline = start + timeoutMs;
             long lastNudge = 0;
             long lastSignProbe = 0;
+            long lastOpenTry = 0;
             boolean sf1 = false, sf2 = false, askedState = false;
             boolean openedNote = false;
             d("feed", "wait start timeout=" + timeoutMs + "ms captured=" + captured.size() + " served=" + served);
@@ -260,6 +261,13 @@ public final class XhsWebFeed {
                     }
                     long now = SystemClock.uptimeMillis();
                     if (now >= deadline) break;
+                    // v16.4: 游客态 state 已经没有笔记了（SSR 只有 global.appSettings）。
+                    // 触发条件改成「DOM 里出现笔记卡片」——搜索页的笔记是 JS 异步渲染的，
+                    // DOM 一出现就点第一条进详情，页面自己会发带签名的 /api/sns/web/v1/feed。
+                    if (now - lastOpenTry > 2500L) {
+                        lastOpenTry = now;
+                        js("(function(){try{var c=document.querySelectorAll('section.note-item, .note-item, .feeds-page .note-item, a.cover');XhsBridge.onDiag('domcards '+c.length);if(c.length>0){var r=window.__xhsOpenNote?window.__xhsOpenNote():'no-fn';XhsBridge.onDiag('openNote '+r);}}catch(e){}})();");
+                    }
                     if (now - lastNudge > 3500L || lastNudge == 0) {
                         lastNudge = now;
                         nudge();
@@ -578,7 +586,13 @@ public final class XhsWebFeed {
             });
             web = w;
             // v9.6: 游客先开首页预热（服务器/JS 种 a1/gid/webId），再进发现页；直开 /explore 会被 302 到登录页
-            final String startUrl = guestMode ? (guestTarget != null ? guestTarget : "https://www.xiaohongshu.com/") : HOME;
+            // v16.4: 实测 /explore 与 / 在游客态都不再带任何笔记数据（SSR 只有 global.appSettings），
+            // 只有 /search_result/ 对游客 200 且无登录墙 —— 它会异步拉笔记并触发带签名的接口请求，
+            // 正好走我们 hook 截响应的路子。所以游客模式直接开搜索页。
+            final String startUrl = guestMode
+                    ? (guestTarget != null ? guestTarget
+                       : "https://www.xiaohongshu.com/search_result?keyword=%E7%BE%8E%E9%A3%9F&source=web_search_result_notes")
+                    : HOME;
             currentUrl = startUrl;
             try { w.loadUrl(startUrl); } catch (Throwable t) { Diag.log("XhsWeb", "loadUrl " + t); d("web", "loadUrl failed " + t); }
             Diag.log("XhsWeb", "webview started");
