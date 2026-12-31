@@ -101,6 +101,7 @@ public final class Diag {
         try { DBG_ON = appCtx.getSharedPreferences(DBG_PREF, Context.MODE_PRIVATE).getBoolean("debug_log", false); } catch (Throwable t) { DBG_ON = false; }
         if (DBG_ON) { try { com.sanhe.sv.diag.LogUploader.onEnabled(appCtx); } catch (Throwable ignored) {} }
         try { GhLogUploader.init(appCtx); } catch (Throwable ignored) {}
+        try { pruneLocalLogs(); } catch (Throwable ignored) {}   // v16.3: 启动也清本地日志，只留最近2条
         log("Diag", "diagnostics installed");
     }
 
@@ -559,7 +560,7 @@ public final class Diag {
             for (File dir : dirs) {
                 File[] fs = dir.listFiles();
                 if (fs == null) continue;
-                for (File f : fs) if (f.isFile() && f.getName().endsWith(".txt") && !f.getName().startsWith("cookie_")) all.add(f);
+                for (File f : fs) if (f.isFile() && (f.getName().endsWith(".txt") || f.getName().endsWith(".zip")) && !f.getName().startsWith("cookie_")) all.add(f);
             }
             java.util.Collections.sort(all, new java.util.Comparator<File>() {
                 @Override public int compare(File a, File b) { return Long.compare(b.lastModified(), a.lastModified()); }
@@ -575,7 +576,7 @@ public final class Diag {
                     int n = 0;
                     while (cur != null && cur.moveToNext()) {
                         String name = cur.getString(1);
-                        if (name == null || !name.endsWith(".txt") || name.startsWith("cookie_")) continue;
+                        if (name == null || !(name.endsWith(".txt") || name.endsWith(".zip")) || name.startsWith("cookie_")) continue;
                         n++;
                         if (n > 2) {
                             try { appCtx.getContentResolver().delete(android.content.ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cur.getLong(0)), null, null); } catch (Throwable ignored) {}
