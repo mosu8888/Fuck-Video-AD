@@ -28,7 +28,7 @@ public final class Cookies {
     public static final String DY = "dy", KS = "ks", BV = "bv", XHS = "xhs", WB = "wb", X = "x";
     public static final String[] PLATFORMS = {DY, KS, BV, XHS, WB, X};
     /** v6.2: 小红书入口暂时隐藏的静态开关 —— 改回 true 重新打包即恢复（代码与 Cookie 支持都保留）。 */
-    public static final boolean SHOW_XHS = false;   // v11.9: 小红书游客/登录均被风控，先隐藏   // v6.6: 重新打开小红书入口（游客 + Cookie 都走 XhsApi）
+    public static final boolean SHOW_XHS = true;    // v12.0: 重新打开小红书入口（游客走隐藏 WebView 截 /feed 详情流，不要求登录）
 
     /** 设置页 / 底栏实际显示的平台（小红书按 SHOW_XHS 开关过滤）。 */
     public static String[] visiblePlatforms() {
