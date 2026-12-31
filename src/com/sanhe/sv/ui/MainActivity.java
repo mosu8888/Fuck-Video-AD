@@ -946,7 +946,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
                     } }).start();
         }
         updateSearchVisibility();
-        if (wbCatBtn != null) { wbCatBtn.setVisibility(View.GONE); if (clearScreen && pages[cur] != null) pages[cur].setUiHidden(true); wbCatBtn.setText(catBtnLabel()); wbCatBtn.bringToFront(); }
+        if (wbCatBtn != null) { wbCatBtn.setVisibility((clearScreen || "x".equals(PLATFORMS[cur])) ? View.GONE : View.VISIBLE); if (clearScreen && pages[cur] != null) pages[cur].setUiHidden(true); wbCatBtn.setText(catBtnLabel()); wbCatBtn.bringToFront(); }
         refreshDySearchProbe();        // v5.5: 切到小抖时确认抖音登录还是可用的
         // v3.2: old page's onHide() used to clear the shared spinner/pause badges after the new page
         // had set them -> black first screen with no spinner. Re-push the visible page's state now.
@@ -1318,9 +1318,13 @@ public class MainActivity extends Activity implements FeedPage.Host {
                     return;
                 }
                 try {
-                    if (pages[cur] != null) pages[cur].pauseForSourceMenu();   // v16.5: 剪贴板视频播放前暂停当前视频，避免双声
-                    PlayDialog.dismissActive();          // a different clip was already open → make way for the new link
-                    PlayDialog.show(MainActivity.this, it);
+                    if (it.isImageNote()) {          // v16.5: 图文链接 → 图文展示
+                        PlayDialog.dismissActive();
+                        ImageNoteDialog.show(MainActivity.this, it);
+                    } else {
+                        PlayDialog.dismissActive();          // a different clip was already open → make way for the new link
+                        PlayDialog.show(MainActivity.this, it);
+                    }
                 }
                 catch (Throwable t) { android.widget.Toast.makeText(MainActivity.this, "链接解析失败", android.widget.Toast.LENGTH_SHORT).show(); }
             }});
