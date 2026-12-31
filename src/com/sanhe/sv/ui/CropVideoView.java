@@ -231,6 +231,7 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
 
     /** v4.7: full teardown — only for stop(), surface loss and destroy(). */
     private void releasePlayer() {
+        releaseWarm();                   // v8.2: 一并丢掉预热播放器
         loading = false;
         prepared = false;               // v6.3: a released player can never be 'prepared' (stale flag blocked surface rebuilds)
         resetAudioLevel(false);          // v6.0: release the enhancer together with the player
@@ -363,83 +364,179 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
     private static String fmtDb(float v) { try { return String.format(java.util.Locale.US, "%.1f", v); } catch (Throwable t) { return "" + v; } }
     private static String fmt2(float v) { try { return String.format(java.util.Locale.US, "%.2f", v); } catch (Throwable t) { return "" + v; } }
 
+    // ---------------- v8.2: 下一条「预热播放器」：本地文件预取完成后提前 prepare，滑过去直接开播 ----------------
+    private MediaPlayer warmMp = null;
+    private String warmUrl = null;
+    private boolean warmPrepared = false;
+    private boolean warmError = false;
+
+    private static String shortName(String u) {
+        if (u == null) return "";
+        int i = u.lastIndexOf('/');
+        return i >= 0 ? u.substring(i + 1) : u;
+    }
+
+    /**
+     * v8.2: 给即将上屏的下一条提前把 MediaPlayer prepare 好（只 prepare，不 start、不占屏、不渲染）。
+     * 同一地址重复调用无操作；u 为空 或 换了一条 -> 释放旧的预热。
+     */
+    public void prewarm(String u) {
+        if (released) return;
+        if (u == null || u.isEmpty()) { if (warmMp != null) releaseWarm(); return; }
+        if (warmMp != null && u.equals(warmUrl) && !warmError) return;
+        releaseWarm();
+        try {
+            MediaPlayer mp = new MediaPlayer();
+            warmMp = mp; warmUrl = u; warmPrepared = false; warmError = false;
+            mp.setAudioStreamType(AudioManager.STREAM_MUSIC);
+            mp.setLooping(looping);
+            mp.setDataSource(getContext(), Uri.parse(u));
+            mp.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
+                @Override public void onPrepared(MediaPlayer m) {
+                    if (m != warmMp) return;
+                    warmPrepared = true;
+                    try { com.sanhe.sv.diag.Diag.log("Play", "prewarm ready " + shortName(warmUrl) + " w=" + m.getVideoWidth() + " h=" + m.getVideoHeight()); } catch (Throwable ignored) {}
+                }
+            });
+            mp.setOnErrorListener(new MediaPlayer.OnErrorListener() {
+                @Override public boolean onError(MediaPlayer m, int what, int extra) {
+                    if (m == warmMp) { warmError = true; releaseWarm(); }
+                    return true;
+                }
+            });
+            mp.prepareAsync();
+            try { com.sanhe.sv.diag.Diag.log("Play", "prewarm start " + shortName(u)); } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            releaseWarm();
+        }
+    }
+
+    private void releaseWarm() {
+        final MediaPlayer p = warmMp;
+        warmMp = null; warmUrl = null; warmPrepared = false; warmError = false;
+        if (p != null) {
+            clearListeners(p);
+            try { p.reset(); } catch (Throwable ignored) {}
+            try { p.release(); } catch (Throwable ignored) {}
+        }
+    }
+
     private void startPlayer() {
         if (released || url == null || !surfaceReady) return;
         loading = false;
         prepared = false; frameFired = false;
         try {
-            MediaPlayer mp = player;
-            if (mp == null) { mp = new MediaPlayer(); player = mp; }
-            else { clearListeners(mp); try { mp.reset(); } catch (Throwable ignored) {} }
-            resetAudioLevel(true);       // v6.0: every clip starts neutral, then gets its own gain in onPrepared
-            mp.setAudioStreamType(AudioManager.STREAM_MUSIC);
-            mp.setLooping(looping);
-            if (headers != null && !headers.isEmpty()) mp.setDataSource(getContext(), Uri.parse(url), headers);
-            else mp.setDataSource(getContext(), Uri.parse(url));
+            boolean adopted = false;
+            boolean readyNow = false;
+            MediaPlayer mp = null;
+            if (warmMp != null && warmUrl != null && warmUrl.equals(url) && !warmError) {
+                // v8.2: 用已经预热好的播放器：prepare 早已完成（或正在收尾），直接接管并开播
+                mp = warmMp; warmMp = null; warmUrl = null;
+                adopted = true; readyNow = warmPrepared;
+                warmPrepared = false;
+                clearListeners(mp);
+                final MediaPlayer old = player;
+                if (old != null && old != mp) {
+                    clearListeners(old);
+                    try { old.reset(); } catch (Throwable ignored) {}
+                    try { old.release(); } catch (Throwable ignored) {}
+                }
+                player = mp;
+                resetAudioLevel(true);
+                mp.setLooping(looping);
+                try { com.sanhe.sv.diag.Diag.log("Play", "warm adopt " + shortName(url) + " prepared=" + readyNow); } catch (Throwable ignored) {}
+            } else {
+                if (warmMp != null) releaseWarm();     // 预热的是别的片子：丢掉
+                mp = player;
+                if (mp == null) { mp = new MediaPlayer(); player = mp; }
+                else { clearListeners(mp); try { mp.reset(); } catch (Throwable ignored) {} }
+                resetAudioLevel(true);       // v6.0: every clip starts neutral, then gets its own gain in onPrepared
+                mp.setAudioStreamType(AudioManager.STREAM_MUSIC);
+                mp.setLooping(looping);
+                if (headers != null && !headers.isEmpty()) mp.setDataSource(getContext(), Uri.parse(url), headers);
+                else mp.setDataSource(getContext(), Uri.parse(url));
+            }
             // v4.7: one Surface for the lifetime of the surface texture (released in releasePlayer)
             if (surface == null) {
                 SurfaceTexture st = getSurfaceTexture();
                 if (st != null) surface = new Surface(st);
             }
             if (surface != null) mp.setSurface(surface);
-            mp.setOnVideoSizeChangedListener(new MediaPlayer.OnVideoSizeChangedListener() {
-                @Override public void onVideoSizeChanged(MediaPlayer m, int w, int h) {
-                    if (w <= 0 || h <= 0) return;
-                    videoW = w; videoH = h; applyCrop();
-                    if (listener != null) listener.onVideoSize(w, h);
-                }
-            });
-            mp.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
-                @Override public void onPrepared(MediaPlayer m) {
-                    loading = false;
-                    prepared = true;
-                    try { if (m.getVideoWidth() > 0) { videoW = m.getVideoWidth(); videoH = m.getVideoHeight(); } } catch (Throwable ignored) {}
-                    applyCrop();
-                    if (startPosMs > 0) {        // v3.5: resume where the expired link left off
-                        try { m.seekTo(startPosMs); } catch (Throwable ignored) {}
-                    }
-                    applyCachedLoudness(m);                // v7.6: 增益已知就赶在第一帧出声前应用
-                    if (wantPlay) { try { m.start(); } catch (Throwable ignored) {} }
-                    startLoudnessProbe(m, url, headers);   // v6.0/v7.6: loudness normalisation (background, never blocks playback)
-                    // Safety net: if the rendering callback never arrives shortly after start,
-                    // reveal the surface anyway so the UI can never stay stuck on the spinner.
-                    main.removeCallbacks(fallbackFrame);
-                    if (wantPlay) main.postDelayed(fallbackFrame, FIRST_FRAME_FALLBACK_MS);
-                    main.removeCallbacks(tick);
-                    main.post(tick);
-                    if (listener != null) listener.onReady();
-                }
-            });
-            mp.setOnInfoListener(new MediaPlayer.OnInfoListener() {
-                @Override public boolean onInfo(MediaPlayer m, int what, int extra) {
-                    if (what == MediaPlayer.MEDIA_INFO_BUFFERING_START) { if (listener != null) listener.onBuffering(true); }
-                    else if (what == MediaPlayer.MEDIA_INFO_BUFFERING_END) { if (listener != null) listener.onBuffering(false); }
-                    else if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) { fireFirstFrame(); }
-                    return false;
-                }
-            });
-            mp.setOnCompletionListener(new MediaPlayer.OnCompletionListener() {
-                @Override public void onCompletion(MediaPlayer m) {
-                    if (looping) return;
-                    if (listener != null) listener.onCompletion();
-                }
-            });
-            mp.setOnErrorListener(new MediaPlayer.OnErrorListener() {
-                @Override public boolean onError(MediaPlayer m, int what, int extra) {
-                    loading = false;
-                    prepared = false;
-                    main.removeCallbacks(tick);
-                    main.removeCallbacks(fallbackFrame);
-                    if (listener != null) listener.onError("视频播放出错 (" + what + "/" + extra + ")");
-                    return true;
-                }
-            });
-            loading = true;
-            mp.prepareAsync();
+            attachPlayerListeners(mp);
+            if (adopted) {
+                if (readyNow) handlePrepared(mp);     // 已 prepare：立刻 start，第一帧几乎马上出来
+                else loading = true;                  // 预热还在 prepare 中：等 onPrepared 回调
+            } else {
+                loading = true;
+                mp.prepareAsync();
+            }
         } catch (Throwable t) {
             loading = false;
             if (listener != null) listener.onError("视频播放出错：" + (t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage()));
         }
+    }
+
+    private void attachPlayerListeners(final MediaPlayer m) {
+        m.setOnVideoSizeChangedListener(new MediaPlayer.OnVideoSizeChangedListener() {
+            @Override public void onVideoSizeChanged(MediaPlayer mp, int w, int h) {
+                if (mp != player) return;
+                if (w <= 0 || h <= 0) return;
+                videoW = w; videoH = h; applyCrop();
+                if (listener != null) listener.onVideoSize(w, h);
+            }
+        });
+        m.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
+            @Override public void onPrepared(MediaPlayer mp) { handlePrepared(mp); }
+        });
+        m.setOnInfoListener(new MediaPlayer.OnInfoListener() {
+            @Override public boolean onInfo(MediaPlayer mp, int what, int extra) {
+                if (mp != player) return false;
+                if (what == MediaPlayer.MEDIA_INFO_BUFFERING_START) { if (listener != null) listener.onBuffering(true); }
+                else if (what == MediaPlayer.MEDIA_INFO_BUFFERING_END) { if (listener != null) listener.onBuffering(false); }
+                else if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) { fireFirstFrame(); }
+                return false;
+            }
+        });
+        m.setOnCompletionListener(new MediaPlayer.OnCompletionListener() {
+            @Override public void onCompletion(MediaPlayer mp) {
+                if (mp != player || looping) return;
+                if (listener != null) listener.onCompletion();
+            }
+        });
+        m.setOnErrorListener(new MediaPlayer.OnErrorListener() {
+            @Override public boolean onError(MediaPlayer mp, int what, int extra) {
+                if (mp != player) return true;
+                loading = false;
+                prepared = false;
+                main.removeCallbacks(tick);
+                main.removeCallbacks(fallbackFrame);
+                if (listener != null) listener.onError("视频播放出错 (" + what + "/" + extra + ")");
+                return true;
+            }
+        });
+    }
+
+    /** v8.2: prepared（无论是普通 prepareAsync 还是预热接管）之后的统一处理：起播 + 音量归一 + 首帧兜底。 */
+    private void handlePrepared(MediaPlayer m) {
+        if (m != player) return;
+        loading = false;
+        prepared = true;
+        try { if (m.getVideoWidth() > 0) { videoW = m.getVideoWidth(); videoH = m.getVideoHeight(); } } catch (Throwable ignored) {}
+        applyCrop();
+        if (videoW > 0 && videoH > 0 && listener != null) listener.onVideoSize(videoW, videoH);
+        if (startPosMs > 0) {        // v3.5: resume where the expired link left off
+            try { m.seekTo(startPosMs); } catch (Throwable ignored) {}
+        }
+        applyCachedLoudness(m);                // v7.6: 增益已知就赶在第一帧出声前应用
+        if (wantPlay) { try { m.start(); } catch (Throwable ignored) {} }
+        startLoudnessProbe(m, url, headers);   // v6.0/v7.6: loudness normalisation (background, never blocks playback)
+        // Safety net: if the rendering callback never arrives shortly after start,
+        // reveal the surface anyway so the UI can never stay stuck on the spinner.
+        main.removeCallbacks(fallbackFrame);
+        if (wantPlay) main.postDelayed(fallbackFrame, FIRST_FRAME_FALLBACK_MS);
+        main.removeCallbacks(tick);
+        main.post(tick);
+        if (listener != null) listener.onReady();
     }
 
     private void fireFirstFrame() {

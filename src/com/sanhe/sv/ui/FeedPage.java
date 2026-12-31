@@ -192,6 +192,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     // v4.0: 3 s prefetch gate — nothing is downloaded for the next clips until the clip on screen has played 3 s;
     // swiping on earlier cancels the timer and keeps the gate shut (the new clip then has to earn its own 3 s).
     private boolean prefetchGateOpen = false;
+    private long swipeAt = 0;             // v8.2: 上次上滑/切条的时刻，用来记「上滑→出首帧」耗时
     private Runnable prefetchGateTask;
     // v4.0: 10 s load timeout report (one error_*.txt per load attempt, only when the first frame never arrived)
     private static final long LOAD_TIMEOUT_MS = 10000L;
@@ -856,7 +857,8 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
                     long sg = com.sanhe.sv.diag.Diag.splashGoneAt();
                     com.sanhe.sv.diag.Diag.dlog(platform, "play", "firstFrame key=" + showingKey + " quick=" + quickSeeded
                             + " live=" + liveMode + " url=" + com.sanhe.sv.diag.Diag.urlForLog(lastHandedUrl)
-                            + " splashGone→now=" + (sg > 0 ? (now - sg) + "ms" : "n/a") + " sinceBoot=" + com.sanhe.sv.diag.Diag.sinceBootMs() + "ms");
+                            + " splashGone→now=" + (sg > 0 ? (now - sg) + "ms" : "n/a") + " sinceBoot=" + com.sanhe.sv.diag.Diag.sinceBootMs() + "ms"
+                            + " swipe→firstFrame=" + (swipeAt > 0 ? (now - swipeAt) + "ms" : "n/a"));
                 } catch (Throwable ignored) {}
                 frameShown = true; buffering = false; videoError = false;
                 // v5.3: 记下这次真正出画面的那条 + 起播地址，下次冷启动直接起播
@@ -890,6 +892,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
                 long nowW = android.os.SystemClock.uptimeMillis();
                 if (nowW - lastLoudWarmAt >= 900L) { lastLoudWarmAt = nowW; warmLoudAhead(); }
             } catch (Throwable ignored) {}
+            try { prewarmNext(); } catch (Throwable ignored) {}   // v8.2: 预取一完成就预热下一条
             if (scrubActive || boosting) return;   // v4.4: the bar belongs to the finger / speed hold right now
             if (!frameShown) return;               // v4.9: while the next clip is still loading the player can still report the OLD clip's position — never paint that
             int dur = video.getDurationMs();
@@ -1035,7 +1038,10 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             liveCell = (LinearLayout) liveIcon.getParent();
             liveLabel = (TextView) liveCell.getChildAt(1);
         }
-        // v8.0: 「我的」「下载」两格移到宿主底栏（当前源图标左右），左列只留 看直播/看视频（和清晰度切换）
+        // v8.2: 「我的」「下载」回到左列（和 看直播/看视频 同一个圆角细框里），底栏只留居中的当前源图标
+        personIcon = addCell(leftBar, IconView.PERSON, "我的", new OnClickListener() { @Override public void onClick(View v) { host.openMy(); } });
+        downloadIcon = addCell(leftBar, IconView.DOWNLOAD, "下载", new OnClickListener() { @Override public void onClick(View v) { doDownload(); } });
+        downloadCellL = (LinearLayout) downloadIcon.getParent();
         leftBar.setBackground(frameBox(14));        // v3.3 hairline frame around 我的 / 下载
         leftBar.setPadding(dp(2), dp(2), dp(2), dp(2));        // v3.5: tighter frame padding
         LayoutParams llp = new LayoutParams(dp(64), LayoutParams.WRAP_CONTENT);
@@ -1216,32 +1222,22 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         zlp.leftMargin = dp(12);
         content.addView(zoomResetBtn, zlp);
 
-        // v8.1: 「切换横屏」按钮 —— 深色半透明圆角胶囊：左边旋转小图标 + 右边白字。
-        // 竖屏时在视频下方黑条区居中（右侧操作栏的左边）；横屏时挪到屏幕最左侧，文字变「切换竖屏」，点它切回竖屏。
+        // v8.2: 「切换横屏」按钮 —— 圆形深色半透明小按钮，只留旋转图标（无文字）。
+        // 竖屏时在右侧操作栏「很赞」图标正上方；横屏时挪到屏幕最左侧居中，点它切回竖屏。
         rotateBtn = new LinearLayout(c);
         rotateBtn.setOrientation(LinearLayout.HORIZONTAL);
-        rotateBtn.setGravity(Gravity.CENTER_VERTICAL);
+        rotateBtn.setGravity(Gravity.CENTER);
         rotateBtn.setClickable(true);
         rotateBtn.setContentDescription("切换横屏");
         GradientDrawable rb = new GradientDrawable();
-        rb.setShape(GradientDrawable.RECTANGLE);
+        rb.setShape(GradientDrawable.OVAL);
         rb.setColor(0xB31A1A1E);
-        rb.setCornerRadius(dp(23));
         rb.setStroke(Math.max(1, dp(1)), 0x40FFFFFF);
         rotateBtn.setBackground(rb);
-        rotateBtn.setPadding(dp(15), dp(10), dp(18), dp(10));
         rotateIco = new ImageView(c);
         rotateIco.setImageResource(com.sanhe.sv.R.drawable.ic_rotate_screen);
         rotateIco.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        rotateBtn.addView(rotateIco, new LinearLayout.LayoutParams(dp(20), dp(20)));
-        rotateTxt = new TextView(c);
-        rotateTxt.setText("切换横屏");
-        rotateTxt.setTextColor(Color.WHITE);
-        rotateTxt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        rotateTxt.setIncludeFontPadding(false);
-        LinearLayout.LayoutParams rtlp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        rtlp.leftMargin = dp(7);
-        rotateBtn.addView(rotateTxt, rtlp);
+        rotateBtn.addView(rotateIco, new LinearLayout.LayoutParams(dp(24), dp(24)));
         rotateBtn.setVisibility(GONE);
         rotateBtn.setOnClickListener(new OnClickListener() { @Override public void onClick(View v) {
             manualLand = !manualLand;
@@ -1251,16 +1247,15 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             if (host instanceof View) { }   // no-op
             main.postDelayed(new Runnable() { @Override public void run() { applyLayout(); } }, 420);
         }});
-        LayoutParams rblp = new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
-        rblp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
-        content.addView(rotateBtn, rblp);
+        LayoutParams rblp = new LayoutParams(dp(42), dp(42));
+        rblp.gravity = Gravity.BOTTOM | Gravity.END;
+        addView(rotateBtn, rblp);      // root 层：右侧操作栏顶上，不上滑跟随画面
 
     }
 
-    /** v8.1: 横屏时文字换成「切换竖屏」。 */
+    /** v8.2: 按钮只留图标（无文字），只同步无障碍描述。 */
     private void syncRotateLabel() {
-        if (rotateTxt == null) return;
-        rotateTxt.setText(manualLand ? "切换竖屏" : "切换横屏");
+        if (rotateTxt != null) rotateTxt.setText(manualLand ? "切换竖屏" : "切换横屏");
         if (rotateBtn != null) rotateBtn.setContentDescription(manualLand ? "切换竖屏" : "切换横屏");
     }
 
@@ -1564,7 +1559,6 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         // v3.0: title sits right above the bottom icon row (was ~34dp gap on top of the reserved strip)
         int titleGap = land ? 12 : (bottomReserve > 0 ? 4 : 26);
         int lift = land ? 0 : titleLift;                       // v4.4: title (only) rises above a floating host icon
-        if (!land && rotateBtn != null && rotateBtn.getVisibility() == VISIBLE) lift += dp(46);   // v8.1: 给下方「切换横屏」让位
         tlp.bottomMargin = bottom + dp(titleGap) + bottomReserve + lift;
         // v3.8: the title box is exactly as wide as the bottom tab-bar frame and shares its left / right edges
         // (the bar is centred on the whole screen, so the box is centred on the same axis).
@@ -1594,7 +1588,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         zlp.topMargin = land ? dp(70) : 0;      // v8.1: landscape -> 倒影「还原」下移，给最左侧的「切换竖屏」让位
         zoomResetBtn.setLayoutParams(zlp);
 
-        // v8.1: 「切换横屏」按钮：竖屏时视频下方居中（右侧操作栏左边，紧贴底栏上沿）；横屏时最左侧居中。
+        // v8.2: 「切换横屏」按钮：竖屏时在右侧操作栏「很赞」图标正上方（圆按钮、无文字）；横屏时最左侧居中。
         if (rotateBtn != null) {
             boolean rbShow = visible && !liveMode && !profileMode && !animating && !videoError && clipIsLandscape();   // v8.1: 仅横屏画幅的视频才显示
             rotateBtn.setVisibility(rbShow ? VISIBLE : GONE);
@@ -1606,10 +1600,10 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
                 blp2.bottomMargin = 0;
                 blp2.rightMargin = 0;
             } else {
-                blp2.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+                blp2.gravity = Gravity.BOTTOM | Gravity.END;
                 blp2.leftMargin = 0;
-                blp2.rightMargin = 0;
-                blp2.bottomMargin = (barTop > 0 ? barTop + dp(2) : bottom + dp(46));
+                blp2.rightMargin = right + dp(16);
+                blp2.bottomMargin = barBottom + fixedBarH + likeBarH + dp(6);
             }
             rotateBtn.setLayoutParams(blp2);
         }
@@ -2447,6 +2441,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
                 try { com.sanhe.sv.diag.Diag.log("Feed", "race win key=" + win.key() + " ahead=" + (best - idx) + " waited=" + waited + "ms"); } catch (Throwable ignored) {}
                 mgr.index = best;
                 showingKey = null;
+                swipeAt = android.os.SystemClock.elapsedRealtime();   // v8.2: 切到已 ready 的那条也算一次起播计时
                 resetPosition();
                 render();
                 return;
@@ -2492,6 +2487,23 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         } catch (Throwable ignored) {}
     }
 
+    /**
+     * v8.2: 下一条若已完整预取到本地，就让播放器提前把它 prepare 好（预热）；滑过去时直接接管开播，
+     * 不再走 setDataSource/prepareAsync 的等待。没完成/不适用时清掉预热。
+     */
+    private void prewarmNext() {
+        if (video == null) return;
+        if (!visible || liveMode || profileMode || mgr == null || prefetcher == null) { video.prewarm(null); return; }
+        if (mobileBlocked || mobileAsking || needMobileConsent()) { video.prewarm(null); return; }
+        int i = mgr.index + 1;
+        if (i >= mgr.items.size()) { video.prewarm(null); return; }
+        Item nx = mgr.items.get(i);
+        if (nx == null) { video.prewarm(null); return; }
+        File f = prefetcher.completed(nx);
+        if (f != null && f.exists() && f.length() > 0) video.prewarm("file://" + f.getAbsolutePath());
+        else video.prewarm(null);
+    }
+
     private void refreshPrefetch() {
         if (prefetcher == null) return;
         if (!visible) return;
@@ -2510,6 +2522,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         Item prev = (idx > 0 && idx - 1 < mgr.items.size()) ? mgr.items.get(idx - 1) : null;   // v4.7: keep the previous file for an instant swipe-back
         prefetcher.setWindow(prev, cur, ahead);
         warmLoudAhead();   // v7.6: 窗口一动就顺手给后面的片子预热响度增益（有缓存/在算的会直接跳过）
+        prewarmNext();     // v8.2: 下一条已落地就提前 prepare
     }
 
     // ---------------- FeedManager.Callback ----------------
@@ -3270,10 +3283,9 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
                     + " authHdr=" + authHdr + " cached=" + (prefetcher != null && prefetcher.completed(it) != null));
         } catch (Throwable ignored) {}
         File cached = prefetcher == null ? null : prefetcher.completed(it);
-        // v4.0: the in-progress .part loopback stream is no longer handed to the player. Streaming a file
-        // that is still being written could stall mid-clip (rec40 froze at the buffered edge), so a clip that
-        // is not fully prefetched yet plays straight from the CDN instead; the finished file is used next time.
-        String partial = null;
+        // v8.2: 上滑就马上播 —— 还没下完但已经下了一部分的，直接用本地回环流从已下载的数据起播（边下边播），
+        // 不再干等 CDN 建连/缓冲（实测冷启要 2~5.5 秒）；预取线程同时把当前这条排到最高优先级继续下完。
+        String partial = (cached == null && prefetcher != null && !liveMode) ? prefetcher.streamUrl(it) : null;
         playingCached = cached != null;
         resumeMs = 0; lastPosMs = 0;
         {
@@ -3285,7 +3297,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         mobileHoldAtStart = false;
         // v3.5: the link we are about to hand to the player has expired (or is about to): ask for a fresh
         // one first instead of waiting for the 403 to come back as a playback error
-        if (!playingCached && !refreshing && MediaUrls.isStale(it)) {
+        if (!playingCached && partial == null && !refreshing && MediaUrls.isStale(it)) {
             video.setLooping(!liveMode);
             frameMask.setVisibility(VISIBLE);
             updateZoomUi();
@@ -3306,7 +3318,8 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             first = urlCandidates.isEmpty() ? it.playUrl : urlCandidates.get(0);
         }
         video.setLooping(!liveMode);                // v3.3: live rooms stop at the end instead of looping a stale buffer
-        com.sanhe.sv.diag.Diag.log("Feed", "start " + it.platform + " key=" + showingKey + " cached=" + (cached != null) + " live=" + liveMode);
+        com.sanhe.sv.diag.Diag.log("Feed", "start " + it.platform + " key=" + showingKey + " cached=" + (cached != null) + " partial=" + (partial != null) + " live=" + liveMode);
+        if (partial != null) { try { com.sanhe.sv.diag.Diag.dlog(platform, "play", "partial stream key=" + showingKey); } catch (Throwable ignored) {} }
         lastHandedUrl = first;
         video.setClipKey(it.key());                  // v6.7: 响度归一按视频 key 缓存（本地缓存文件 url 会变）
         video.setSource(first, playingCached ? null : vh);   // hides the old clip's frame until the new one renders (and resets zoom to 1x)
@@ -3618,6 +3631,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     }
 
     private void commitMove(int dir) {
+        swipeAt = android.os.SystemClock.elapsedRealtime();   // v8.2: 「上滑→出首帧」计时起点
         content.animate().cancel();
         peekLayer.animate().cancel();
         if (dir < 0) mgr.next(); else mgr.prev();

@@ -142,29 +142,14 @@ public class MainActivity extends Activity implements FeedPage.Host {
         FrameLayout iconSlot = new FrameLayout(this);
         iconSlot.setClipChildren(false);
         iconSlot.setClipToPadding(false);
-        // v7.1: 边框缩小到只包住正中的当前源图标（原先整条 224dp 的大框去掉了）
-        View iconFrame = new View(this);
-        iconFrame.setBackground(FeedPage.frameBox(20, getResources().getDisplayMetrics().density));
-        iconFrame.setClickable(false);
-        FrameLayout.LayoutParams iflp = new FrameLayout.LayoutParams(dp(72), dp(72), Gravity.CENTER);
-        iconSlot.addView(iconFrame, iflp);
+        // v8.2: 底栏只留居中的当前源图标，去掉外面的白细框
         final int[] iconRes = com.sanhe.sv.auth.Cookies.SHOW_XHS
                 ? new int[]{R.drawable.ic_tab_douyin, R.drawable.ic_tab_kuaishou, R.drawable.ic_tab_bilibili, R.drawable.ic_tab_xiaohongshu, R.drawable.ic_tab_weibo, R.drawable.ic_tab_x}
                 : new int[]{R.drawable.ic_tab_douyin, R.drawable.ic_tab_kuaishou, R.drawable.ic_tab_bilibili, R.drawable.ic_tab_weibo, R.drawable.ic_tab_x};
         // v3.5: three identical 46dp squares on one baseline (vertically centred in the 58dp bar), the
         // selected one gets a white ring drawn 4dp outside its square (same square size, never scaled).
-        for (int i = 0; i < TAB_COUNT; i++) {
-            GradientDrawable ring = iconRing();
-            ring.setAlpha(0);
-            iconRings[i] = ring;
-            ImageView rv = new ImageView(this);
-            rv.setBackground(ring);
-            rv.setClickable(false);
-            // v6.9: 底栏只显示当前源的一个图标 —— 圆环直接固定在底栏正中
-            FrameLayout.LayoutParams rlp = new FrameLayout.LayoutParams(dp(RING_DP), dp(RING_DP), Gravity.CENTER);
-            iconSlot.addView(rv, rlp);
-            ringViews[i] = rv;
-        }
+        // v8.2: 底栏只留图标，白圈也去掉（ringViews / iconRings 全为 null）
+        for (int i = 0; i < TAB_COUNT; i++) { ringViews[i] = null; iconRings[i] = null; }
         for (int i = 0; i < TAB_COUNT; i++) {
             final int idx = i;
             ImageView iv = new ImageView(this);
@@ -228,18 +213,8 @@ public class MainActivity extends Activity implements FeedPage.Host {
         // v8.0: 去掉「视频源」按钮（连同上方切换图标）；点居中的当前源图标本身就打开视频源面板（见上）。
         // v8.0: 底栏 = 「下载」+ 当前源图标（居中）+「我的」三者作为一个整体水平居中。
         // 原先在左列里的「我的」「下载」两格已从 FeedPage 左列去掉，统一放到底栏这里，不再重复。
-        LinearLayout dlCell = makeBarCell(IconView.DOWNLOAD, "下载", new View.OnClickListener() { @Override public void onClick(View v) {
-            FeedPage p = pages[cur];
-            if (p != null) p.downloadCurrent(); else doMy();
-        } });
-        LinearLayout myCell = makeBarCell(IconView.PERSON, "我的", new View.OnClickListener() { @Override public void onClick(View v) { doMy(); } });
-        LinearLayout.LayoutParams cellLp = new LinearLayout.LayoutParams(dp(52), LinearLayout.LayoutParams.WRAP_CONTENT);
-        cellLp.rightMargin = dp(10);
-        centerGroup.addView(dlCell, cellLp);
+        // v8.2: 「下载」「我的」回到左列（FeedPage.leftBar），底栏只居中放当前源图标
         centerGroup.addView(iconSlot, new LinearLayout.LayoutParams(dp(72), dp(72)));
-        LinearLayout.LayoutParams cellRp = new LinearLayout.LayoutParams(dp(52), LinearLayout.LayoutParams.WRAP_CONTENT);
-        cellRp.leftMargin = dp(10);
-        centerGroup.addView(myCell, cellRp);
         FrameLayout.LayoutParams cglp = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
         bottomIcons.addView(centerGroup, cglp);
         // three slots wide, centred along the bottom edge; the playback progress bar sits right underneath (inside FeedPage)

@@ -33,7 +33,7 @@ import java.util.Locale;
  */
 public final class Prefetcher {
     public static final int AHEAD = 6;                                   // v8.0: 提前并行预加载接下来最多 6 条
-    public static final int WORKERS = 3;                                 // v8.0: 3 条同时下，最近的下一条排在最前
+    public static final int WORKERS = 2;                                 // v8.2: 2 条同时下（给正在播放的那条留带宽），最近的下一条排在最前
     /** v8.0: 移动网络只预取 2 条，WiFi 6 条（省流量、少抢带宽）。 */
     public static int aheadNow() { return com.sanhe.sv.net.NetState.mobile() ? 2 : AHEAD; }
     private static final long MAX_CACHE_BYTES = 160L * 1024 * 1024;      // hard cap for one page's cache dir
@@ -44,6 +44,8 @@ public final class Prefetcher {
     private final Object lock = new Object();
 
     private final HashSet<String> allowed = new HashSet<>();   // file names that may stay on disk
+    private final HashSet<String> inflight = new HashSet<>();   // v8.2: 正在下载中的文件名
+    private boolean live = false;                               // v8.2: 直播/非点播窗口（不预取当前条）
     private final HashSet<String> failed = new HashSet<>();    // names that failed this session (no retry loops)
     private final ArrayList<Item> queue = new ArrayList<>();   // clips waiting to be downloaded (nearest first)
     private final ArrayList<Thread> workers = new ArrayList<>();   // v8.0: 多个并行下载线程
@@ -178,6 +180,17 @@ public final class Prefetcher {
             }
             allowed.clear();
             allowed.addAll(keep);
+            // v8.2: 当前这条正在边下边播（有 .part 且没在下）-> 排到队首最高优先级，优先把它下完，避免播到已下边缘卡住
+            if (current != null && !live) {
+                try {
+                    String cn = fileName(current);
+                    File cp = new File(dir, cn + ".part");
+                    if (!new File(dir, cn).exists() && cp.exists() && cp.length() > 0 && !failed.contains(cn) && !inflight.contains(cn)) {
+                        for (int k = queue.size() - 1; k >= 0; k--) { if (fileName(queue.get(k)).equals(cn)) queue.remove(k); }
+                        queue.add(0, current);
+                    }
+                } catch (Throwable ignored) {}
+            }
             // v4.0: deleting what the viewer already swiped past is done by the worker thread (it was disk I/O on the UI thread)
             needTrim = true;
             ensureWorkerLocked();
@@ -192,6 +205,7 @@ public final class Prefetcher {
             gen++;
             workers.clear();
             queue.clear();
+            inflight.clear();
             allowed.clear();
             if (keep != null) allowed.add(fileName(keep));
             File[] fs = dir.listFiles();
@@ -213,6 +227,7 @@ public final class Prefetcher {
             gen++;
             workers.clear();
             queue.clear();
+            inflight.clear();
             allowed.clear();
             failed.clear();
             File[] fs = dir.listFiles();
@@ -272,9 +287,11 @@ public final class Prefetcher {
                 task = queue.remove(0);
                 String n = fileName(task);
                 if (!allowed.contains(n) || failed.contains(n) || new File(dir, n).exists()) continue;
+                inflight.add(n);
             }
             boolean ok = fetch(task, myGen);
             synchronized (lock) {
+                inflight.remove(fileName(task));
                 if (!ok) failed.add(fileName(task));
             }
         }
