@@ -946,7 +946,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
                     } }).start();
         }
         updateSearchVisibility();
-        if (wbCatBtn != null) { wbCatBtn.setVisibility((clearScreen || "x".equals(PLATFORMS[cur])) ? View.GONE : View.VISIBLE); if (clearScreen && pages[cur] != null) pages[cur].setUiHidden(true); wbCatBtn.setText(catBtnLabel()); wbCatBtn.bringToFront(); }
+        if (wbCatBtn != null) { wbCatBtn.setVisibility(View.GONE); if (clearScreen && pages[cur] != null) pages[cur].setUiHidden(true); wbCatBtn.setText(catBtnLabel()); wbCatBtn.bringToFront(); }
         refreshDySearchProbe();        // v5.5: 切到小抖时确认抖音登录还是可用的
         // v3.2: old page's onHide() used to clear the shared spinner/pause badges after the new page
         // had set them -> black first screen with no spinner. Re-push the visible page's state now.
@@ -1306,6 +1306,8 @@ public class MainActivity extends Activity implements FeedPage.Host {
         sp.edit().putString("last", sig).apply();
         clipPendingSig = sig;
         clipBusy = true;
+        if (pages[cur] != null) { pages[cur].pauseForSourceMenu(); pages[cur].hideAuthorRow(); }
+        android.widget.Toast.makeText(this, "正在解析剪贴板链接…", android.widget.Toast.LENGTH_SHORT).show();
         com.sanhe.sv.diag.Diag.log("Clip", "clipboard text len=" + text.length() + " link=" + f.platform + " launch=" + fromLaunch);
         new Thread(new Runnable() { @Override public void run() {
             final com.sanhe.sv.model.Item it = com.sanhe.sv.net.ClipLink.resolve(f);
@@ -1315,14 +1317,15 @@ public class MainActivity extends Activity implements FeedPage.Host {
                 if (isFinishing() || isDestroyed()) return;
                 if (it == null) {
                     android.widget.Toast.makeText(MainActivity.this, fromLaunch ? "链接解析失败，已进入主界面" : "链接解析失败", android.widget.Toast.LENGTH_SHORT).show();
+                    if (pages[cur] != null) pages[cur].resumeAfterSourceMenu();
                     return;
                 }
                 try {
-                    if (it.isImageNote()) {          // v16.5: 图文链接 → 图文展示
-                        PlayDialog.dismissActive();
+                    if (pages[cur] != null && pages[cur].insertClipAndPlay(it)) {
+                        // v16.19: 插入视频流，不叠层
+                    } else if (it.isImageNote()) {
                         ImageNoteDialog.show(MainActivity.this, it);
                     } else {
-                        PlayDialog.dismissActive();          // a different clip was already open → make way for the new link
                         PlayDialog.show(MainActivity.this, it);
                     }
                 }

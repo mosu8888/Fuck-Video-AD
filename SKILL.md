@@ -6,7 +6,7 @@ description: 「上滑」安卓短视频聚合 App（仓库 mosu8888/Fuck-Video-
 # 上滑 App 开发接手手册（SKILL）
 
 > 仓库：https://github.com/mosu8888/Fuck-Video-AD （public，分支 `main`）
-> 包名：`com.sanhe.sv` ｜ 当前版本：**v16.6**（versionCode 165；剪贴板小红书/抖音分享链接直接播放：**Android UA 走分享页 SSR** 拿 masterUrl，图文笔记改为图片展示（`ImageNoteDialog`），下载支持「下载当前图 / 下载全部图」；详见第 7 节「小红书视频流现状」与「剪贴板分享链接」）；X源已去掉，只剩抖音/快手/B站/小红书/微博；四源图标已换新图；清屏按钮记住开关、清屏后只留源图标和清屏；分类按钮三列菜单；自动滑记住开关、播完自动下一条；响度目标-14 LUFS+实时压缩器；预加载提前8条4并行、大文件预取头部8MB；在线日志走 GitHub 私有仓库 mosu8888/shanghua-logs，上传后本地只留2条；改完代码先出菜单问是否出包）｜ 最近提交：`7c77b842`（2027-01-01，Asia/Shanghai）
+> 包名：`com.sanhe.sv` ｜ 当前版本：**v16.19**（versionCode 178；剪贴板小红书/抖音分享链接直接播放：**Android UA 走分享页 SSR** 拿 masterUrl，图文笔记改为图片展示（`ImageNoteDialog`），下载支持「下载当前图 / 下载全部图」；详见第 7 节「小红书视频流现状」与「剪贴板分享链接」）；X源已去掉，只剩抖音/快手/B站/小红书/微博；四源图标已换新图；清屏按钮记住开关、清屏后只留源图标和清屏；分类按钮三列菜单；自动滑记住开关、播完自动下一条；响度目标-14 LUFS+实时压缩器；预加载提前8条4并行、大文件预取头部8MB；在线日志走 GitHub 私有仓库 mosu8888/shanghua-logs，上传后本地只留2条；改完代码先出菜单问是否出包）｜ 最近提交：`7c77b842`（2027-01-01，Asia/Shanghai）
 > 本文件是项目的「长期记忆」：需求口径以这里为准，改代码前先核对「用户偏好与界面规格」和「不要做的事」。
 
 ---
@@ -111,8 +111,8 @@ description: 「上滑」安卓短视频聚合 App（仓库 mosu8888/Fuck-Video-
 - **仓库保持 public，名字 `Fuck-Video-AD`**（之前叫 shua-shipin-buyao-guanggao，2026-12-31 用户要求改名并保持公开）。
 - **token/额度只剩约 1% 时**：先把最新代码提交推送，然后立即停止，不再开始新改动。
 - **commit 规范**：单行中文，`v8.6: 摘要`（后接本次改动，分号分隔要点）。历史示例：
-  - `v8.6: 删掉底栏文件夹按钮，底栏改回一排全部源图标(6格)直接点击切换，当前源放大变亮、其余半透明；加载圈/暂停标记跟随当前格；versionCode 85 / 8.6`
-  - `v8.2: 上滑即播(下一条预取完成即预热播放器、未下完用本地回环流边下边播、当前条下载最高优先级、并发降为2)、上滑→首帧耗时日志、切换横屏按钮移到点赞正上方纯图标、底栏去白框只留居中图标、左列看直播/我的/下载合框; versionCode 80 / 8.2`
+  - `v8.6: 删掉底栏文件夹按钮，底栏改回一排全部源图标(6格)直接点击切换，当前源放大变亮、其余半透明；加载圈/暂停标记跟随当前格；versionCode 178 / 8.6`
+  - `v8.2: 上滑即播(下一条预取完成即预热播放器、未下完用本地回环流边下边播、当前条下载最高优先级、并发降为2)、上滑→首帧耗时日志、切换横屏按钮移到点赞正上方纯图标、底栏去白框只留居中图标、左列看直播/我的/下载合框; versionCode 178 / 8.2`
 - 调研/排查结论**直接在聊天里说要点**，不生成 HTML 报告（用户：「后面不用发报告给我了」）。
 - 没有真机、没有 adb：任何“真机运行效果”都不要说成已验证，要明确说「未验证，需装机后看日志/反馈」。
 
@@ -194,28 +194,30 @@ v6.6 规则：
 
 - **底栏形态几经改版，现行 v8.6**：一排全部 6 源图标直接点击切换，当前源放大 1.28x 变亮、其余半透明，加载圈/暂停标记跟随当前格。中间形态（v6.9 单图标居中+视频源菜单、v7.1/v7.2 小面板、v8.5 文件夹面板）全部废弃；`showSourceMenu()` 等面板代码仍在 `MainActivity` 里但无调用方，是死代码，清理前先确认不回退。
 - **小红书入口已恢复**（v6.6，`SHOW_XHS=true`，底栏 6 格，桌面 UA 升 Chrome/131，游客 + Cookie 都走 `XhsApi`）。
-- **小红书视频流现状（v16.3 实测，2027-01-01）——入口能用，但游客拿不到视频**：
+- **小红书视频流现状（v16.19 实测，2027-01-01）——入口能用，但游客拿不到视频**：
   - 底栏切到「小红」正常：`sourceMenu -> xhs`、`create page xhs`、`load want=6 platform=xhs` 都出现，说明入口和页面都通。
   - **失败点在取流**，日志固定三行：`[guest] imported guest cookie accepted (a1+webId)` → `[fetch] redirect 302 -> /login` → `[guest] state feed refused (...)`。原因是 `requireLogin()` 里 v10.6 加的「有 `a1=` + `webId=` 就放行」让游客 Cookie 走进了 SSR 分支，而 `/explore` 对游客 302 回 `/login`，SSR 里没有 `noteCard` / `masterUrl`，`parseState()` 必然 0 条 → 抛 `XhsError("小红书要求重新登录")`。
   - **实测结论（HTTP 直连，游客态）**：`/explore` → 302 → `/`；`/` 首页 200 但 `__INITIAL_STATE__` 只有 `global.appSettings`，无 `noteId`/`xsecToken`/`masterUrl`；`/search_result` → 200 但 state 同样只有配置（笔记是客户端异步拉的）。带 `a1+webId` 与不带结果一致。**游客已经拿不到 SSR 视频数据，纯 HTTP 无解。**
   - **Web 签名已跑通（供后续参考）**：`a1` 是前端 JS 造的（`hex(ts)+30位随机+"50"+"000"+crc32` 截 52 位，`webId=md5(a1)`），服务器只下发 `acw_tc`/`abRequestId`；自己造 `a1` 后 `X_S.py` 能生成合法 `x-s`（364 字符）/`x-s-common`（1324 字符，需 80 个指纹字段）+`x-t`。带正确签名请求 `/api/sns/web/v1/feed`、`/v1/homefeed` → **200 + `{"code":-101,"msg":"无登录信息或登录信息为空"}`**；签名错误才 406（`{"code":-1}`）。**即签名这道关能过，卡在登录态：`web_session` 必须登录才能拿到，游客无解。**
   - **仍未验证的方向**：只能靠隐藏 WebView 里页面自己的 JS 发 `/feed`（页面会带签好的 `x-s`），我们截响应。已加代码：`__xhsSignReady()` 轮询 `window.mnsv2`（新版签名函数，老的 `_webmsxyw` 已不存在）、`__xhsOpenNote()` 让 state 有笔记时点进第一条详情触发 `/feed`、`stateHasNotes()` 替代永远不命中的 `stateHasVideo()`、`want()`/`onResponse` 放宽接 `items`/`masterUrl`、`parseText` 加 `toItemFromDetail()` 解 `data.items[].note`。**但日志里从未跑到过这一段**（`signready`/`captured kind`/`guest webview` 三个新日志全 0 次），因为上面那条 Cookie 放行逻辑把流程挡在了前面。下一步：去掉/修正「游客 Cookie 直接放行」，让 `tryGuestWeb()` 有机会执行，再看 `signready` 是否为 `ok`。
-  - **v16.4 改动**：① `requireLogin()` 删掉「有 a1+webId 就放行」分支 —— 那条放行让游客 Cookie 直接进 SSR 分支，SSR 拿不到东西就抛登录错，`tryGuestWeb()` 永远执行不到；现在统一抛「无登录态」，由 `need()` catch 走 `tryGuestWeb()`。② 游客模式 WebView 起始 URL 从 `/`（无笔记）改成 `/search_result?keyword=...&source=web_search_result_notes`（游客 200 且无登录墙，会异步拉笔记）。③ 触发点从「state 里有笔记」改成「DOM 里出现 section.note-item / .note-item / .cover 卡片」，每 2.5s 探测一次，出现即调 `__xhsOpenNote()` 点详情触发带签名的 `/api/sns/web/v1/feed`。④ `tryGuestWeb()` 解析同时试 `data.items`（/feed 详情）与 `data.feeds`（/homefeed）。**实测结论（v16.4）**：游客态所有 feed/search 接口都被封（`200 + code:-101 无登录信息或登录信息为空`），WebView 搜索页只有骨架、不调笔记接口，所以这条路走不通，**游客只有剪贴板分享链接可用（v16.5/v16.6）**。
-- **剪贴板分享链接（v16.5 实测，2027-01-01；v16.6 修复解析失败）——小红书/抖音链接直接播放，图文走图片展示**：
-  - **小红书游客态唯一可用入口：Android UA 走分享页 SSR。** 桌面 UA 开 `discovery/item/<id>?xsec_token=...` 会 302 到 `/login`；换成 Android UA 同一个 URL 直接 200，`__INITIAL_STATE__` 里带完整 `noteData`（`noteData.data.noteData`：`type` / `imageList` / `video.media.stream.h264[0].masterUrl` / `user` / `interactInfo`）。这条链纯 HTTP，不需要 WebView/签名/登录。
-  - **必须带 `xsec_token`**：从 `xhslink.com` 短链 302 的 Location 里取；或长链里的 `xsec_token=`。没有 token 时页面 404 `error_code=300031 当前笔记暂时无法浏览`。token 与 `xsec_source` 不绑定（app_share / pc_user 都能用）。
-  - **state 不是标准 JSON**：含 `undefined` / `new Set(`，解析前要清洗（同 `XhsApi.parseState` 的 replace 串）；顶层是 `noteData` 不是 `note`。
-  - **视频笔记的 `imageList` 是封面帧**（10 张），不是图文；只有 `type != "video"` 才当图文笔记，否则会误判成图文。图文笔记 `type` 是 `"normal"`。
-  - **图文展示** `ui/ImageNoteDialog.java`（v16.5 新增）：全屏看图，上一张/下一张/下载/关闭，顶部计数。
-  - **下载规则**：单张直接下；多张弹「下载当前图」/「下载全部图」。`Downloader.downloadImage(ctx, it, url, name, cb)` + `buildImageName(it, index, total)`；图片名 `平台_作者_时间_N.jpg`。
-  - **抖音图文**：`DouyinApi.parseAweme` 之前遇到 `images` 直接返回 null（跳过），v16.5 改为 `parseImageAweme` 解析成 `Item.images`（`playUrl` 留空）。
-  - **Item 新增 field**：`List<String> images`、`int imageIndex`、`isImageNote()`；`toJson/fromJson` 已带上。
-  - **播放入口**：`MainActivity.checkClipboard` 里 `it.isImageNote()` → `ImageNoteDialog.show`，否则走 `PlayDialog.show`（已放开 xhs）。
-  - **v16.6 修的两个 bug（日志表现：`[Clip] clipboard text len=84 link=xhs` → `[Clip] resolve xhs -> false`）**：
-    1. `P_XHS_ID` 原来只捕获 `xiaohongshu.com/discovery/item/<id>`，**把 query 丢了** → `xsec_token` 没带进去 → 页面 404。现在正则连 query 一起捕获（`[^\s]*`）。
-    2. 短链展开 `expand()` 用的是 `UA_DESKTOP` → xhslink 302 到 `discovery/item` 后被 302 到 `/login`，最终 URL 里 id/token 是 percent 编码，`detect()` 认不出来 → id 空 → 返回 null。现在 `expand()` 增加 UA 参数，小红书走 `UA_XHS_ANDROID`。
-    3. 顺带加了 `Diag.log("Clip", "xhs ...")` 诊断行（http 码 / 是否有 token / noteData 是否找到 / 解析出几张图）。
-  - **参考站 xhs-download.online 的做法**：前端 `GET /xhs-download-api?url=<分享链接>`，后端（Vercel 函数）解析，返回嵌套 JSON：`{"data":"{\"data\":\"{code,title,imgList,videoList,coverImage}\"}"}`。实测它同样**必须带 xsec_token**（只给 noteId 返回空列表），视频流路径与 `noteData` 的 masterUrl 完全相同（同一 stream 路径，只是 CDN 域不同）→ 它也是读分享页的 noteData，跟我们 v16.6 的路子一致，没有额外魔法。
+  - **v16.19 改动（本次）**：① 
+equireLogin() 删掉「有 a1+webId 就放行」分支 —— 那条放行让游客 Cookie 直接进 SSR 分支，SSR 拿不到东西就抛登录错，	ryGuestWeb() 永远执行不到；现在统一抛「无登录态」，由 eed() catch 走 	ryGuestWeb()。② 游客模式 WebView 起始 URL 从 /（无笔记）改成 /search_result?keyword=...&source=web_search_result_notes（游客 200 且无登录墙，会异步拉笔记）。③ 触发点从「state 里有笔记」改成「DOM 里出现 section.note-item / .note-item / .cover 卡片」，每 2.5s 探测一次，出现即调 __xhsOpenNote() 点详情触发带签名的 /api/sns/web/v1/feed。④ 	ryGuestWeb() 解析同时试 data.items（/feed 详情）与 data.feeds（/homefeed）。**验收日志看三行**：[guest] no login state -> try guest webview first、[Diag] domcards N + [Diag] openNote clicked N/M、[Diag] signready ok + captured kind=feed。
+- **剪贴板分享链接（v16.19 实测，2027-01-01）——小红书/抖音链接直接播放，图文走图片展示**：
+  - **小红书游客态唯一可用入口：Android UA 走分享页 SSR。** 桌面 UA 开 discovery/item/<id>?xsec_token=... 会 302 到 /login；换成 Android UA 同一个 URL 直接 200，__INITIAL_STATE__ 里带完整 
+oteData（
+oteData.data.noteData：	ype/imageList/ideo.media.stream.h264[0].masterUrl/user/interactInfo）。这条链纯 HTTP，不需要 WebView/签名/登录。
+  - **必须带 xsec_token**：从 xhslink.com 短链 302 的 Location 里取（短链本身 302 到 login 但 redirectPath 带 note id + token；或长链里的 xsec_token=）。没有 token 时页面 404 error_code=300031 当前笔记暂时无法浏览。
+  - **state 不是标准 JSON**：含 undefined/
+ew Set(，解析前要清洗（同 XhsApi.parseState 的 replace 串）；顶层是 
+oteData 不是 
+ote。
+  - **视频笔记的 imageList 是封面帧**（10 张），不是图文；只有 	ype != "video" 才当图文笔记，否则会误判成图文。
+  - **图文展示** ui/ImageNoteDialog.java（v16.19 新增）：全屏看图，上一张/下一张/下载/关闭，顶部计数。
+  - **下载规则**：单张直接下；多张弹「下载当前图」/「下载全部图」。Downloader.downloadImage(ctx, it, url, name, cb) + uildImageName(it, index, total)；图片名 平台_作者_时间_N.jpg。
+  - **抖音图文**：DouyinApi.parseAweme 之前遇到 images 直接返回 null（跳过），v16.19 改为 parseImageAweme 解析成 Item.images（playUrl 留空）。
+  - **Item 新增 field**：List<String> images、int imageIndex、isImageNote()；	oJson/fromJson 已带上。
+  - **播放入口**：MainActivity.checkClipboard 里 it.isImageNote() → ImageNoteDialog.show，否则走 PlayDialog.show（已放开 xhs）。
+  - **已知未验证方向**：推荐流（/explore、/homefeed、/search/notes）游客全部 -101 无登录信息，签名合法也过不去；只有分享链接这条路能走。
 - **日志上传改单步直传 ntfy**（v6.6，SLIDELOG2，见第 5 节）；**设置页删日志上传入口**（v6.9，只留调试日志开关，上传自动触发）。
 - **X 登录改回 App 内 WebView**（v7.3，桌面 Chrome UA/第三方 Cookie/混合内容/拦截第三方登录跳回 x.com/只认 `auth_token`/粘贴 Cookie 兜底；v6.5 的屏蔽第三方登录与「推荐粘贴 Cookie」选择页已被取代）。
 - **登录页**：底栏提示在上、按钮在下（v6.4）；平台卡片未登录排最上面（v7.5）。

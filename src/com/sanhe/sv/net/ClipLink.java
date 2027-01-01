@@ -37,6 +37,8 @@ public final class ClipLink {
     // v16.6: 长链必须连 query 一起捕获（xsec_token 在 query 里）；之前 f.url 只有 host+path，token 丢了。
     private static final Pattern P_XHS_ID = Pattern.compile("https?://(?:www\\.)?xiaohongshu\\.com/(?:discovery/item|explore)/([0-9a-f]{24})[^\\s]*");
     private static final Pattern P_XHS_SHORT = Pattern.compile("https?://xhslink\\.com/[A-Za-z0-9_\\-/]+");
+    private static final Pattern P_WB_ID = Pattern.compile("weibo\\.(?:cn|com)/(?:status/|\\d+/)([A-Za-z0-9]+)");
+    private static final Pattern P_WB_SHORT = Pattern.compile("https?://t\\.cn/[A-Za-z0-9]+");
 
     /** Finds the first supported video link in a piece of text; null when there is none. */
     public static Found detect(String text) {
@@ -62,6 +64,10 @@ public final class ClipLink {
         if (m.find()) { f.platform = "xhs"; f.id = m.group(1); f.url = m.group(); return f; }
         m = P_XHS_SHORT.matcher(t);
         if (m.find()) { f.platform = "xhs"; f.url = m.group(); return f; }
+        m = P_WB_ID.matcher(t);
+        if (m.find()) { f.platform = "wb"; f.id = m.group(1); f.url = m.group(); return f; }
+        m = P_WB_SHORT.matcher(t);
+        if (m.find()) { f.platform = "wb"; f.url = m.group(); return f; }
         return null;
     }
 
@@ -426,6 +432,30 @@ public final class ClipLink {
             }
             it.extra = String.valueOf(cid);
             it.playUrl = u;
+            return it;
+        } catch (Throwable t) { return null; }
+    }
+
+    private static Item resolveWb(String id) {
+        try {
+            Http.Resp r = Http.get("https://m.weibo.cn/statuses/show?id=" + id,
+                Http.map("User-Agent", UA_DESKTOP, "Referer", "https://m.weibo.cn/"));
+            if (r.code != 200 || r.body == null) return null;
+            JSONObject root = new JSONObject(r.body);
+            JSONObject data = root.optJSONObject("data");
+            if (data == null) return null;
+            JSONObject page = data.optJSONObject("page_info");
+            if (page == null) return null;
+            JSONObject media = page.optJSONObject("media_info");
+            String url = media == null ? "" : media.optString("stream_url_hd", "");
+            if (url.isEmpty() && media != null) url = media.optString("stream_url", "");
+            if (url.isEmpty()) return null;
+            Item it = new Item();
+            it.platform = "wb"; it.id = id; it.playUrl = url;
+            it.title = data.optString("text", "").replaceAll("<[^>]+>", "");
+            JSONObject user = data.optJSONObject("user");
+            if (user != null) { it.author = user.optString("screen_name", ""); it.avatarUrl = user.optString("profile_image_url", ""); }
+            it.coverUrl = page.optString("page_pic", "");
             return it;
         } catch (Throwable t) { return null; }
     }

@@ -1546,10 +1546,10 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
 
         LayoutParams alp = (LayoutParams) authorRow.getLayoutParams();
         // v2.5: author (avatar + name) sits right below the status bar / cutout, not half a screen lower
-        alp.topMargin = top + dp(land ? 6 : 8);
+        alp.topMargin = top + dp(land ? 6 : 44);
         if (hintView != null) {                                   // v4.4: caption hugs the capsule's lower edge
             LayoutParams hlp = (LayoutParams) hintView.getLayoutParams();
-            hlp.topMargin = top + dp((land ? 6 : 8) + ISLAND_H_DP + 5);
+            hlp.topMargin = top + dp((land ? 6 : 28) + ISLAND_H_DP + 5);
             hintView.setLayoutParams(hlp);
             if (land) clearHintState();
         }
@@ -1667,7 +1667,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
 
         // peek layer mirrors the same insets
         FrameLayout.LayoutParams palp = (FrameLayout.LayoutParams) peekAuthorRow.getLayoutParams();
-        palp.topMargin = top + dp(land ? 6 : 8);        // v2.6: same slot as the content layer's author row (no jump / flash after sliding)
+        palp.topMargin = top + dp(land ? 6 : 44);        // v2.6: same slot as the content layer's author row (no jump / flash after sliding)
         palp.leftMargin = left + dp(20); palp.rightMargin = right + dp(20);
         peekAuthorRow.setLayoutParams(palp);
         FrameLayout.LayoutParams ptl = (FrameLayout.LayoutParams) peekTitle.getLayoutParams();
@@ -2146,7 +2146,10 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         try { com.sanhe.sv.diag.Diag.dlog(platform, "net", "onShow bgWasPlaying=" + bgWasPlaying + " mobile=" + NetState.isMobile(getContext())
                 + " mobileOk=" + mobileOk + " cur=" + (mgr != null && mgr.current() != null) + " frameShown=" + frameShown + " live=" + liveMode); } catch (Throwable ignored) {}
         boolean deferFeed = mobileNoConsent && mgr.current() == null;
-        if (!mobileNoConsent) {          // v5.0: without a 是 on mobile data the feed is not started or topped up here
+        if ("xhs".equals(platform) && !profileMode) {
+            // v16.7: 小红书源只解析剪贴板链接，不加载视频流
+            mgr.error = "复制小红书分享链接后回到这里自动解析播放";
+        } else if (!mobileNoConsent) {
             setFeedHold(false);
             mgr.start();
             if (!profileMode) mgr.pruneWatchedAhead(store);
@@ -2176,14 +2179,14 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             onNetworkGate();
             // v5.2: coming back from the background on Wi-Fi (or on mobile data already agreed to) — the page was
             // only frozen by onHide(), so continue the SAME clip from where it stopped (never restart / skip).
-            if (bgWasPlaying && visible && !needMobileConsent() && !blocked() && !userPaused && mgr.current() != null) {
+            if (false && bgWasPlaying && visible) {   // v16.16: 后台回来不自动播放，点击再播
                 try { com.sanhe.sv.diag.Diag.dlog("play", "onShow resume", platform + " key=" + showingKey + " at=" + lastPosMs + "ms playing=" + video.isPlaying()
                         + " hasPlayer=" + video.hasPlayer() + " prepared=" + video.isPrepared() + " loading=" + video.isPreparing() + " surface=" + video.hasSurface()
                         + " wantPlay=" + video.wantsPlay() + " startPos=" + video.startPositionMs() + " live=" + liveMode); } catch (Throwable ignored) {}
                 swipeAt = 0;        // v8.3: 从后台回来接着播不算「上滑起播」（原来会记出 62 万 ms 的假慢日志）
                 video.play();
                 armResumeCheck();   // v6.3: verify it really started; rebuild the player at the saved position if it did not
-            } else if (bgWasPlaying) {
+            } else if (bgWasPlaying) { userPaused = true; setPausedUi(true); try { video.pause(); } catch (Throwable ignored) {}
                 try { com.sanhe.sv.diag.Diag.dlog("play", "onShow skip", platform + " needConsent=" + needMobileConsent() + " blocked=" + blocked() + " userPaused=" + userPaused); } catch (Throwable ignored) {}
             }
         }
@@ -4405,6 +4408,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
 
     // ---------------- v8.5: 「视频源」面板打开 / 取消时的暂停与续播 ----------------
     /** 面板打开 -> 暂停当前视频（没在播 / 用户已经手动暂停 / 被流量守卫挡住时什么都不做）。 */
+    public void hideAuthorRow() { if (authorRow != null) authorRow.setVisibility(GONE); }
     public void pauseForSourceMenu() {
         if (!visible || mgr == null || mgr.current() == null) return;
         if (userPaused || blocked() || videoError) return;

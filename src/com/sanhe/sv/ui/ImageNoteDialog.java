@@ -63,12 +63,18 @@ public final class ImageNoteDialog {
         root.addView(iv, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
+        final android.widget.ProgressBar spinner = new android.widget.ProgressBar(ctx);
+        FrameLayout.LayoutParams spLP = new FrameLayout.LayoutParams(96, 96);
+        spLP.gravity = Gravity.CENTER;
+        spinner.setVisibility(View.GONE);
+        root.addView(spinner, spLP);
+
         // 顶部计数
         final TextView counter = new TextView(ctx);
         counter.setTextColor(Color.WHITE);
         counter.setTextSize(14);
         counter.setShadowLayer(4f, 0f, 0f, Color.BLACK);
-        counter.setPadding(24, 24, 24, 24);
+        counter.setPadding(24, 140, 24, 24);
         FrameLayout.LayoutParams cLP = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
         cLP.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
@@ -84,45 +90,22 @@ public final class ImageNoteDialog {
         bLP.gravity = Gravity.BOTTOM;
         root.addView(bar, bLP);
 
-        final TextView prev = new TextView(ctx);
-        prev.setText("上一张");
-        prev.setTextColor(Color.WHITE);
-        prev.setTextSize(15);
-        prev.setPadding(28, 16, 28, 16);
-        prev.setBackgroundColor(0x66000000);
-        bar.addView(prev);
 
         final TextView dl = new TextView(ctx);
         dl.setText("下载");
         dl.setTextColor(Color.WHITE);
         dl.setTextSize(15);
         dl.setPadding(28, 16, 28, 16);
-        dl.setBackgroundColor(0x66000000);
+        dl.setBackground(borderBg(ctx));
         LinearLayout.LayoutParams dLP = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         dLP.leftMargin = 12;
         dLP.rightMargin = 12;
         bar.addView(dl, dLP);
 
-        final TextView next = new TextView(ctx);
-        next.setText("下一张");
-        next.setTextColor(Color.WHITE);
-        next.setTextSize(15);
-        next.setPadding(28, 16, 28, 16);
-        next.setBackgroundColor(0x66000000);
-        bar.addView(next);
 
-        final TextView close = new TextView(ctx);
-        close.setText("关闭");
-        close.setTextColor(Color.WHITE);
-        close.setTextSize(15);
-        close.setPadding(28, 16, 28, 16);
-        close.setBackgroundColor(0x66000000);
-        LinearLayout.LayoutParams c2LP = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        c2LP.leftMargin = 12;
-        bar.addView(close, c2LP);
 
+        final float[] zoom = {1f};
         final int total = it.images.size();
         final int[] cur = {Math.max(0, Math.min(it.imageIndex, total - 1))};
 
@@ -130,8 +113,8 @@ public final class ImageNoteDialog {
             @Override public void run() {
                 it.imageIndex = cur[0];
                 counter.setText((cur[0] + 1) + " / " + total);
-                prev.setVisibility(cur[0] > 0 ? View.VISIBLE : View.INVISIBLE);
-                next.setVisibility(cur[0] < total - 1 ? View.VISIBLE : View.INVISIBLE);
+                zoom[0] = 1f; iv.setScaleX(1f); iv.setScaleY(1f); iv.setTranslationX(0);
+                spinner.setVisibility(View.VISIBLE);
                 final String url = it.images.get(cur[0]);
                 final int want = cur[0];
                 new Thread(new Runnable() { @Override public void run() {
@@ -139,23 +122,27 @@ public final class ImageNoteDialog {
                         Bitmap bm = loadBitmap(it, url);
                         if (bm == null) return;
                         main.post(new Runnable() { @Override public void run() {
-                            if (cur[0] == want) iv.setImageBitmap(bm);
+                            if (cur[0] == want) { iv.setImageBitmap(bm); spinner.setVisibility(View.GONE);
+                                for (int k = 1; k <= 2 && total > 1; k++) {
+                                    final String pu = it.images.get((want + k) % total);
+                                    new Thread(new Runnable() { @Override public void run() { loadBitmap(it, pu); } }).start();
+                                }
+                            }
                         }});
                     } catch (Throwable ignored) {}
                 }}).start();
             }
         };
 
-        prev.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { if (cur[0] > 0) { cur[0]--; render.run(); } }
-        });
-        next.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { if (cur[0] < total - 1) { cur[0]++; render.run(); } }
-        });
-        close.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { d.dismiss(); }
-        });
 
+        dl.setOnTouchListener(new View.OnTouchListener() {
+            @Override public boolean onTouch(View v, android.view.MotionEvent e) {
+                if (e.getAction() == android.view.MotionEvent.ACTION_DOWN) v.animate().scaleX(0.92f).scaleY(0.92f).alpha(0.7f).setDuration(80).start();
+                else if (e.getAction() == android.view.MotionEvent.ACTION_UP || e.getAction() == android.view.MotionEvent.ACTION_CANCEL)
+                    v.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(120).start();
+                return false;
+            }
+        });
         dl.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 if (total == 1) {
@@ -175,6 +162,35 @@ public final class ImageNoteDialog {
             }
         });
 
+        final float[] downX = {0f}; final float[] downY = {0f};
+        final float[] pinchDist = {0f};
+        iv.setOnTouchListener(new View.OnTouchListener() {
+            @Override public boolean onTouch(View v, android.view.MotionEvent e) {
+                if (e.getPointerCount() == 2) {
+                    float dx = e.getX(0) - e.getX(1), dy = e.getY(0) - e.getY(1);
+                    float dist = (float) Math.hypot(dx, dy);
+                    if (e.getActionMasked() == android.view.MotionEvent.ACTION_POINTER_DOWN) pinchDist[0] = dist;
+                    else if (e.getActionMasked() == android.view.MotionEvent.ACTION_MOVE && pinchDist[0] > 0) {
+                        zoom[0] = Math.max(1f, Math.min(4f, zoom[0] * dist / pinchDist[0]));
+                        pinchDist[0] = dist;
+                        iv.setScaleX(zoom[0]); iv.setScaleY(zoom[0]);
+                    }
+                    return true;
+                }
+                if (total <= 1) return false;
+                if (e.getAction() == android.view.MotionEvent.ACTION_DOWN) { downX[0] = e.getX(); downY[0] = e.getY(); return true; }
+                if (e.getAction() == android.view.MotionEvent.ACTION_MOVE) { iv.setTranslationX(e.getX() - downX[0]); return true; }
+                if (e.getAction() == android.view.MotionEvent.ACTION_UP) {
+                    float dx = e.getX() - downX[0];
+                    if (downY[0] - e.getY() > 120) { d.dismiss(); return true; }
+                    if (dx < -60) { cur[0] = (cur[0] + 1) % total; iv.setTranslationX(0); render.run(); }
+                    else if (dx > 60) { cur[0] = (cur[0] - 1 + total) % total; iv.setTranslationX(0); render.run(); }
+                    else iv.animate().translationX(0).setDuration(180).start();
+                    return true;
+                }
+                return true;
+            }
+        });
         d.setContentView(root);
         Window w = d.getWindow();
         if (w != null) {
@@ -235,6 +251,7 @@ public final class ImageNoteDialog {
     }
 
     private static void downloadAll(Context ctx, Item it, Handler main) {
+        final float[] zoom = {1f};
         final int total = it.images.size();
         Toast.makeText(ctx, "开始下载 " + total + " 张图…", Toast.LENGTH_SHORT).show();
         new Thread(new Runnable() { @Override public void run() {
@@ -259,5 +276,13 @@ public final class ImageNoteDialog {
                 else Toast.makeText(ctx.getApplicationContext(), "保存了 " + fok + " 张，失败 " + ffail + " 张", Toast.LENGTH_SHORT).show();
             }});
         }}, "dl-all-img").start();
+    }
+
+    private static android.graphics.drawable.GradientDrawable borderBg(Context ctx) {
+        android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable();
+        g.setColor(0x66000000);
+        g.setCornerRadius(24f);
+        g.setStroke(2, Color.WHITE);
+        return g;
     }
 }

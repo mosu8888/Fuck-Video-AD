@@ -1,0 +1,8 @@
+name: "free_llm_api_quota"
+title: "Free LLM API Quota"
+description: "Find and verify a free hosted LLM API quota for the user's own client, from the exact model ID and console balance to a real call and measured speed."
+category: "Work and knowledge"
+include_in_prompt: false
+skill_improvement:
+  managed: true
+  status: active

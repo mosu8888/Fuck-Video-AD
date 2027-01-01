@@ -1,0 +1,8 @@
+name: "android_app_iteration"
+title: "Android App Iteration"
+description: "Iterate the user's own Android app from its repository through real-device feedback, UI checks, logs and gated builds and uploads."
+category: "Work and knowledge"
+include_in_prompt: false
+skill_improvement:
+  managed: true
+  status: active
