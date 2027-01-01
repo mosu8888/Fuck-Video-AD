@@ -819,6 +819,17 @@ public class XhsApi {
             String play = "";
             JSONObject video = obj(card, "video", "videoInfo");
             if (video != null) {
+                // v16.7: 优先 originVideoKey 拼原始无水印视频，stream 的 masterUrl 是带水印的分享版
+                JSONObject vc = obj(video, "consumer");
+                if (vc == null) {
+                    JSONObject m0 = obj(video, "media");
+                    if (m0 != null) vc = obj(m0, "consumer");
+                }
+                if (vc != null) {
+                    String ok = pick(vc, "originVideoKey", "origin_video_key");
+                    if (!ok.isEmpty()) play = "https://sns-video-bd.xhscdn.com/" + ok;
+                }
+                if (play.isEmpty()) {
                 JSONObject media = obj(video, "media");
                 JSONObject stream = media == null ? null : obj(media, "stream");
                 if (stream != null) {
@@ -840,6 +851,7 @@ public class XhsApi {
                             }
                         }
                     }
+                }
                 }
             }
             if (play.isEmpty()) return null;      // image notes carry no video
