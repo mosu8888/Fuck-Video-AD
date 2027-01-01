@@ -1047,10 +1047,8 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
                         skipToNextRoom(keyAtError); return;
                     }
                     if (playingCached) {
-                        // the prefetched file was unreadable: drop it and stream the network url instead
+                        // 本地文件播放报错先切远程地址兜底，但保留预取文件不删除/拉黑（报错可能是播放器/Surface 状态而非文件坏）
                         playingCached = false;
-                        Item cur = mgr.current();
-                        if (prefetcher != null && cur != null) prefetcher.invalidate(cur);
                         urlIdx = 0;
                         if (!urlCandidates.isEmpty()) { startUrl(urlCandidates.get(0)); return; }
                     }

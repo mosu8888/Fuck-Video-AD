@@ -265,7 +265,7 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
         audioGen++;
         main.removeCallbacks(fallbackFrame);
         main.removeCallbacks(tick);
-        if (p != null) clearListeners(p);
+        if (p != null) { detachFromSurfaceSync(p); clearListeners(p); }
         disposeAsync(p, e, d);           // 后台释放，不卡调用线程
         final Surface s = surface;
         surface = null;
@@ -291,11 +291,20 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
             if (e != null) { try { e.setEnabled(false); } catch (Throwable ignored) {} try { e.release(); } catch (Throwable ignored) {} }
             if (d != null) { try { d.setEnabled(false); } catch (Throwable ignored) {} try { d.release(); } catch (Throwable ignored) {} }
             if (p != null) {
-                try { p.setSurface(null); } catch (Throwable ignored) {}
                 try { p.reset(); } catch (Throwable ignored) {}
                 try { p.release(); } catch (Throwable ignored) {}
             }
         }});
+    }
+
+    // 在主线程轻量解绑旧播放器（静音 + 脱离共享 Surface + 暂停），保证新播放器 setSurface 之前
+    // 旧播放器已不再往同一个 Surface 解码（双播放端共用 Surface 会直接报 -38 INVALID_OPERATION）。
+    // 重型的 reset/release 仍交给后台 disposePool。
+    private static void detachFromSurfaceSync(MediaPlayer p) {
+        if (p == null) return;
+        try { p.setVolume(0f, 0f); } catch (Throwable ignored) {}
+        try { p.setSurface(null); } catch (Throwable ignored) {}
+        try { p.pause(); } catch (Throwable ignored) {}
     }
 
     /**
@@ -317,7 +326,7 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
         audioGen++;
         appliedBoostMb = 0; appliedVolume = 1f; loudAppliedGen = -1;
         envGain = null; envActive = false; envAppliedDb = 0f;
-        if (p != null) clearListeners(p);
+        if (p != null) { detachFromSurfaceSync(p); clearListeners(p); }
         disposeAsync(p, e, d);
         prepared = false;
     }
@@ -573,14 +582,16 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
         }
     }
 
+    private MediaPlayer lastErrorMp = null;   // 同一 MediaPlayer 实例的错误只上报一次，防止回调连发触发连环重试
+
     private void startPlayer() {
         if (released || url == null || !surfaceReady) return;
         loading = false;
         prepared = false; frameFired = false;
+        MediaPlayer mp = null;
         try {
             boolean adopted = false;
             boolean readyNow = false;
-            MediaPlayer mp = null;
             if (warmMp != null && warmUrl != null && warmUrl.equals(url) && !warmError) {
                 // v8.2: 用已经预热好的播放器：prepare 早已完成（或正在收尾），直接接管并开播
                 mp = warmMp; warmMp = null; warmUrl = null;
@@ -589,6 +600,7 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
                 clearListeners(mp);
                 final MediaPlayer old = player;
                 if (old != null && old != mp) {
+                    detachFromSurfaceSync(old);
                     clearListeners(old);
                     disposeAsync(old, null, null);
                 }
@@ -623,7 +635,10 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
                 mp.prepareAsync();
             }
         } catch (Throwable t) {
-            loading = false;
+            // 半初始化失败的实例立刻摘干净并后台释放，避免留在 player 字段里污染后续 play()/重试。
+            loading = false; prepared = false;
+            if (player == mp) player = null;
+            if (mp != null) { clearListeners(mp); disposeAsync(mp, null, null); }
             if (listener != null) listener.onError("视频播放出错：" + (t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage()));
         }
     }
@@ -669,6 +684,8 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
         m.setOnErrorListener(new MediaPlayer.OnErrorListener() {
             @Override public boolean onError(MediaPlayer mp, int what, int extra) {
                 if (mp != player) return true;
+                if (mp == lastErrorMp) return true;   // 同一播放器实例只报一次错误
+                lastErrorMp = mp;
                 loading = false;
                 prepared = false;
                 main.removeCallbacks(tick);

@@ -94,6 +94,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
     private TextView wbCatBtn;
     private IconView clearBtn;
     private LinearLayout clearCell;
+    private ImageView xgBarIcon;                 // 底栏左侧固定的星光图标（与右侧当前源图标并排）
     private boolean clearScreen = false;   // v12.1: 微博分类按钮（左上角）
     private FrameLayout rootView;
     // v3.4 launch screen over the feed until the first clip is actually ready
@@ -244,6 +245,24 @@ public class MainActivity extends Activity implements FeedPage.Host {
         centerGroup.addView(iconSlot, new LinearLayout.LayoutParams(dp(BAR_W_DP), dp(72)));
         FrameLayout.LayoutParams cglp = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
         bottomIcons.addView(centerGroup, cglp);
+        // 星光从文件夹拿出来：固定在底栏左侧，右侧仍是当前源图标（在星光页时右侧显示抖音入口），两枚并排居中。
+        centerGroup.setTranslationX(dp(32));
+        xgBarIcon = new ImageView(this);
+        xgBarIcon.setImageResource(R.drawable.ic_tab_xg4k);
+        xgBarIcon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        xgBarIcon.setPadding(dp(3), dp(3), dp(3), dp(3));
+        xgBarIcon.setContentDescription("星光4K");
+        xgBarIcon.setClickable(true);
+        xgBarIcon.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) {
+            int xi = xgTabIndex();
+            if (xi >= 0 && xi != cur) {
+                try { com.sanhe.sv.diag.Diag.log("Main", "xgBarIcon -> xg4k"); } catch (Throwable ignored) {}
+                select(xi);
+            }
+        }});
+        FrameLayout.LayoutParams xglp = new FrameLayout.LayoutParams(dp(ICON_DP), dp(72), Gravity.CENTER);
+        bottomIcons.addView(xgBarIcon, xglp);
+        xgBarIcon.setTranslationX(-dp(32));
         // three slots wide, centred along the bottom edge; the playback progress bar sits right underneath (inside FeedPage)
         // v6.9: 条宽固定 224dp：中间 = 当前源图标，左侧 = 「视频源」按钮（点开菜单选 B站/快手/小红书/微博/X）
         FrameLayout.LayoutParams bilp = new FrameLayout.LayoutParams(dp(BAR_W_DP), dp(BAR_H_DP), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
@@ -332,7 +351,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
         clearLabel.setShadowLayer(dp(2f), 0f, dp(1), 0xF0000000);
         clearCell.addView(clearLabel);
         FrameLayout.LayoutParams xlp = new FrameLayout.LayoutParams(dp(48), FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-        xlp.leftMargin = dp(60); xlp.bottomMargin = dp(34);
+        xlp.leftMargin = dp(78); xlp.bottomMargin = dp(34);   // 双图标并排后向右让开，避免擦到右侧图标
         root.addView(clearCell, xlp);
         if (getSharedPreferences("ui", MODE_PRIVATE).getBoolean("clear_screen", false)) {
             clearScreen = true;
@@ -981,10 +1000,12 @@ public class MainActivity extends Activity implements FeedPage.Host {
         return 0;
     }
 
-    // v9.2: 底栏只显示当前源图标并平移到正中；文件夹里只放其他源，点哪个就和底栏互换位置。
-    private float targetTx(int i) { return i == cur ? -slotDx(slotOf(i)) : 0f; }
-    private float targetAlpha(int i) { return i == cur ? 1f : 0f; }
-    private float targetScale(int i) { return i == cur ? ICON_SEL_SCALE : ICON_IDLE_SCALE; }
+    // v9.2: 底栏右侧显示当前源图标（在星光页时右侧改显示抖音入口，避免和左侧星光图标重复）并居中到右半格。
+    private int xgTabIndex() { for (int i = 0; i < TAB_COUNT; i++) if ("xg4k".equals(PLATFORMS[i])) return i; return -1; }
+    private int rightBarTabIndex() { int x = xgTabIndex(); return (x >= 0 && cur == x) ? 0 : cur; }
+    private float targetTx(int i) { return i == rightBarTabIndex() ? -slotDx(slotOf(i)) : 0f; }
+    private float targetAlpha(int i) { return i == rightBarTabIndex() ? 1f : 0f; }
+    private float targetScale(int i) { return i == rightBarTabIndex() ? ICON_SEL_SCALE : ICON_IDLE_SCALE; }
 
     /** 槽位相对底栏中心的水平偏移（用于加载圈 / 暂停标记定位到「当前选中」那一格）。 */
     private float slotDx(int slot) { return (slot - (TAB_COUNT - 1) / 2f) * dp(CELL_DP); }
@@ -1029,6 +1050,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
         for (int oi = 0; oi < ORDER.length; oi++) {
             int i = ORDER[oi];
             if (i == cur) continue;   // 当前源在底栏，文件夹里不重复显示
+            if ("xg4k".equals(PLATFORMS[i])) continue;   // 星光已外移到底栏固定图标，不再放进文件夹
             String pf = PLATFORMS[i];
             mPf.add(pf);
             mLabel.add("dy".equals(pf) ? "抖音" : "ks".equals(pf) ? "快手" : "bv".equals(pf) ? "B站"
@@ -1166,18 +1188,19 @@ public class MainActivity extends Activity implements FeedPage.Host {
     private void animateIcons() {
         if (iconViews[0] == null || bottomIcons == null) return;
         // v9.2: 底栏只露当前源图标（切换后新源到正中，旧源进文件夹）
+        int rb = rightBarTabIndex();
         for (int i = 0; i < TAB_COUNT; i++) if (iconViews[i] != null)
-            iconViews[i].setVisibility(i == cur ? View.VISIBLE : View.GONE);
+            iconViews[i].setVisibility(i == rb ? View.VISIBLE : View.GONE);
         // v9.5: 图标不再做左右平移动画，状态直接到位；源切换只保留页面上下滑动动画
         for (int i = 0; i < TAB_COUNT; i++) {
-            iconTx[i] = targetTx(i); iconAlpha[i] = targetAlpha(i); iconScale[i] = targetScale(i); iconRingA[i] = i == cur ? 1f : 0f;
+            iconTx[i] = targetTx(i); iconAlpha[i] = targetAlpha(i); iconScale[i] = targetScale(i); iconRingA[i] = i == rb ? 1f : 0f;
             if (iconViews[i] != null) {
                 iconViews[i].setTranslationX(iconTx[i]);
                 iconViews[i].setAlpha(iconAlpha[i]);
                 iconViews[i].setScaleX(iconScale[i]); iconViews[i].setScaleY(iconScale[i]);
             }
         }
-        if (iconViews[cur] != null) { iconViews[cur].setVisibility(View.VISIBLE); iconViews[cur].setAlpha(1f); iconViews[cur].bringToFront(); }
+        if (iconViews[rb] != null) { iconViews[rb].setVisibility(View.VISIBLE); iconViews[rb].setAlpha(1f); iconViews[rb].bringToFront(); }
         if (splashGone) { if (bottomIcons != null) bottomIcons.bringToFront(); if (clearCell != null) clearCell.bringToFront(); }
         try { com.sanhe.sv.diag.Diag.log("Main", "icons cur=" + cur + " pf=" + PLATFORMS[cur] + " vis=" + (iconViews[cur] == null ? -1 : iconViews[cur].getVisibility()) + " alpha=" + (iconViews[cur] == null ? -1 : iconViews[cur].getAlpha()) + " tx=" + iconTx[cur]); } catch (Throwable ignored) {}
         if (tabSpinner != null) { tabSpinner.setTranslationX(0f); tabSpinner.bringToFront(); } if (tabPaused != null) tabPaused.bringToFront();

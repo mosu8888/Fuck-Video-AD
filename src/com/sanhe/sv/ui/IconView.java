@@ -252,20 +252,26 @@ public class IconView extends View {
 
     /** v12.4: 横竖屏切换 = 竖手机框 + 右上弯箭头。 */
     private void drawClear(Canvas cv, float w, float h) {
-        // v13.9: 眼睛加斜线（隐藏界面）
+        // 不带斜线：点清屏（active=true，已清屏）画睁眼；再次点（active=false，恢复界面）画闭眼弧线。
         float cx = w / 2f, cy = h / 2f, u = Math.min(w, h) / 24f;
         p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(2f * u);
         p.setStrokeCap(Paint.Cap.ROUND); p.setStrokeJoin(Paint.Join.ROUND);
         Path bp = new Path();
-        bp.moveTo(cx - 10f*u, cy);
-        bp.quadTo(cx, cy - 9f*u, cx + 10f*u, cy);
-        bp.quadTo(cx, cy + 9f*u, cx - 10f*u, cy);
-        cv.drawPath(bp, p);
-        p.setStyle(Paint.Style.FILL);
-        cv.drawCircle(cx, cy, 3.2f*u, p);
-        if (!active) {
-            p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(2.4f * u);
-            cv.drawLine(cx - 8f*u, cy + 8f*u, cx + 8f*u, cy - 8f*u, p);
+        if (active) {
+            bp.moveTo(cx - 10f*u, cy);
+            bp.quadTo(cx, cy - 9f*u, cx + 10f*u, cy);
+            bp.quadTo(cx, cy + 9f*u, cx - 10f*u, cy);
+            cv.drawPath(bp, p);
+            p.setStyle(Paint.Style.FILL);
+            cv.drawCircle(cx, cy, 3.2f*u, p);
+        } else {
+            bp.moveTo(cx - 9.5f*u, cy - 2f*u);
+            bp.quadTo(cx, cy + 6.5f*u, cx + 9.5f*u, cy - 2f*u);
+            cv.drawPath(bp, p);
+            // 睫毛，让闭眼一眼能看出来
+            cv.drawLine(cx - 6f*u, cy + 2.4f*u, cx - 7f*u, cy + 4.8f*u, p);
+            cv.drawLine(cx, cy + 4.2f*u, cx, cy + 6.8f*u, p);
+            cv.drawLine(cx + 6f*u, cy + 2.4f*u, cx + 7f*u, cy + 4.8f*u, p);
         }
     }
     private void drawRotate(Canvas cv, float w, float h) {
