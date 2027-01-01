@@ -22,3 +22,6 @@ local.properties
 .gradle/
 .DS_Store
 Thumbs.db
+
+# 同步基线（本机状态，不进版本库）
+.gh_state.json
