@@ -55,6 +55,7 @@ public final class Downloader {
         if ("bv".equals(p)) return "B站";
         if ("xhs".equals(p)) return "小红书";
         if ("wb".equals(p)) return "微博";
+        if ("tx".equals(p)) return "腾讯视频";
         if ("x".equals(p)) return "X";
         return "视频";
     }
@@ -289,7 +290,10 @@ public final class Downloader {
                 c.setReadTimeout(30000);
                 boolean bv = "bv".equals(it.platform);
                 // v6.2: 微博 / X 的视频 CDN 要带对应 UA 和来源页，否则 403
-                if ("wb".equals(it.platform)) {
+                if ("tx".equals(it.platform)) {
+                    c.setRequestProperty("User-Agent", com.sanhe.sv.net.TxApi.UA);
+                    c.setRequestProperty("Referer", com.sanhe.sv.net.TxApi.REFERER);
+                } else if ("wb".equals(it.platform)) {
                     c.setRequestProperty("User-Agent", com.sanhe.sv.net.WeiboApi.UA);
                     c.setRequestProperty("Referer", com.sanhe.sv.net.WeiboApi.REFERER);
                 } else if ("x".equals(it.platform)) {

@@ -442,6 +442,16 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
                 if (first != null) throw first;
                 return new ArrayList<Item>();
             } };
+        } else if ("tx".equals(platform)) {
+            // v16.9: 腾讯视频源 —— 走网页公开接口（getPage 推荐流 + getinfo 取直链，游客不登录）
+            final com.sanhe.sv.net.TxApi api = new com.sanhe.sv.net.TxApi();
+            src = new FeedManager.Source() { @Override public List<Item> rawBatch() throws Exception {
+                List<Item> got = api.feed();
+                for (Item x : got) if (x.playUrl == null || x.playUrl.isEmpty()) {
+                    try { x.playUrl = com.sanhe.sv.net.TxApi.resolve(com.sanhe.sv.net.TxApi.vidOf(x)); } catch (Throwable ignored) {}
+                }
+                return got;
+            } };
         } else if ("x".equals(platform)) {
             // v6.2: X —— 带 Cookie 的 GraphQL HomeTimeline（queryId 运行时从 x.com 的 JS 包里找）
             final com.sanhe.sv.net.XApi api = new com.sanhe.sv.net.XApi();
@@ -658,6 +668,9 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         }
         if ("x".equals(platform) || url.contains("twimg")) {
             return com.sanhe.sv.net.Http.map("User-Agent", com.sanhe.sv.net.XApi.UA, "Referer", "https://x.com/");
+        }
+        if ("tx".equals(platform) || url.contains("qpic") || url.contains("gtimg")) {
+            return com.sanhe.sv.net.Http.map("User-Agent", com.sanhe.sv.net.TxApi.UA, "Referer", com.sanhe.sv.net.TxApi.REFERER);
         }
         return com.sanhe.sv.net.Http.map("User-Agent", KsApi.UA, "Referer", "https://www.kuaishou.com/");
     }
@@ -3041,6 +3054,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         // v6.2: 微博视频（f.video.weibocdn.com / video.weibo.com）要手机 UA + m.weibo.cn 来源；X 的 video.twimg.com 用桌面 UA + x.com 来源
         if ("wb".equals(platform)) return com.sanhe.sv.net.Http.map("User-Agent", com.sanhe.sv.net.WeiboApi.UA, "Referer", com.sanhe.sv.net.WeiboApi.REFERER);
         if ("x".equals(platform)) return com.sanhe.sv.net.Http.map("User-Agent", com.sanhe.sv.net.XApi.UA, "Referer", com.sanhe.sv.net.XApi.REFERER);
+        if ("tx".equals(platform)) return com.sanhe.sv.net.Http.map("User-Agent", com.sanhe.sv.net.TxApi.UA, "Referer", com.sanhe.sv.net.TxApi.REFERER);
         return null;
     }
 
@@ -3079,6 +3093,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         if ("xhs".equals(platform)) return com.sanhe.sv.net.Http.map("User-Agent", com.sanhe.sv.net.XhsApi.UA, "Referer", com.sanhe.sv.net.XhsApi.REFERER);
         if ("wb".equals(platform)) return com.sanhe.sv.net.Http.map("User-Agent", com.sanhe.sv.net.WeiboApi.UA, "Referer", com.sanhe.sv.net.WeiboApi.REFERER);
         if ("x".equals(platform)) return com.sanhe.sv.net.Http.map("User-Agent", com.sanhe.sv.net.XApi.UA, "Referer", com.sanhe.sv.net.XApi.REFERER);
+        if ("tx".equals(platform)) return com.sanhe.sv.net.Http.map("User-Agent", com.sanhe.sv.net.TxApi.UA, "Referer", com.sanhe.sv.net.TxApi.REFERER);
         return null;
     }
 
@@ -3089,6 +3104,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         if ("xhs".equals(platform)) return "小红书作者";
         if ("wb".equals(platform)) return "微博博主";
         if ("x".equals(platform)) return "X 用户";
+        if ("tx".equals(platform)) return "腾讯视频";
         return "抖音主播";
     }
 
@@ -3471,6 +3487,22 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         dislikeIcon.setActive(store.isDisliked(it.key()));
         refreshCounts(it);
         Map<String, String> vh = videoHeaders();
+        if ("tx".equals(it.platform) && (it.playUrl == null || it.playUrl.isEmpty())) {
+            final Item txIt = it;
+            new Thread(new Runnable() { @Override public void run() {
+                final String link = com.sanhe.sv.net.TxApi.resolve(com.sanhe.sv.net.TxApi.vidOf(txIt));
+                if (link == null || link.isEmpty()) return;
+                txIt.playUrl = link;
+                main.post(new Runnable() { @Override public void run() {
+                    if (mgr != null && mgr.current() == txIt && !frameShown && !refreshing) {
+                        urlCandidates = com.sanhe.sv.net.MediaUrls.playOrder(txIt);
+                        urlLabels = new ArrayList<>();
+                        if (!urlCandidates.isEmpty() && urlIdx >= 0 && urlIdx < urlCandidates.size()) startUrl(urlCandidates.get(urlIdx));
+                        else startUrl(link);
+                    }
+                }});
+            } }, "tx-resolve").start();
+        }
         if (it.coverUrl != null && !it.coverUrl.isEmpty()) {
             cover.setVisibility(VISIBLE);
             ImageLoader.load(it.coverUrl, cover, coverHeaders());

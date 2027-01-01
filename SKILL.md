@@ -6,7 +6,7 @@ description: 「上滑」安卓短视频聚合 App（仓库 mosu8888/Fuck-Video-
 # 上滑 App 开发接手手册（SKILL）
 
 > 仓库：https://github.com/mosu8888/Fuck-Video-AD （public，分支 `main`）
-> 包名：`com.sanhe.sv` ｜ 当前版本：**v16.8**（versionCode 167；剪贴板小红书/抖音分享链接直接播放：**Android UA 走分享页 SSR** 拿 masterUrl，图文笔记改为图片展示（`ImageNoteDialog`），下载支持「下载当前图 / 下载全部图」；详见第 7 节「小红书视频流现状」与「剪贴板分享链接」）；X源已去掉，只剩抖音/快手/B站/小红书/微博；四源图标已换新图；清屏按钮记住开关、清屏后只留源图标和清屏；分类按钮三列菜单；自动滑记住开关、播完自动下一条；响度目标-14 LUFS+实时压缩器；预加载提前8条4并行、大文件预取头部8MB；在线日志走 GitHub 私有仓库 mosu8888/shanghua-logs，上传后本地只留2条；改完代码先出菜单问是否出包）｜ 最近提交：`7c77b842`（2027-01-01，Asia/Shanghai）
+> 包名：`com.sanhe.sv` ｜ 当前版本：**v16.9**（versionCode 168；剪贴板小红书/抖音分享链接直接播放：**Android UA 走分享页 SSR** 拿 masterUrl，图文笔记改为图片展示（`ImageNoteDialog`），下载支持「下载当前图 / 下载全部图」；详见第 7 节「小红书视频流现状」与「剪贴板分享链接」）；X源已去掉，源为抖音/快手/B站/小红书/腾讯视频/微博（腾讯视频 v16.9 接入，图标在第 5 位，小红书第 4 位）；四源图标已换新图；清屏按钮记住开关、清屏后只留源图标和清屏；分类按钮三列菜单；自动滑记住开关、播完自动下一条；响度目标-14 LUFS+实时压缩器；预加载提前8条4并行、大文件预取头部8MB；在线日志走 GitHub 私有仓库 mosu8888/shanghua-logs，上传后本地只留2条；改完代码先出菜单问是否出包）｜ 最近提交：`7c77b842`（2027-01-01，Asia/Shanghai）
 > 本文件是项目的「长期记忆」：需求口径以这里为准，改代码前先核对「用户偏好与界面规格」和「不要做的事」。
 
 ---
@@ -171,6 +171,21 @@ description: 「上滑」安卓短视频聚合 App（仓库 mosu8888/Fuck-Video-
   - `login_fail_<平台>_vNN_yyyyMMdd_HHmmss.txt`（登录失败：URL + cookie 名，不含值）
   - `cookie_<平台>_v48_yyyyMMdd_HHmmss.txt`（Cookie 排查副本，**含真实值，只留本机，上传器明确排除**）
 - 频道名（`Diag.dlog(channel, tag, msg)`）：`dy`、`ks`、`bv`、`xhs`、`wb`、`x`、`live`（直播）、`net`（网络状态/移动网络询问）、`play`（播放/续播/看门狗）、`app`、`audio`、`login`（登录流程 tag）。看一眼日志文件名/前缀就知道哪个环节出问题。
+
+### 腾讯视频源（v16.9）
+
+- `net/TxApi.java`：游客方案，不登录。推荐流走网页公开接口
+  `POST https://pbaccess.video.qq.com/trpc.vector_layout.page_view.PageService/getPage?video_appid=3000010&vversion_platform=2&vdevice_guid=<guid>`，
+  body 里 `page_params.page_id=100101`（首页频道；100113 电视剧 / 100173 电影 / 100109 综艺 / 100119 动漫，改 `TxApi.channel` 切换），
+  从返回的 `data.CardList` 里递归取 `params.vid`（跳过 `ad_action` 广告卡）拼 `Item`：id=vid、title、image_url 封面、area_name 作者、duration 时长。
+- 播放地址：`https://vv.video.qq.com/getinfo?vids=<vid>&platform=101001&charge=0&otype=json&defn=shd&sdtfrom=v1010`，
+  取 `vl.vi[0]` 的 `fn` + `ul.ui[0].url` + `?vkey=<fvkey>` 拼 mp4 直链（实测 Range 请求 206、Content-Type video/mp4）。
+  直链带时效，过期由 `UrlRefresh.fresh` 里 `tx` 分支重新解析；`FeedPage.bind()` 在 playUrl 为空时也会起线程现解析。
+- 改动点：`MainActivity`（PLATFORMS 插入 `tx` 在第 5 位、小红书第 4 位；LABELS 加「小腾」；图标数组与文件夹面板加映射）、
+  `FeedPage`（源装配 tx 分支 + videoHeaders/coverHeaders/avatarHeaders/hostName）、`Downloader`（平台名「腾讯视频」+ 请求头）、
+  `Prefetcher`（tx 不预取，单条几十~几百 MB）、`Store`（平台列表）、`UrlRefresh`、`res/drawable/ic_tab_tencent.xml`（蓝色圆角+白三角图标）。
+- 限制：`getinfo` 的 `charge=0` 只对免费内容返回 vkey；VIP/付费集会有 180 秒预览或无 vkey，表现为播不出（本版不处理会员内容）。
+  未在真机验证；只是本机用 Python 复现了同一套请求（推荐流拿到 8 条 vid，抽 1 条验证直链 206 可播）。
 
 ### 上传链路（`diag/LogUploader.java`，v6.6 改为单步直传）
 

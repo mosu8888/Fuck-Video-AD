@@ -46,6 +46,13 @@ public final class UrlRefresh {
                 it.playUrl = u;
                 return true;
             }
+            if ("tx".equals(p)) {
+                String u = TxApi.resolve(TxApi.vidOf(it));
+                if (u == null || u.isEmpty()) return false;
+                MediaUrls.clearDirect(it);
+                it.playUrl = u;
+                return true;
+            }
             if ("dylive".equals(p)) {
                 List<Item> l = new DouyinLiveApi().feed();
                 for (Item x : l) if (x != null && it.id.equals(x.id) && x.playUrl != null && !x.playUrl.isEmpty()) { copyLive(it, x); return true; }

@@ -63,7 +63,7 @@ public final class Prefetcher {
         this.app = ctx.getApplicationContext();
         this.platform = platform;
         // v6.2: 微博（部分只有 m3u8）/ X（最高码率可到几十 MB，且常是 HLS）不整段预取缓存，直接带请求头在线播
-        this.disabled = "bv".equals(platform) || "wb".equals(platform) || "x".equals(platform);   // v2.6: B站 clips are 60–250 MB mp4s -> play straight from the CDN, do not cache them
+        this.disabled = "bv".equals(platform) || "wb".equals(platform) || "x".equals(platform) || "tx".equals(platform);   // v16.9: 腾讯视频单条几十~几百 MB，不整段预取   // v2.6: B站 clips are 60–250 MB mp4s -> play straight from the CDN, do not cache them
         String ns = namespace == null ? "" : namespace.trim();
         this.dir = new File(app.getCacheDir(), "vpf_" + platform + (ns.isEmpty() ? "" : "_" + ns));
         // v5.1: LocalStream.init 只在第一次真正要预取时才做（见 loop()）：它要 bind 一个本地 ServerSocket，
@@ -93,6 +93,7 @@ public final class Prefetcher {
         if ("bv".equals(platform)) return com.sanhe.sv.net.Http.map("User-Agent", com.sanhe.sv.net.BiliApi.UA, "Referer", com.sanhe.sv.net.BiliApi.REFERER);
         if ("wb".equals(platform)) return com.sanhe.sv.net.Http.map("User-Agent", com.sanhe.sv.net.WeiboApi.UA, "Referer", com.sanhe.sv.net.WeiboApi.REFERER);
         if ("x".equals(platform)) return com.sanhe.sv.net.Http.map("User-Agent", com.sanhe.sv.net.XApi.UA, "Referer", com.sanhe.sv.net.XApi.REFERER);
+        if ("tx".equals(platform)) return com.sanhe.sv.net.Http.map("User-Agent", com.sanhe.sv.net.TxApi.UA, "Referer", com.sanhe.sv.net.TxApi.REFERER);
         return null;
     }
 
