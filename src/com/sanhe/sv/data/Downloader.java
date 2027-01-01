@@ -295,6 +295,10 @@ public final class Downloader {
                 } else if ("x".equals(it.platform)) {
                     c.setRequestProperty("User-Agent", com.sanhe.sv.net.XApi.UA);
                     c.setRequestProperty("Referer", com.sanhe.sv.net.XApi.REFERER);
+                } else if ("xhs".equals(it.platform)) {
+                    // v16.7: sns-video-bd 原片要小红书 UA + 来源页，用快手头会 403
+                    c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36");
+                    c.setRequestProperty("Referer", "https://www.xiaohongshu.com/");
                 } else {
                     c.setRequestProperty("User-Agent", dy ? DouyinApi.UA : (bv ? com.sanhe.sv.net.BiliApi.UA : KsApi.UA));
                     c.setRequestProperty("Referer", dy ? "https://www.douyin.com/" : (bv ? com.sanhe.sv.net.BiliApi.REFERER : "https://www.kuaishou.com/"));
