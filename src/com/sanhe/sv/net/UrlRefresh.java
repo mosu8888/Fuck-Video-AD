@@ -47,10 +47,11 @@ public final class UrlRefresh {
                 return true;
             }
             if ("tx".equals(p)) {
-                String u = TxApi.resolve(TxApi.vidOf(it));
-                if (u == null || u.isEmpty()) return false;
+                TxApi.Play pl = TxApi.resolvePlay(TxApi.vidOf(it));
+                if (pl == null || pl.url == null || pl.url.isEmpty()) return false;
                 MediaUrls.clearDirect(it);
-                it.playUrl = u;
+                it.playUrl = pl.url;
+                it.previewSec = pl.previewSec;   // v17.0
                 return true;
             }
             if ("dylive".equals(p)) {

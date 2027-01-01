@@ -159,8 +159,21 @@ public final class TxApi {
         seenCount++;
     }
 
+    /** v17.0: 一次解析的结果。previewSec>0 表示服务端只给了试看片段（会员内容）。 */
+    public static final class Play {
+        public String url = "";
+        public int previewSec = 0;
+        public String fn = "";
+    }
+
     /** 把 vid 解析成可播 mp4 直链（含 fn + fvkey）。失败返回 null。 */
     public static String resolve(String vid) {
+        Play p = resolvePlay(vid);
+        return p == null ? null : p.url;
+    }
+
+    /** v17.0: 解析并带出试看时长。 */
+    public static Play resolvePlay(String vid) {
         if (vid == null || vid.isEmpty()) return null;
         try {
             Http.Resp r = Http.get(INFO + vid, Http.map("User-Agent", UA, "Referer", REFERER));
@@ -178,7 +191,16 @@ public final class TxApi {
             if (ui == null || ui.length() == 0) return null;
             String base = ui.optJSONObject(0) == null ? "" : ui.optJSONObject(0).optString("url", "");
             if (base.isEmpty() || fn.isEmpty() || vkey.isEmpty()) return null;
-            return base + fn + "?vkey=" + vkey;
+            Play out = new Play();
+            out.url = base + fn + "?vkey=" + vkey;
+            out.fn = fn;
+            int pv = 0;
+            try { pv = j.optInt("preview", 0); } catch (Throwable ignored) {}
+            // preview>0 且明显短于整片时长 -> 这条只给试看片段（会员内容）
+            int td = 0;
+            try { td = (int) Double.parseDouble(v.optString("td", "0")); } catch (Throwable ignored) {}
+            if (pv > 0 && (td <= 0 || pv < td - 1)) out.previewSec = pv;
+            return out;
         } catch (Throwable t) {
             try { Diag.dlog("tx", "play", "resolve failed " + t); } catch (Throwable ignored) {}
             return null;

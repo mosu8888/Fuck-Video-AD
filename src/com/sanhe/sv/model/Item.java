@@ -28,6 +28,8 @@ public class Item {
     public String lines = "";       // v6.3: quality lines JSON (see net.Quality) — 多条播放线路，每线路内已按清晰度去重
     // v3.3: search-result card info (B站 search list; not persisted)
     public int durationSec = 0;
+    // v17.0: 腾讯视频会员内容的试看时长（秒）。>0 表示这条服务端只发了试看片段，播完要提示并可自动切下一条。
+    public int previewSec = 0;
     public long createTime = 0;     // v6.7: 发布时间（秒，0=未知），作者主页宫格角标用
     public boolean isTop = false;   // v6.7: 作者置顶作品
     public long playCount = -1;
@@ -50,7 +52,8 @@ public class Item {
     public JSONObject toJson() {
         try {
             JSONObject o = new JSONObject();
-            o.put("platform", platform); o.put("id", id); o.put("title", title); o.put("author", author);
+            o.put("platform", platform); o.put("id", id);
+            if (previewSec > 0) o.put("previewSec", previewSec); o.put("title", title); o.put("author", author);
             o.put("playUrl", playUrl); o.put("coverUrl", coverUrl); o.put("avatarUrl", avatarUrl); o.put("authorId", authorId); o.put("diggCount", diggCount);
             o.put("commentCount", commentCount); o.put("topics", topics); o.put("xsecToken", xsecToken);
             o.put("extra", extra); o.put("badge", badge); o.put("viewers", viewers); o.put("quality", quality);
@@ -78,6 +81,7 @@ public class Item {
             if (u != null && !u.isEmpty()) it.images.add(u);
         }
         it.imageIndex = o.optInt("imageIndex", 0);
+        it.previewSec = o.optInt("previewSec", 0);
         return it;
     }
 

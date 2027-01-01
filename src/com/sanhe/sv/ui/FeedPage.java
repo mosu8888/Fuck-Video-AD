@@ -88,6 +88,10 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     private IconView autoIcon;
     private LinearLayout autoCell;   // v12.3: 自动上滑开关
     private boolean autoSwipe = false;
+    // v17.0: 腾讯会员内容的试看提示 —— 服务端只发 180 秒片段时显示「会员内容 · 试看 N 秒」，放完自动滑下一条
+    private int previewHintSec = 0;
+    private String previewHintKey = "";
+    private Runnable previewSkip;
     private String lastAutoKey = "";
     private TextView liveLabel;
     // v3.4: live-room info split out of the title — viewer count above 很赞 (right column), quality above 看直播/看视频 (left column)
@@ -550,10 +554,37 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         if (loadHint != null) loadHint.setVisibility(show && mgr.current() == null ? VISIBLE : GONE);   // v5.1
     }
 
+    /** v17.0: 会员内容试看提示 —— 显示「会员内容 · 试看 N 秒」，放完自动滑下一条。 */
+    private void showPreviewHint(Item it) {
+        if (it == null) { clearPreviewHint(); return; }
+        int sec = it.previewSec;
+        if (sec <= 0) { clearPreviewHint(); return; }
+        previewHintSec = sec;
+        previewHintKey = it.key();
+        if (moreText == null) return;
+        String txt = "会员内容 · 试看 " + (sec >= 60 ? (sec / 60) + " 分 " + (sec % 60) + " 秒" : sec + " 秒") + " · 试看结束自动下一条";
+        moreText.setText(txt);
+        moreText.setVisibility(userPaused ? GONE : VISIBLE);
+        refreshMoreText();
+    }
+
+    private void clearPreviewHint() {
+        previewHintSec = 0;
+        previewHintKey = "";
+        if (previewSkip != null) { main.removeCallbacks(previewSkip); previewSkip = null; }
+        if (moreText != null && moreText.getText().toString().startsWith("会员内容")) {
+            moreText.setText("");
+            moreText.setVisibility(GONE);
+        }
+    }
+
     /** Bottom transient line: only error messages stay as words; loading states use the spinner badge instead. */
     private void refreshMoreText() {
-        boolean err = moreText.getText().toString().startsWith("视频播放出错");
-        moreText.setVisibility(!userPaused && err ? VISIBLE : GONE);
+        String t = moreText.getText().toString();
+        boolean err = t.startsWith("视频播放出错");
+        boolean preview = previewHintSec > 0 && !t.isEmpty();
+        moreText.setVisibility(!userPaused && (err || preview) ? VISIBLE : GONE);
+        // v17.0: 试看提示沿用底部 moreText 一行，不额外占位
     }
 
     /** Translucent rounded box whose width follows the text inside it. */
@@ -869,7 +900,13 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             @Override public void onCompletion() {
                 try { com.sanhe.sv.diag.Diag.log("Auto", "completion auto=" + autoSwipe + " live=" + liveMode + " vis=" + visible + " key=" + showingKey); } catch (Throwable ignored) {}
                 if (!liveMode) {
+                    final String doneKey = showingKey;
+                    // v17.0: 会员试看片段放完 -> 自动滑下一条（不卡在黑屏上）
+                    final boolean wasPreview = previewHintSec > 0 && doneKey != null && doneKey.equals(previewHintKey);
                     if (autoSwipe && visible) main.post(new Runnable() { @Override public void run() { if (autoSwipe && visible && !liveMode) goNext(); } });
+                    else if (wasPreview && visible) main.post(new Runnable() { @Override public void run() {
+                        if (visible && !liveMode && doneKey != null && doneKey.equals(showingKey)) goNext();
+                    } });
                     return;
                 }
                 final String keyAtEnd = showingKey;
@@ -3487,30 +3524,35 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         dislikeIcon.setActive(store.isDisliked(it.key()));
         refreshCounts(it);
         Map<String, String> vh = videoHeaders();
-        if ("tx".equals(it.platform) && (it.playUrl == null || it.playUrl.isEmpty())) {
-            final Item txIt = it;
-            new Thread(new Runnable() { @Override public void run() {
-                final String link = com.sanhe.sv.net.TxApi.resolve(com.sanhe.sv.net.TxApi.vidOf(txIt));
-                if (link == null || link.isEmpty()) return;
-                txIt.playUrl = link;
-                main.post(new Runnable() { @Override public void run() {
-                    if (mgr != null && mgr.current() == txIt && !frameShown && !refreshing) {
-                        urlCandidates = com.sanhe.sv.net.MediaUrls.playOrder(txIt);
-                        urlLabels = new ArrayList<>();
-                        if (!urlCandidates.isEmpty() && urlIdx >= 0 && urlIdx < urlCandidates.size()) startUrl(urlCandidates.get(urlIdx));
-                        else startUrl(link);
-                    }
-                }});
-            } }, "tx-resolve").start();
-        }
         if (it.coverUrl != null && !it.coverUrl.isEmpty()) {
             cover.setVisibility(VISIBLE);
             ImageLoader.load(it.coverUrl, cover, coverHeaders());
         } else {
             cover.setVisibility(GONE);
         }
+        clearPreviewHint();                       // v17.0: 换条就清掉上一条的试看提示
         moreText.setText("");
         moreText.setVisibility(GONE);
+        if ("tx".equals(it.platform) && it.previewSec > 0) showPreviewHint(it);
+        if ("tx".equals(it.platform) && (it.playUrl == null || it.playUrl.isEmpty())) {
+                    final Item txIt = it;
+                    new Thread(new Runnable() { @Override public void run() {
+                        final com.sanhe.sv.net.TxApi.Play pl = com.sanhe.sv.net.TxApi.resolvePlay(com.sanhe.sv.net.TxApi.vidOf(txIt));
+                        if (pl == null || pl.url == null || pl.url.isEmpty()) return;
+                        final String link = pl.url;
+                        txIt.playUrl = link;
+                        txIt.previewSec = pl.previewSec;   // v17.0: 会员集只发试看片段时长
+                        main.post(new Runnable() { @Override public void run() { if (mgr != null && mgr.current() == txIt) showPreviewHint(txIt); }});
+                        main.post(new Runnable() { @Override public void run() {
+                            if (mgr != null && mgr.current() == txIt && !frameShown && !refreshing) {
+                                urlCandidates = com.sanhe.sv.net.MediaUrls.playOrder(txIt);
+                                urlLabels = new ArrayList<>();
+                                if (!urlCandidates.isEmpty() && urlIdx >= 0 && urlIdx < urlCandidates.size()) startUrl(urlCandidates.get(urlIdx));
+                                else startUrl(link);
+                            }
+                        }});
+                    } }, "tx-resolve").start();
+                }
         frameShown = false; buffering = false; videoError = false;
         clearHintState();                        // v4.4: the new clip starts clean (no 2.5x / seek caption)
         cancelPrefetchGate();                    // v4.0: a new clip must play 3 s on its own before any prefetch starts
