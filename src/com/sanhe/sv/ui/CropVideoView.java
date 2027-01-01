@@ -258,16 +258,15 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
         releaseWarm();                   // v8.2: 一并丢掉预热播放器
         loading = false;
         prepared = false;               // v6.3: a released player can never be 'prepared' (stale flag blocked surface rebuilds)
-        resetAudioLevel(false);          // v6.0: release the enhancer together with the player
         final MediaPlayer p = player;
         player = null;
+        final android.media.audiofx.LoudnessEnhancer e = enhancer; enhancer = null;
+        final android.media.audiofx.DynamicsProcessing d = dynProc; dynProc = null;
+        audioGen++;
         main.removeCallbacks(fallbackFrame);
         main.removeCallbacks(tick);
-        if (p != null) {
-            clearListeners(p);
-            try { p.reset(); } catch (Throwable ignored) {}
-            try { p.release(); } catch (Throwable ignored) {}
-        }
+        if (p != null) clearListeners(p);
+        disposeAsync(p, e, d);           // 后台释放，不卡调用线程
         final Surface s = surface;
         surface = null;
         if (s != null) { try { s.release(); } catch (Throwable ignored) {} }
@@ -275,6 +274,28 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
 
     private static void clearListeners(MediaPlayer p) {
         try { p.setOnPreparedListener(null); p.setOnErrorListener(null); p.setOnInfoListener(null); p.setOnVideoSizeChangedListener(null); p.setOnBufferingUpdateListener(null); p.setOnCompletionListener(null); } catch (Throwable ignored) {}
+    }
+
+    // 切条时旧 MediaPlayer / 音效器的 reset/release 放到单线程后台串行做，主线程只做摘引用。
+    // 实测主线程同步 reset()+release() 旧播放器会等解码器/AudioFlinger 退出，卡住 3 秒左右。
+    private static final java.util.concurrent.ExecutorService disposePool = new java.util.concurrent.ThreadPoolExecutor(
+            1, 1, 0L, java.util.concurrent.TimeUnit.MILLISECONDS, new java.util.concurrent.LinkedBlockingQueue<Runnable>(),
+            new java.util.concurrent.ThreadFactory() { @Override public Thread newThread(Runnable r) {
+                Thread t = new Thread(r, "mp-dispose"); t.setDaemon(true); return t;
+            }});
+
+    private static void disposeAsync(final MediaPlayer p, final android.media.audiofx.LoudnessEnhancer e,
+                                     final android.media.audiofx.DynamicsProcessing d) {
+        if (p == null && e == null && d == null) return;
+        disposePool.execute(new Runnable() { @Override public void run() {
+            if (e != null) { try { e.setEnabled(false); } catch (Throwable ignored) {} try { e.release(); } catch (Throwable ignored) {} }
+            if (d != null) { try { d.setEnabled(false); } catch (Throwable ignored) {} try { d.release(); } catch (Throwable ignored) {} }
+            if (p != null) {
+                try { p.setSurface(null); } catch (Throwable ignored) {}
+                try { p.reset(); } catch (Throwable ignored) {}
+                try { p.release(); } catch (Throwable ignored) {}
+            }
+        }});
     }
 
     /**
@@ -289,12 +310,15 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
         prepAtMs = 0; stallStartAt = 0; stallTotalMs = 0; stallCount = 0; stallActive = false; warmTag = "none";
         main.removeCallbacks(fallbackFrame);
         main.removeCallbacks(tick);
-        resetAudioLevel(true);           // v6.0: drop the old clip's gain before the player is reused
-        final MediaPlayer p = player;
-        if (p != null) {
-            clearListeners(p);
-            try { p.reset(); } catch (Throwable ignored) {}
-        }
+        // 旧播放器与旧音效器直接摘下来交给后台释放；主线程绝不再同步 reset/release。
+        final MediaPlayer p = player; player = null;
+        final android.media.audiofx.LoudnessEnhancer e = enhancer; enhancer = null;
+        final android.media.audiofx.DynamicsProcessing d = dynProc; dynProc = null;
+        audioGen++;
+        appliedBoostMb = 0; appliedVolume = 1f; loudAppliedGen = -1;
+        envGain = null; envActive = false; envAppliedDb = 0f;
+        if (p != null) clearListeners(p);
+        disposeAsync(p, e, d);
         prepared = false;
     }
 
@@ -302,15 +326,13 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
     private void resetAudioLevel(boolean restorePlayerVolume) {
         audioGen++;
         final android.media.audiofx.LoudnessEnhancer e = enhancer;
+        final android.media.audiofx.DynamicsProcessing d = dynProc; dynProc = null;
         enhancer = null;
         appliedBoostMb = 0;
         appliedVolume = 1f;
         loudAppliedGen = -1;
         envGain = null; envActive = false; envAppliedDb = 0f;
-        if (e != null) {
-            try { e.setEnabled(false); } catch (Throwable ignored) {}
-            try { e.release(); } catch (Throwable ignored) {}
-        }
+        if (e != null || d != null) disposeAsync(null, e, d);
         if (restorePlayerVolume && player != null) {
             try { player.setVolume(1f, 1f); } catch (Throwable ignored) {}
         }
@@ -363,7 +385,7 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
     // v15.4: DynamicsProcessing 实时压缩+限幅，响的压下去、轻的靠 postGain 抬起来
     private void startDynProc(MediaPlayer m) {
         try {
-            if (dynProc != null) { try { dynProc.release(); } catch (Throwable ignored) {} dynProc = null; }
+            if (dynProc != null) { android.media.audiofx.DynamicsProcessing od = dynProc; dynProc = null; disposeAsync(null, null, od); }
             android.media.audiofx.DynamicsProcessing.Config cfg =
                 new android.media.audiofx.DynamicsProcessing.Config.Builder(
                     android.media.audiofx.DynamicsProcessing.VARIANT_FAVOR_TIME_RESOLUTION,
@@ -547,8 +569,7 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
         warmMp = null; warmUrl = null; warmPrepared = false; warmError = false;
         if (p != null) {
             clearListeners(p);
-            try { p.reset(); } catch (Throwable ignored) {}
-            try { p.release(); } catch (Throwable ignored) {}
+            disposeAsync(p, null, null);   // 预热播放器也后台释放，避免切条卡顿
         }
     }
 
@@ -569,8 +590,7 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
                 final MediaPlayer old = player;
                 if (old != null && old != mp) {
                     clearListeners(old);
-                    try { old.reset(); } catch (Throwable ignored) {}
-                    try { old.release(); } catch (Throwable ignored) {}
+                    disposeAsync(old, null, null);
                 }
                 player = mp;
                 resetAudioLevel(true);
@@ -580,9 +600,8 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
             } else {
                 warmTag = warmMp != null ? "miss" : "none";
                 if (warmMp != null) releaseWarm();     // 预热的是别的片子：丢掉
-                mp = player;
-                if (mp == null) { mp = new MediaPlayer(); player = mp; }
-                else { clearListeners(mp); try { mp.reset(); } catch (Throwable ignored) {} }
+                // releaseClip 已把旧 player 摘空，这里直接新建一个干净实例，不再在主线程重复 reset。
+                mp = new MediaPlayer(); player = mp;
                 resetAudioLevel(true);       // v6.0: every clip starts neutral, then gets its own gain in onPrepared
                 mp.setAudioStreamType(AudioManager.STREAM_MUSIC);
                 mp.setLooping(looping);

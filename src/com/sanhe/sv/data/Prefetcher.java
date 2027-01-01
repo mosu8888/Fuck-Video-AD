@@ -113,25 +113,29 @@ public final class Prefetcher {
      * or null when too little is on disk / the loopback server is not available.
      */
     public String streamUrl(Item it) {
-        if (it == null || !LocalStream.ready()) return null;
+        if (it == null) return null;
+        if (!LocalStream.ready()) { try { LocalStream.init(app); } catch (Throwable ignored) {} }
+        if (!LocalStream.ready()) return null;
         String n = fileName(it);
         synchronized (lock) {
             if (failed.contains(n)) return null;
             File part = new File(dir, n + ".part");
             if (!part.exists() || part.length() < MIN_PARTIAL) return null;
-            // v17.6: 大文件（>MAX_PREFETCH_BYTES）只预取头部就收工，文件不会再增长；
-            // 这时用 loopback 播放，拖动进度条到未下载区间会一直卡住（播放器拿不到数据）。
-            // 直接把这种半截文件交给远程直连，避免「卡住 + 拖动无效」。
-            Long tl = LocalStream.totalOf(dir, n);
-            if (tl != null && tl > 0) {
-                if (part.length() < tl && !LocalStream.isDone(dir, n) && part.length() >= MAX_PREFETCH_BYTES / 6) {
-                    // 已下完头部但总量远大于已下（大文件只下 8MB 的情形）-> 不用 loopback
-                    if (part.length() >= 8L * 1024 * 1024) return null;
-                }
-            }
+            // 有半截本地文件就先走本地回环起播；当前条不在下时由 setWindow 重新排到队首继续补数据，
+            // 不再因为超过 8MB 就把已有本地数据丢掉去冷启动远程直连。
             return LocalStream.urlFor(dir, n);
         }
     }
+
+    /** 头部已够 / 已完整下载的任务不再重复排队；半截且小于总量的允许续传。调用方须持有 lock。 */
+    private boolean satisfiedLocked(String n) {
+        if (new File(dir, n).exists()) return true;
+        File pf = new File(dir, n + ".part");
+        if (!pf.exists()) return false;
+        Long tl = LocalStream.totalOf(dir, n);
+        return tl != null && tl > MAX_PREFETCH_BYTES && pf.length() >= 8L * 1024 * 1024 && !n.equals(priorityPart);
+    }
+    private String priorityPart = null;   // 正在用本地半截文件起播的当前条：允许突破 8MB 头部继续往下下
 
     /** v3.5: the clip has a fresh link now — let the worker try it again. */
     public void allowRetry(Item it) {
@@ -190,28 +194,30 @@ public final class Prefetcher {
             if (prev != null) { try { keep.add(fileName(prev)); } catch (Throwable ignored) {} }
             if (current != null) keep.add(fileName(current));
             queue.clear();
+            priorityPart = null;
             if (ahead != null) {
                 for (Item it : ahead) {
                     if (it == null || it.playUrl == null || it.playUrl.isEmpty()) continue;
                     String n = fileName(it);
                     if (!keep.add(n)) continue;
-                    File pf = new File(dir, n + ".part");
-                    // v17.6: 已经在下的文件不要重复入队（每次 setWindow 都会 clear 队列，
-                    // 不判 inflight 会把同一条反复排进去，日志里同一个 key 的 head large 出现多次）
-                    if (!new File(dir, n).exists() && !failed.contains(n) && !inflight.contains(n)
-                            && !(pf.exists() && pf.length() >= 8L*1024*1024) && queue.size() < aheadNow()) queue.add(it);   // v16.1: 头部已下完不重下
+                    // 不再把 >=8MB 的半截文件一律挡在队列外；普通文件下了一半可以续传补完。
+                    if (!satisfiedLocked(n) && !failed.contains(n) && !inflight.contains(n)
+                            && queue.size() < aheadNow()) queue.add(it);
                 }
             }
             allowed.clear();
             allowed.addAll(keep);
-            // v8.2: 当前这条正在边下边播（有 .part 且没在下）-> 排到队首最高优先级，优先把它下完，避免播到已下边缘卡住
+            // 当前这条正在用本地半截文件边下边播 -> 排到队首最高优先级，优先补数据避免播到边缘卡住
             if (current != null && !live) {
                 try {
                     String cn = fileName(current);
                     File cp = new File(dir, cn + ".part");
-                    if (!new File(dir, cn).exists() && cp.exists() && cp.length() > 0 && cp.length() < 8L*1024*1024 && !failed.contains(cn) && !inflight.contains(cn)) {
-                        for (int k = queue.size() - 1; k >= 0; k--) { if (fileName(queue.get(k)).equals(cn)) queue.remove(k); }
-                        queue.add(0, current);
+                    if (!new File(dir, cn).exists() && cp.exists() && cp.length() > 0) {
+                        priorityPart = cn;
+                        if (!failed.contains(cn) && !inflight.contains(cn)) {
+                            for (int k = queue.size() - 1; k >= 0; k--) { if (fileName(queue.get(k)).equals(cn)) queue.remove(k); }
+                            queue.add(0, current);
+                        }
                     }
                 } catch (Throwable ignored) {}
             }
@@ -311,7 +317,7 @@ public final class Prefetcher {
                 }
                 task = queue.remove(0);
                 String n = fileName(task);
-                if (!allowed.contains(n) || failed.contains(n) || new File(dir, n).exists()) continue;
+                if (!allowed.contains(n) || failed.contains(n) || satisfiedLocked(n)) continue;
                 inflight.add(n);
             }
             boolean ok = fetch(task, myGen);
@@ -389,8 +395,12 @@ public final class Prefetcher {
                 long existing = append ? resume : 0L;
                 long responseLen = c.getContentLength();
                 long len = append ? rangeTotal(contentRange, existing + responseLen) : responseLen;
-                boolean headOnly = len > MAX_PREFETCH_BYTES;
+                boolean continueForPlayback;
+                synchronized (lock) { continueForPlayback = name.equals(priorityPart); }
+                // 当前正在边下边播的条目不受 8MB 头部上限限制，继续补数据；其余大文件仍只预取头部 8MB。
+                boolean headOnly = len > MAX_PREFETCH_BYTES && !continueForPlayback;
                 long target = headOnly ? Math.min(8L * 1024 * 1024, len) : len;
+                if (headOnly && existing >= target) { c.disconnect(); c = null; return true; }
                 if (!dir.exists()) dir.mkdirs();
                 if (len > 0) LocalStream.total(dir, name, len);
                 try {

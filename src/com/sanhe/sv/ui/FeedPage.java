@@ -2722,50 +2722,13 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
      */
     // ---------------- v8.0: 6 条并行预加载 + 最先 ready 的就先播 ----------------
 
-    /** Starts (or keeps) the ready-race for the clip just bound. */
+    /** 不再自动跳到后面已缓存的条目：滑到哪条就播哪条，避免 race 120ms 后再 render 一次造成二次切条和卡顿。 */
     private void startReadyRace(final Item cur) {
-        // v17.66: 剪贴板插入的视频是用户明确要看的，ready-race 不能因为它起播慢就跳去后面的预取条
-        if (cur != null && cur.key().equals(previewInserted)) { cancelReadyRace(); return; }
-        if (cur == null || !visible || liveMode || profileMode || prefetcher == null) { cancelReadyRace(); return; }
-        if (mobileBlocked || mobileAsking || needMobileConsent()) { cancelReadyRace(); return; }
-        String k = cur.key();
-        if (raceActive && k.equals(raceKey)) return;
         cancelReadyRace();
-        raceActive = true; raceKey = k; raceStartAt = android.os.SystemClock.uptimeMillis();
-        // v8.0: 不等首帧就开门 —— 接下来最多 6 条立刻并行预加载
+        if (cur == null || !visible || liveMode || profileMode || prefetcher == null) return;
+        if (mobileBlocked || mobileAsking || needMobileConsent()) return;
         prefetchGateOpen = true;
         refreshPrefetch();
-        raceTick = new Runnable() { @Override public void run() {
-            if (!raceActive || raceTick != this) return;
-            if (!visible || userPaused || dragging || animating || frameShown || showingKey == null || !showingKey.equals(raceKey)) { cancelReadyRace(); return; }
-            if (lastPosMs > 1000 || video != null && video.getPositionMs() > 1000) { cancelReadyRace(); return; }   // v17.7: 已在播不再换条
-            long waited = android.os.SystemClock.uptimeMillis() - raceStartAt;
-            int idx = mgr.index;
-            int best = -1;
-            for (int i = idx + 1; i <= idx + 1 && i < mgr.items.size(); i++) {   // v17.7: 只跳紧邻下一条
-                Item a = mgr.items.get(i);
-                if (a == null) continue;
-                if (prefetcher.completed(a) != null && !FeedManager.isWatched(store, a)) { best = i; break; }
-            }
-            if (best >= 0) {
-                Item win = mgr.items.get(best);
-                raceActive = false; if (raceTick == this) raceTick = null;
-                try { com.sanhe.sv.diag.Diag.log("Feed", "race win key=" + win.key() + " ahead=" + (best - idx) + " waited=" + waited + "ms"); } catch (Throwable ignored) {}
-                mgr.index = best;
-                showingKey = null;
-                swipeAt = android.os.SystemClock.elapsedRealtime();   // v8.2: 切到已 ready 的那条也算一次起播计时
-                resetPosition();
-                render();
-                return;
-            }
-            if (waited >= RACE_TIMEOUT_MS) {
-                cancelReadyRace();
-                try { com.sanhe.sv.diag.Diag.log("Feed", "race timeout key=" + raceKey + " waited=" + waited + "ms"); } catch (Throwable ignored) {}
-                return;
-            }
-            main.postDelayed(this, 120L);
-        }};
-        main.postDelayed(raceTick, 120L);
     }
 
     private void cancelReadyRace() {
@@ -2831,6 +2794,8 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         for (int i = idx + 1; i <= idx + Prefetcher.aheadNow() && i < mgr.items.size(); i++) ahead.add(mgr.items.get(i));
         Item prev = (idx > 0 && idx - 1 < mgr.items.size()) ? mgr.items.get(idx - 1) : null;   // v4.7: keep the previous file for an instant swipe-back
         prefetcher.setWindow(prev, cur, ahead);
+        // 提前后台解析接下来几条的抖音网关跳转 -> CDN 直链，起播时不用现场等 /aweme/v1/play/ 重定向
+        try { com.sanhe.sv.net.MediaUrls.preResolveAhead(ahead); } catch (Throwable ignored) {}
         warmLoudAhead();   // v7.6: 窗口一动就顺手给后面的片子预热响度增益（有缓存/在算的会直接跳过）
         prewarmNext();     // v8.2: 下一条已落地就提前 prepare
     }

@@ -17,6 +17,46 @@ public final class MediaUrls {
 
     // v2.5: final CDN url seen when the prefetcher followed the play gateway's redirect.
     private static final java.util.concurrent.ConcurrentHashMap<String, String> direct = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.Set<String> resolving = java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<String, Boolean>());
+    private static final java.util.concurrent.ExecutorService resolvePool = new java.util.concurrent.ThreadPoolExecutor(
+            1, 2, 30L, java.util.concurrent.TimeUnit.SECONDS, new java.util.concurrent.LinkedBlockingQueue<Runnable>(),
+            new java.util.concurrent.ThreadFactory() { @Override public Thread newThread(Runnable r) {
+                Thread t = new Thread(r, "cdn-pre-resolve"); t.setDaemon(true); return t;
+            }});
+
+    /** 提前在后台把 /aweme/v1/play/ 网关跳转解析成 CDN 直链，滑到这条时不再现场等跳转。 */
+    public static void preResolveAhead(List<Item> items) {
+        if (items == null) return;
+        for (final Item it : items) {
+            if (it == null || it.id == null || it.id.isEmpty() || it.playUrl == null) continue;
+            if (!it.playUrl.contains("/aweme/v1/play/")) continue;
+            final String dk = it.platform + ":" + it.id;
+            if (direct.containsKey(dk) || !resolving.add(dk)) continue;
+            resolvePool.execute(new Runnable() { @Override public void run() {
+                java.net.HttpURLConnection c = null;
+                try {
+                    java.net.HttpURLConnection probe = (java.net.HttpURLConnection) new java.net.URL(it.playUrl).openConnection();
+                    c = probe;
+                    probe.setInstanceFollowRedirects(false);
+                    probe.setConnectTimeout(4000); probe.setReadTimeout(4000);
+                    probe.setRequestProperty("User-Agent", DouyinApi.UA);
+                    probe.setRequestProperty("Referer", "https://www.douyin.com/");
+                    probe.setRequestProperty("Range", "bytes=0-0");
+                    int code = probe.getResponseCode();
+                    String loc = probe.getHeaderField("Location");
+                    if (loc != null && loc.startsWith("/")) {
+                        java.net.URL base = new java.net.URL(it.playUrl);
+                        loc = base.getProtocol() + "://" + base.getAuthority() + loc;
+                    }
+                    if (loc != null && loc.startsWith("http")) rememberDirect(it, loc);
+                } catch (Throwable ignored) {
+                } finally {
+                    if (c != null) c.disconnect();
+                    resolving.remove(dk);
+                }
+            }});
+        }
+    }
 
     /** Remembers the resolved (post-redirect) media url for this clip, in memory only. */
     public static void rememberDirect(Item it, String url) {

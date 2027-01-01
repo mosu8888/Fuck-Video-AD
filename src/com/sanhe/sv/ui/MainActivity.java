@@ -458,7 +458,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
                 .withEndAction(new Runnable() { @Override public void run() {
                     if (sv.getParent() == rootView) rootView.removeView(sv);
                     splashGone = true;
-                    for (FeedPage fp : pages) if (fp != null) fp.setSplashHold(false);   // v17.73: 启动页完全消失才开始播放
+                    for (FeedPage fp : pages) if (fp != null) { fp.setSplashHold(false); fp.syncHostIndicators(); }   // 启动页完全消失后才恢复加载圈与播放
                     // v4.6: the very first clipboard read waits until the launch screen has left the screen
                     com.sanhe.sv.diag.Diag.log("Clip", "splash gone, cold clipboard check");
                     // v4.7: dump the launch timeline (boot stages) to sherror/boot_v47_*.txt for profiling
@@ -567,7 +567,8 @@ public class MainActivity extends Activity implements FeedPage.Host {
     @Override public boolean showsLoadingInIconBar() { return true; }
 
     @Override public void onLoadingState(boolean loading) {
-        if (tabSpinner != null) { tabSpinner.setVisibility(loading ? View.VISIBLE : View.GONE); if (loading) tabSpinner.bringToFront(); }
+        boolean show = loading && splashGone;   // 启动页显示及滑出期间不显示加载圈，放在启动页下一层级
+        if (tabSpinner != null) { tabSpinner.setVisibility(show ? View.VISIBLE : View.GONE); if (show) tabSpinner.bringToFront(); }
     }
 
     @Override public void onPausedState(boolean paused) {
@@ -1176,7 +1177,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
             }
         }
         if (iconViews[cur] != null) { iconViews[cur].setVisibility(View.VISIBLE); iconViews[cur].setAlpha(1f); iconViews[cur].bringToFront(); }
-        if (bottomIcons != null) bottomIcons.bringToFront(); if (clearCell != null) clearCell.bringToFront();
+        if (splashGone) { if (bottomIcons != null) bottomIcons.bringToFront(); if (clearCell != null) clearCell.bringToFront(); }
         try { com.sanhe.sv.diag.Diag.log("Main", "icons cur=" + cur + " pf=" + PLATFORMS[cur] + " vis=" + (iconViews[cur] == null ? -1 : iconViews[cur].getVisibility()) + " alpha=" + (iconViews[cur] == null ? -1 : iconViews[cur].getAlpha()) + " tx=" + iconTx[cur]); } catch (Throwable ignored) {}
         if (tabSpinner != null) { tabSpinner.setTranslationX(0f); tabSpinner.bringToFront(); } if (tabPaused != null) tabPaused.bringToFront();
         if (tabPaused != null) tabPaused.setTranslationX(0f);
