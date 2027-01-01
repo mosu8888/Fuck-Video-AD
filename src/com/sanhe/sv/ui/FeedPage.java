@@ -470,6 +470,10 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             // v6.2: X —— 带 Cookie 的 GraphQL HomeTimeline（queryId 运行时从 x.com 的 JS 包里找）
             final com.sanhe.sv.net.XApi api = new com.sanhe.sv.net.XApi();
             src = new FeedManager.Source() { @Override public List<Item> rawBatch() throws Exception { return api.feed(); } };
+        } else if ("xg4k".equals(platform)) {
+            // v17.791: 星光4K —— xkykmovie MacCMS 公开接口，取直链 m3u8（push:// 网盘链接跳过），入队前已验流
+            final com.sanhe.sv.net.XgApi api = new com.sanhe.sv.net.XgApi();
+            src = new FeedManager.Source() { @Override public List<Item> rawBatch() throws Exception { return api.feed(); } };
         } else {
             src = new FeedManager.Source() { @Override public List<Item> rawBatch() throws Exception {
                 throw new Exception("这个平台暂未接入");
@@ -478,7 +482,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         videoMgr = new FeedManager(platform, src, new FeedManager.Callback() {
             @Override public void onUpdate() { if (mgr == videoMgr) FeedPage.this.onUpdate(); }
         });
-        videoMgr.verbatim = profileMode;     // v5.0: search results / UP主作品 / 我的回放 —— 点哪条就播哪条，不按已看过过滤、不重排
+        videoMgr.verbatim = profileMode || "xg4k".equals(platform);     // v5.0: search results / UP主作品 / 我的回放 —— 点哪条就播哪条，不按已看过过滤、不重排
         mgr = videoMgr;
         if (dyMain && liveTab) {
             final com.sanhe.sv.net.DouyinLiveApi lapi = new com.sanhe.sv.net.DouyinLiveApi();
@@ -1316,7 +1320,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         stateBox.setOnClickListener(new OnClickListener() { @Override public void onClick(View v) {
             if (liveFailKey != null) { retryLive(); return; }   // v6.2: 直播失败页 = 点一下重试
             if (mobileBlocked && NetState.isMobile(getContext())) { askMobile(); return; }   // v4.9: ask again
-            if (mgr.error != null || mgr.ended) { mgr.retry(); }
+            if (mgr.error != null || mgr.ended) { retryFeed(); }
         }});
 
         // v5.1: 启动骨架占位 —— 启动页不再等首批网络结果，滑走后这里显示「正在加载…」（不接收触摸，手势照常）
@@ -2240,7 +2244,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         } else if (!mobileNoConsent) {
             setFeedHold(false);
             mgr.start();
-            if (!profileMode) mgr.pruneWatchedAhead(store);
+            if (!profileMode && !"xg4k".equals(platform)) mgr.pruneWatchedAhead(store);
             mgr.ensurePrefetch();     // seeded replay (from 「我的」) has no batch yet: line up the next 3 right away
         }
         // v4.8: back from 我的 → Cookie → 小红书 登录 with a fresh cookie: drop the old error and ask again
@@ -2340,8 +2344,14 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         render();
     }
 
+    private void retryFeed() {
+        if (mgr == null) return;
+        if ("xg4k".equals(platform) && mgr.ended) mgr.reset();   // v17.791: 星光片池小，到底后重置 seen 重洗一轮
+        else mgr.retry();
+    }
+
     public void retryFirstScreen() {
-        if (mgr != null && (mgr.error != null || mgr.ended)) mgr.retry();
+        if (mgr != null && (mgr.error != null || mgr.ended)) retryFeed();
     }
 
     /** v3.2: true when the 抖音 tab is currently showing the live-room feed. */
@@ -2862,13 +2872,13 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         }
         stateBox.setVisibility(GONE);
         reloginBtn.setVisibility(GONE);
-        if (!profileMode && !dragging && !animating) mgr.pruneWatchedAhead(store);   // an author's own listing stays complete
+        if (!profileMode && !dragging && !animating && !"xg4k".equals(platform)) mgr.pruneWatchedAhead(store);   // an author's own listing stays complete
         boolean skip = badKeys.contains(it.key());
         // v2.6: swiping back down re-enters clips already shown in this tab (index <= maxIndex);
         // the watched filter only applies to clips the viewer has not reached yet.
         boolean history = mgr.index <= mgr.maxIndex;
         if (!skip && !profileMode && !history && !it.key().equals(showingKey)) {
-            if (!it.key().equals(seedKey) && FeedManager.isWatched(store, it)) skip = true;
+            if (!it.key().equals(seedKey) && !"xg4k".equals(platform) && FeedManager.isWatched(store, it)) skip = true;
         }
         if (skip) {
             if (mgr.hasNext() && skipGuard++ < 12) { mgr.next(); render(); return; }
@@ -3102,6 +3112,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         if ("wb".equals(platform)) return com.sanhe.sv.net.Http.map("User-Agent", com.sanhe.sv.net.WeiboApi.UA, "Referer", com.sanhe.sv.net.WeiboApi.REFERER);
         if ("x".equals(platform)) return com.sanhe.sv.net.Http.map("User-Agent", com.sanhe.sv.net.XApi.UA, "Referer", com.sanhe.sv.net.XApi.REFERER);
         if ("tx".equals(platform)) return com.sanhe.sv.net.Http.map("User-Agent", com.sanhe.sv.net.TxApi.UA, "Referer", com.sanhe.sv.net.TxApi.REFERER);
+        if ("xg4k".equals(platform)) return com.sanhe.sv.net.Http.map("User-Agent", com.sanhe.sv.net.XgApi.UA, "Referer", com.sanhe.sv.net.XgApi.REFERER);
         if ("wx".equals(platform)) return com.sanhe.sv.net.Http.map("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36", "Referer", "https://channels.weixin.qq.com/");
         return null;
     }
@@ -3111,6 +3122,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         if (onAuthorPillTap != null) { onAuthorPillTap.run(); return; }   // v5.9: works playback → back to the works list
         if (profileMode) return;
         if (liveMode) { toast("直播暂不支持进主播主页"); return; }
+        if ("xg4k".equals(platform)) { toast("星光4K片单没有博主主页"); return; }
         Item it = mgr.current();
         if (it == null) return;
         Context c = getContext();
@@ -3142,6 +3154,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         if ("wb".equals(platform)) return com.sanhe.sv.net.Http.map("User-Agent", com.sanhe.sv.net.WeiboApi.UA, "Referer", com.sanhe.sv.net.WeiboApi.REFERER);
         if ("x".equals(platform)) return com.sanhe.sv.net.Http.map("User-Agent", com.sanhe.sv.net.XApi.UA, "Referer", com.sanhe.sv.net.XApi.REFERER);
         if ("tx".equals(platform)) return com.sanhe.sv.net.Http.map("User-Agent", com.sanhe.sv.net.TxApi.UA, "Referer", com.sanhe.sv.net.TxApi.REFERER);
+        if ("xg4k".equals(platform)) return com.sanhe.sv.net.Http.map("User-Agent", com.sanhe.sv.net.XgApi.UA, "Referer", com.sanhe.sv.net.XgApi.REFERER);
         return null;
     }
 
@@ -3511,7 +3524,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         if (video != null) video.setStartPositionMs(sameClip ? keepPos : 0);
         // v2.5: whatever is actually put on screen goes into the persistent watched ledger
         // v3.2: live rooms never enter the watched ledger (they are ephemeral, not short videos)
-        if (!liveMode) FeedManager.markWatched(store, it);
+        if (!liveMode && !"xg4k".equals(platform)) FeedManager.markWatched(store, it);
         if (mgr.index > mgr.maxIndex) mgr.maxIndex = mgr.index;   // v2.6: everything up to here may be revisited by swiping down
         authorRow.setVisibility((profileMode && !showAuthorPill) || landscapeNow || uiHidden ? GONE : VISIBLE);   // v5.9
         String an = it.author == null || it.author.isEmpty() ? "" : it.author;
@@ -3702,6 +3715,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         if (liveMode) { toast("直播暂不支持下载"); return; }
         final Item it = mgr.current();
         if (it == null) { toast("还没有加载出视频，稍等一下"); return; }
+        if ("xg4k".equals(it.platform)) { toast("星光4K是m3u8在线流，暂不支持下载"); return; }
         if (it.isImageNote()) { downloadImageNote(it); return; }   // v16.5: 图文走图片下载
         if (Downloader.isBusy(it)) { toast("这个视频正在下载，请稍候"); return; }
         if (Build.VERSION.SDK_INT < 29) {
@@ -4082,7 +4096,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
                 // while the next batch loads, then glide on to it automatically.
                 pendingAdvance = true;
                 if (!mgr.loading) {
-                    if (mgr.error != null || mgr.ended) mgr.retry();
+                    if (mgr.error != null || mgr.ended) retryFeed();
                     else if (mgr.manual) mgr.demandMore();
                     else mgr.ensurePrefetch();
                 }
@@ -4627,7 +4641,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         if (mgr.loading) return;
         // nothing loaded ahead yet: show the spinner badge and glide on automatically once it arrives
         pendingAdvance = true;
-        if (mgr.manual && mgr.error == null && !mgr.ended) mgr.demandMore(); else mgr.retry();
+        if (mgr.manual && mgr.error == null && !mgr.ended) mgr.demandMore(); else retryFeed();
         updateLoadingBadge();
         render();
     }

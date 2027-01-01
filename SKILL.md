@@ -6,7 +6,7 @@ description: 「上滑」安卓短视频聚合 App（仓库 mosu8888/Fuck-Video-
 # 上滑 App 开发接手手册（SKILL）
 
 > 仓库：https://github.com/mosu8888/Fuck-Video-AD （public，分支 `main`）
-> 包名：`com.sanhe.sv` ｜ 当前版本：**v17.69**（versionCode 258；五个视频源入口：抖音/快手/B站/腾讯视频/微博，小红书入口图标去掉但分享解析保留，看直播入口已移除；底栏当前源图标居中、点击打开视频源面板，清屏按钮在源图标右侧，分类按钮已删除并永久隐藏；自动滑与清屏记住开关；长按画面 2.5 倍速；抖音/小红书视频与图文优先无水印下载，B站优先 DASH 1080P 合成下载；剪贴板可解析抖音/快手/B站/小红书/微信视频号链接（插入视频不被 ready-race 跳走、超时 12s；小红书多图按图文、播放压缩流优先下载原片优先），图文全屏浏览（三页回收跟手滑、预加载不闪、Matrix 缩放、下载纯图标）；腾讯广告卡片过滤；远程日志自动保留最新 20 个；响度目标 -14 LUFS + 实时压缩器；Wi-Fi 预取提前 8 条、4 并行，大文件预取头部 8MB；在线日志走用户配置的 GitHub 私有仓库，`cookie_*` 永不上传；改完代码先出菜单问是否出包，代码等用户说上传再推并连 `skills/` 一起上传）｜ 最近远程提交：`67f9ead`（2027-01-01，Asia/Shanghai）
+> 包名：`com.sanhe.sv` ｜ 当前版本：**v17.791**（versionCode 269；六个视频源入口：抖音/快手/B站/腾讯视频/微博/星光4K，小红书入口图标去掉但分享解析保留，看直播入口已移除；底栏当前源图标居中、点击打开视频源面板，清屏按钮在源图标右侧，分类按钮已删除并永久隐藏；自动滑与清屏记住开关；长按画面 2.5 倍速；抖音/小红书视频与图文优先无水印下载，B站优先 DASH 1080P 合成下载；剪贴板可解析抖音/快手/B站/小红书/微信视频号链接（插入视频不被 ready-race 跳走、超时 12s；小红书多图按图文、播放压缩流优先下载原片优先），图文全屏浏览（三页回收跟手滑、预加载不闪、Matrix 缩放、下载纯图标）；腾讯广告卡片过滤；远程日志自动保留最新 20 个；响度目标 -14 LUFS + 实时压缩器；Wi-Fi 预取提前 8 条、4 并行，大文件预取头部 8MB；在线日志走用户配置的 GitHub 私有仓库，`cookie_*` 永不上传；改完代码先出菜单问是否出包，代码等用户说上传再推并连 `skills/` 一起上传）｜ 最近远程提交：`67f9ead`（2027-01-01，Asia/Shanghai）
 > 本文件是项目的「长期记忆」：需求口径以这里为准，改代码前先核对「用户偏好与界面规格」和「不要做的事」。
 
 ---
@@ -287,6 +287,16 @@ ote。
   - 根因：`startReadyRace` 竞速会扫描后面 6 条已缓存条目并直接 `mgr.index = best` 跳过去，再回来时 `bind()` 把 `lastPosMs`/`resumeMs` 清 0 → 从头播。
   - 修：竞速改为只能跳紧邻下一条；已经播超 1 秒（`lastPosMs>1000` 或 `video.getPositionMs()>1000`）就取消竞速；`bind()` 开头判断是否同一条重新 bind，是则保留 `keepPos` 不清零。
 - **版本号规则**：用户要求以后每次发版版本号 **+0.001**（`17.6 → 17.601`），versionCode 仍 +1。
+
+### v17.791 新增星光4K源（xg4k）
+
+- **平台 key**：`xg4k`，`XgApi`（`net/XgApi.java`），追加在 `MainActivity.PLATFORMS` 末尾（不动原有下标/默认 tab），图标 `res/drawable/ic_tab_xg4k.xml`（深色圆角方底 + 金星 + 4K 描边）。
+- **接口**：`https://xkykmovie.com/api/maccms?ac=list&pg=N`，免签名、游客可用，分类有电影/电视剧/动漫/综艺，页大小约 20。**不要带 `ac=detail&pg=`（服务端会挂起超时）**，只用 `?ac=list&pg=N`。
+- **坑 1（断连截断）**：服务端分块响应偶发提前断开，返回半截 JSON。请求必须带 `Connection: close` + `Accept-Encoding: identity`，且拿到响应后用 `JSONObject` + `list` 数组做完整性校验，失败重试（最多 3 次，总耗时超 9s 放弃）。
+- **坑 2（网盘 push 链接）**：`vod_play_url` 里大量是 `push://https://pan.quark.cn/...` 或 `push://https://drive.uc.cn/...`（占一半以上），MediaPlayer 播不了，必须过滤掉，只留 `http(s)` 且含 `m3u8` 的直链。
+- **验流**：入队前对候选 m3u8 并发 GET（读到 `#EXTM3U` 立即返回，`invokeAll` 整体上限 7s），通过才放进 `Item.playUrl`。
+- **播放链路适配**：纯 m3u8 在线播 —— `Prefetcher.disabled` 加入 `xg4k`（避免把 m3u8 文本当 mp4 预取/回环播放）；`videoHeaders()` 用桌面 UA + `https://xkykmovie.com/` Referer（实测分片裸 UA 也能 200/206）；`videoMgr.verbatim = true` 且不计入 `markWatched`/`isWatched`/`pruneWatchedAhead`（片池小，避免被已看过滤清空）；到底 `mgr.ended` 时用 `retryFeed()` 调 `mgr.reset()` 重洗片池；下载点击提示暂不支持 m3u8 下载，博主主页点击提示无主页。
+- **版本号规则更新**：用户要求「每次版本号 +0.001」是相对当前版本加，例如 `17.6 → 17.601`、本次 `17.79 → 17.791`，versionCode 仍 +1。
 
 ## 8. 用户沟通偏好
 

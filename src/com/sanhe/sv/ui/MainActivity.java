@@ -30,9 +30,9 @@ public class MainActivity extends Activity implements FeedPage.Host {
     // v4.8: fourth tab 小红 (小红书)
     // v6.2: 微博（小博）+ X（小X）接入底栏；小红书由 Cookies.SHOW_XHS 开关控制，默认隐藏
     private static final String[] PLATFORMS = com.sanhe.sv.auth.Cookies.SHOW_XHS
-            ? new String[]{"dy", "ks", "bv", "xhs", "tx", "wb"} : new String[]{"dy", "ks", "bv", "tx", "wb"};   // v16.9: 加入腾讯视频源（第5个），小红书第4个
+            ? new String[]{"dy", "ks", "bv", "xhs", "tx", "wb", "xg4k"} : new String[]{"dy", "ks", "bv", "tx", "wb", "xg4k"};   // v16.9: 加入腾讯视频源（第5个），小红书第4个
     private static final String[] LABELS = com.sanhe.sv.auth.Cookies.SHOW_XHS
-            ? new String[]{"小抖", "小快", "小B", "小红", "小腾", "小博"} : new String[]{"小抖", "小快", "小B", "小腾", "小博"};
+            ? new String[]{"小抖", "小快", "小B", "小红", "小腾", "小博", "星光"} : new String[]{"小抖", "小快", "小B", "小腾", "小博", "星光"};
     private static final int TAB_COUNT = PLATFORMS.length;
     // v6.3: 底部图标行的显示顺序（只影响图标排列，不影响 PLATFORMS 下标 / 默认 tab / 各平台逻辑）
     // 用户要求：把「抖音」图标和「B站」图标的位置对调，其余图标不动 -> 显示顺序 bv, ks, dy, wb, x(, xhs)
@@ -159,8 +159,8 @@ public class MainActivity extends Activity implements FeedPage.Host {
         iconSlot.setClipToPadding(false);
         // v8.2: 底栏只留居中的当前源图标，去掉外面的白细框
         final int[] iconRes = com.sanhe.sv.auth.Cookies.SHOW_XHS
-                ? new int[]{R.drawable.ic_tab_douyin, R.drawable.ic_tab_kuaishou, R.drawable.ic_tab_bilibili, R.drawable.ic_tab_xiaohongshu, R.drawable.ic_tab_tencent, R.drawable.ic_tab_weibo}
-                : new int[]{R.drawable.ic_tab_douyin, R.drawable.ic_tab_kuaishou, R.drawable.ic_tab_bilibili, R.drawable.ic_tab_tencent, R.drawable.ic_tab_weibo};
+                ? new int[]{R.drawable.ic_tab_douyin, R.drawable.ic_tab_kuaishou, R.drawable.ic_tab_bilibili, R.drawable.ic_tab_xiaohongshu, R.drawable.ic_tab_tencent, R.drawable.ic_tab_weibo, R.drawable.ic_tab_xg4k}
+                : new int[]{R.drawable.ic_tab_douyin, R.drawable.ic_tab_kuaishou, R.drawable.ic_tab_bilibili, R.drawable.ic_tab_tencent, R.drawable.ic_tab_weibo, R.drawable.ic_tab_xg4k};
         // v3.5: three identical 46dp squares on one baseline (vertically centred in the 58dp bar), the
         // selected one gets a white ring drawn 4dp outside its square (same square size, never scaled).
         // v8.2: 底栏只留图标，白圈也去掉（ringViews / iconRings 全为 null）
@@ -1032,10 +1032,10 @@ public class MainActivity extends Activity implements FeedPage.Host {
             String pf = PLATFORMS[i];
             mPf.add(pf);
             mLabel.add("dy".equals(pf) ? "抖音" : "ks".equals(pf) ? "快手" : "bv".equals(pf) ? "B站"
-                    : "xhs".equals(pf) ? "小红书" : "tx".equals(pf) ? "腾讯视频" : "wb".equals(pf) ? "微博" : "X");
+                    : "xhs".equals(pf) ? "小红书" : "tx".equals(pf) ? "腾讯视频" : "wb".equals(pf) ? "微博" : "xg4k".equals(pf) ? "星光4K" : "X");
             int ic = "dy".equals(pf) ? R.drawable.ic_tab_douyin : "ks".equals(pf) ? R.drawable.ic_tab_kuaishou
                     : "bv".equals(pf) ? R.drawable.ic_tab_bilibili : "xhs".equals(pf) ? R.drawable.ic_tab_xiaohongshu
-                    : "tx".equals(pf) ? R.drawable.ic_tab_tencent : "wb".equals(pf) ? R.drawable.ic_tab_weibo : R.drawable.ic_tab_x;
+                    : "tx".equals(pf) ? R.drawable.ic_tab_tencent : "wb".equals(pf) ? R.drawable.ic_tab_weibo : "xg4k".equals(pf) ? R.drawable.ic_tab_xg4k : R.drawable.ic_tab_x;
             mIcon.add(ic);
         }
         final String[] menuPf = mPf.toArray(new String[0]);
