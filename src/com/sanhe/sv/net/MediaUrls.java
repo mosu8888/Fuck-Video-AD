@@ -67,6 +67,22 @@ public final class MediaUrls {
                     if (!b.isEmpty() && !out.contains(b)) out.add(b);
                 }
             } catch (Throwable ignored) {}
+            // v17.6: B站移动端调度可能给 PCDN 节点（*.edge.mountaintoys.cn），手机连不上；
+            // 正规 bilivideo CDN 统一排到前面，PCDN 兜底。
+            try {
+                java.util.List<String> good = new java.util.ArrayList<String>();
+                java.util.List<String> bad = new java.util.ArrayList<String>();
+                for (String u : out) {
+                    if (u == null || u.isEmpty()) continue;
+                    if (BiliApi.isPcdn(u)) { if (!bad.contains(u)) bad.add(u); }
+                    else { if (!good.contains(u)) good.add(u); }
+                }
+                if (!bad.isEmpty()) {
+                    out.clear();
+                    out.addAll(good);
+                    out.addAll(bad);
+                }
+            } catch (Throwable ignored) {}
         }
         return out;
     }

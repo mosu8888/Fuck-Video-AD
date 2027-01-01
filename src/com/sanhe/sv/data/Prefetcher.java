@@ -118,6 +118,16 @@ public final class Prefetcher {
             if (failed.contains(n)) return null;
             File part = new File(dir, n + ".part");
             if (!part.exists() || part.length() < MIN_PARTIAL) return null;
+            // v17.6: 大文件（>MAX_PREFETCH_BYTES）只预取头部就收工，文件不会再增长；
+            // 这时用 loopback 播放，拖动进度条到未下载区间会一直卡住（播放器拿不到数据）。
+            // 直接把这种半截文件交给远程直连，避免「卡住 + 拖动无效」。
+            Long tl = LocalStream.totalOf(dir, n);
+            if (tl != null && tl > 0) {
+                if (part.length() < tl && !LocalStream.isDone(dir, n) && part.length() >= MAX_PREFETCH_BYTES / 6) {
+                    // 已下完头部但总量远大于已下（大文件只下 8MB 的情形）-> 不用 loopback
+                    if (part.length() >= 8L * 1024 * 1024) return null;
+                }
+            }
             return LocalStream.urlFor(dir, n);
         }
     }
@@ -179,7 +189,11 @@ public final class Prefetcher {
                     if (it == null || it.playUrl == null || it.playUrl.isEmpty()) continue;
                     String n = fileName(it);
                     if (!keep.add(n)) continue;
-                    File pf = new File(dir, n + ".part"); if (!new File(dir, n).exists() && !failed.contains(n) && !(pf.exists() && pf.length() >= 8L*1024*1024) && queue.size() < aheadNow()) queue.add(it);   // v16.1: 头部已下完不重下
+                    File pf = new File(dir, n + ".part");
+                    // v17.6: 已经在下的文件不要重复入队（每次 setWindow 都会 clear 队列，
+                    // 不判 inflight 会把同一条反复排进去，日志里同一个 key 的 head large 出现多次）
+                    if (!new File(dir, n).exists() && !failed.contains(n) && !inflight.contains(n)
+                            && !(pf.exists() && pf.length() >= 8L*1024*1024) && queue.size() < aheadNow()) queue.add(it);   // v16.1: 头部已下完不重下
                 }
             }
             allowed.clear();

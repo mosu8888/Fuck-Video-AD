@@ -64,6 +64,16 @@ public final class LocalStream {
         if (len > 0) totals.put(key(dir, name), len);
     }
 
+    /** v17.6: 这条的 Content-Length（未知返回 null）。 */
+    public static Long totalOf(File dir, String name) {
+        try { return totals.get(key(dir, name)); } catch (Throwable t) { return null; }
+    }
+
+    /** v17.6: 这条是否已经整段下完。 */
+    public static boolean isDone(File dir, String name) {
+        try { return done.containsKey(key(dir, name)); } catch (Throwable t) { return false; }
+    }
+
     static void markDone(File dir, String name) {
         String k = key(dir, name);
         done.put(k, T);
@@ -161,6 +171,17 @@ public final class LocalStream {
                 String msg = "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */" + total + "\r\nConnection: close\r\n\r\n";
                 o.write(msg.getBytes("US-ASCII")); o.flush(); s.close(); return;
             }
+            // v17.6: 预取只下了头部（>48MB 的大文件只下 8MB）就收工时，文件不会再增长；
+            // 播放器拖动进度条会请求 8MB 之后的位置 —— 这里必须立刻返回 416，
+            // 否则循环一直等数据（原来会卡到 15s 超时），表现为「卡住 + 拖动无效」。
+            long realLen = file.length();
+            long knownTotal = total > 0 ? total : 0;
+            if (knownTotal > 0 && realLen < knownTotal && start >= realLen
+                    && (done.containsKey(key) || doneFile.exists())) {
+                OutputStream o = s.getOutputStream();
+                String msg = "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */" + realLen + "\r\nConnection: close\r\n\r\n";
+                o.write(msg.getBytes("US-ASCII")); o.flush(); s.close(); return;
+            }
             if (rangeReq && total > 0) {
                 if (end < 0 || end >= total) end = total - 1;
             } else if (rangeReq && total <= 0) {
@@ -170,9 +191,13 @@ public final class LocalStream {
             StringBuilder h = new StringBuilder();
             if (rangeReq) {
                 h.append("HTTP/1.1 206 Partial Content\r\n");
-                h.append("Content-Range: bytes ").append(start).append('-').append(end < 0 ? Long.MAX_VALUE : end)
+                // v17.6: 原来 end<0 时写成 Long.MAX_VALUE（9223372036854775807），
+                // 不是合法 HTTP 范围，部分播放器（MediaPlayer）解析直接失败 -> 首帧永远不出来。
+                // 长度未知就按通配写，并且不带 Content-Length（连接关闭即结束）。
+                long rangeEnd = (end >= 0) ? end : (total > 0 ? total - 1 : -1);
+                h.append("Content-Range: bytes ").append(start).append('-').append(rangeEnd >= 0 ? String.valueOf(rangeEnd) : "*")
                         .append('/').append(total > 0 ? String.valueOf(total) : "*").append("\r\n");
-                if (total > 0 && end >= 0) h.append("Content-Length: ").append(end - start + 1).append("\r\n");
+                if (total > 0 && rangeEnd >= 0) h.append("Content-Length: ").append(rangeEnd - start + 1).append("\r\n");
             } else {
                 h.append("HTTP/1.1 200 OK\r\n");
                 if (total > 0) h.append("Content-Length: ").append(total - start).append("\r\n");

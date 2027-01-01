@@ -239,6 +239,29 @@ public class BiliApi {
         }
     }
 
+    /** v17.6: B站移动端调度会给出 PCDN 节点（*.edge.mountaintoys.cn 等），
+     *  手机上一般连不上/直接超时 —— 这类地址排在最后，正规 CDN（*.bilivideo.com）优先。 */
+    public static boolean isPcdn(String u) {
+        if (u == null) return false;
+        String l = u.toLowerCase();
+        return l.contains("mountaintoys.cn") || l.contains("pcdn") || l.contains("edge.");
+    }
+
+    /** 把候选地址重排：正规 CDN 在前，PCDN 兜底，去重。 */
+    private static void sortByHost(java.util.List<String> list) {
+        if (list == null || list.size() < 2) return;
+        java.util.List<String> good = new java.util.ArrayList<String>();
+        java.util.List<String> bad = new java.util.ArrayList<String>();
+        for (String u : list) {
+            if (u == null || u.isEmpty()) continue;
+            if (isPcdn(u)) { if (!bad.contains(u)) bad.add(u); }
+            else { if (!good.contains(u)) good.add(u); }
+        }
+        list.clear();
+        list.addAll(good);
+        list.addAll(bad);
+    }
+
     /** 高清解析：先问 DASH（能拿到 1080P），再退回 durl 单文件。失败返回 null。 */
     public static Hi hiQuality(String bvid, long cid) {
         Hi hi = new Hi();
@@ -285,6 +308,7 @@ public class BiliApi {
                             String x = bk.optString(i, "");
                             if (!x.isEmpty() && !hi.videoUrls.contains(x)) hi.videoUrls.add(x);
                         }
+                        sortByHost(hi.videoUrls);
                         hi.height = bestH;
                         hi.quality = qnLabel(bestH);
                     }
@@ -301,6 +325,7 @@ public class BiliApi {
                         String au = bestA.optString("baseUrl", "");
                         if (au.isEmpty()) au = bestA.optString("base_url", "");
                         if (!au.isEmpty()) hi.audioUrls.add(au);
+                        sortByHost(hi.audioUrls);
                         JSONArray abk = bestA.optJSONArray("backupUrl");
                         if (abk == null) abk = bestA.optJSONArray("backup_url");
                         if (abk != null) for (int i = 0; i < abk.length(); i++) {
@@ -311,32 +336,70 @@ public class BiliApi {
                 }
             }
             // 2) 单文件流（durl）：能直接播放 / 直接下载，清晰度上限通常 720P
+            // v17.6: 先用 html5 参数取（实测 html5 返回正规 bilivideo CDN，pc 参数会返回
+            // PCDN 节点 edge.mountaintoys.cn:4483，手机上播放器连不上）；
+            // html5 拿不到再用 pc 参数兜底。
             String u2 = "https://api.bilibili.com/x/player/playurl?bvid=" + bvid + "&cid=" + cid
-                    + "&qn=120&fnval=1&fnver=0&fourk=1&platform=pc&high_quality=1&try_look=1";
+                    + "&qn=64&fnval=1&fnver=0&fourk=0&platform=html5&high_quality=1";
             Http.Resp r2 = Http.get(u2, h);
             JSONObject d2 = new JSONObject(r2.body);
             JSONObject data2 = d2.optInt("code", -1) == 0 ? d2.optJSONObject("data") : null;
             JSONArray du = data2 == null ? null : data2.optJSONArray("durl");
+            if (du == null || du.length() == 0) {
+                String u3 = "https://api.bilibili.com/x/player/playurl?bvid=" + bvid + "&cid=" + cid
+                        + "&qn=120&fnval=1&fnver=0&fourk=1&platform=pc&high_quality=1&try_look=1";
+                Http.Resp r3 = Http.get(u3, h);
+                JSONObject d3 = new JSONObject(r3.body);
+                JSONObject data3 = d3.optInt("code", -1) == 0 ? d3.optJSONObject("data") : null;
+                du = data3 == null ? null : data3.optJSONArray("durl");
+                data2 = data3;
+            }
             if (du != null && du.length() > 0) {
                 JSONObject o = du.optJSONObject(0);
                 String main = o == null ? "" : o.optString("url", "");
                 if (!main.isEmpty()) {
-                    hi.url = main;
+                    // 主线路与备用线路里，正规 CDN 排前面（PCDN 兜底）
+                    java.util.List<String> singles = new java.util.ArrayList<String>();
+                    singles.add(main);
+                    JSONArray bk = o.optJSONArray("backup_url");
+                    if (bk != null) for (int k = 0; k < bk.length(); k++) {
+                        String b = bk.optString(k, "");
+                        if (b != null && !b.isEmpty() && !singles.contains(b)) singles.add(b);
+                    }
+                    sortByHost(singles);
+                    hi.url = singles.isEmpty() ? main : singles.get(0);
+                    // v17.6: pc 参数的主线路常是 PCDN，但它的 backup_url 一般是正规 bilivideo CDN，
+                    // 单独再取一次，把那些备用线路并进候选（手机上 PCDN 连不上时靠它们兜底）。
+                    try {
+                        String up = "https://api.bilibili.com/x/player/playurl?bvid=" + bvid + "&cid=" + cid
+                                + "&qn=80&fnval=1&platform=pc";
+                        Http.Resp rp = Http.get(up, h);
+                        JSONObject dp = new JSONObject(rp.body);
+                        JSONObject datap = dp.optInt("code", -1) == 0 ? dp.optJSONObject("data") : null;
+                        JSONArray dup = datap == null ? null : datap.optJSONArray("durl");
+                        if (dup != null && dup.length() > 0) {
+                            JSONObject op = dup.optJSONObject(0);
+                            JSONArray bkp = op == null ? null : op.optJSONArray("backup_url");
+                            if (bkp != null) for (int k = 0; k < bkp.length(); k++) {
+                                String x = bkp.optString(k, "");
+                                if (x != null && !x.isEmpty() && !singles.contains(x)) singles.add(x);
+                            }
+                        }
+                    } catch (Throwable ignored) {}
+                    sortByHost(singles);
+                    hi.url = singles.isEmpty() ? main : singles.get(0);
                     int q = data2.optInt("quality", 0);
                     String lab = qnLabel(q);
                     if (lab.isEmpty() || lab.equals("Q" + q)) lab = "高清";
                     // 单文件与 DASH 谁清晰度高就用谁做标签
                     if (hi.height > 0) hi.quality = hi.quality;   // DASH 的更高
                     else hi.quality = lab;
-                    // 记住备用线路
-                    JSONArray bk = o.optJSONArray("backup_url");
-                    if (bk != null && bk.length() > 0) {
+                    // 记住备用线路（同样过滤 PCDN 优先）
+                    if (singles.size() > 1) {
                         StringBuilder sb = new StringBuilder();
-                        for (int k = 0; k < bk.length(); k++) {
-                            String b = bk.optString(k, "");
-                            if (b == null || b.isEmpty()) continue;
+                        for (int k = 1; k < singles.size(); k++) {
                             if (sb.length() > 0) sb.append("\n");
-                            sb.append(b);
+                            sb.append(singles.get(k));
                         }
                         if (sb.length() > 0) BACKUPS.put(bvid + ":" + cid, sb.toString());
                     }
@@ -378,6 +441,31 @@ public class BiliApi {
                 if (sb.length() > 0) BACKUPS.put(bvid + ":" + cid, sb.toString());
             }
             String main = u == null ? "" : u.optString("url", "");
+            // v17.6: 主线路落到 PCDN 节点（*.edge.mountaintoys.cn）时，再问一次 pc 参数拿
+            // 它的 backup_url（一般是正规 bilivideo CDN），把那些备用线路一起记住，
+            // 播放器超时可以立刻换线。
+            if (!main.isEmpty() && isPcdn(main)) {
+                try {
+                    String up = "https://api.bilibili.com/x/player/playurl?bvid=" + bvid + "&cid=" + cid
+                            + "&qn=80&fnval=1&platform=pc";
+                    Http.Resp rp = Http.get(up, h);
+                    JSONObject dp = new JSONObject(rp.body);
+                    JSONObject datap = dp.optInt("code", -1) == 0 ? dp.optJSONObject("data") : null;
+                    JSONArray dup = datap == null ? null : datap.optJSONArray("durl");
+                    JSONObject op = dup == null || dup.length() == 0 ? null : dup.optJSONObject(0);
+                    JSONArray bkp = op == null ? null : op.optJSONArray("backup_url");
+                    StringBuilder sb = new StringBuilder();
+                    String prev = BACKUPS.get(bvid + ":" + cid);
+                    if (prev != null && !prev.isEmpty()) sb.append(prev);
+                    if (bkp != null) for (int k = 0; k < bkp.length(); k++) {
+                        String x = bkp.optString(k, "");
+                        if (x == null || x.isEmpty()) continue;
+                        if (sb.length() > 0) sb.append("\n");
+                        sb.append(x);
+                    }
+                    if (sb.length() > 0) BACKUPS.put(bvid + ":" + cid, sb.toString());
+                } catch (Throwable ignored) {}
+            }
             if (!main.isEmpty()) { storeStream(bvid, cid, main); return main; }
             if (bk != null && bk.length() > 0) { String b = bk.optString(0, ""); if (!b.isEmpty()) { storeStream(bvid, cid, b); return b; } }
         } catch (Throwable ignored) {}
