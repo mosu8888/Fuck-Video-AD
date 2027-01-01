@@ -484,8 +484,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
         if (i < 0 || i >= TAB_COUNT) return null;
         if (pages[i] == null) {
             com.sanhe.sv.diag.Diag.boot("create page " + PLATFORMS[i]);
-            FeedPage p = new FeedPage(this, PLATFORMS[i], this);
-            if (!splashGone) p.setSplashHold(true);   // v17.73: 启动页期间只预加载
+            FeedPage p = new FeedPage(this, PLATFORMS[i], this, !splashGone);   // 构造函数内就进入启动页 hold，只预加载不播放
             pages[i] = p;
             p.setVisibility(i == cur ? View.VISIBLE : View.GONE);
             host.addView(p, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));

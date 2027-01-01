@@ -321,7 +321,11 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     private boolean liveTab = false;     // v3.4: 小抖 / 小快 / 小B home feeds all get a 看直播 toggle
 
     public FeedPage(Context ctx, String platform, Host host) {
-        this(ctx, platform, host, null);
+        this(ctx, platform, host, false);
+    }
+
+    public FeedPage(Context ctx, String platform, Host host, boolean initialSplashHold) {
+        this(ctx, platform, host, null, null, false, "", initialSplashHold);
     }
 
     /**
@@ -338,11 +342,16 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
      * "already watched" filter so an author's whole listing stays browsable.
      */
     public FeedPage(Context ctx, String platform, Host host, Item seed, FeedManager.Source customSrc, boolean profileMode, String prefetchNs) {
+        this(ctx, platform, host, seed, customSrc, profileMode, prefetchNs, false);
+    }
+
+    public FeedPage(Context ctx, String platform, Host host, Item seed, FeedManager.Source customSrc, boolean profileMode, String prefetchNs, boolean initialSplashHold) {
         super(ctx);
         this.platform = platform;
         this.host = host;
         this.store = Store.get(ctx);
         this.profileMode = profileMode;
+        this.splashHold = initialSplashHold;   // 必须在 build/feed/render 之前就生效
         dyMain = "dy".equals(platform) && customSrc == null && !profileMode && seed == null;
         liveTab = false;   // v17.63: 用户要求去掉「看直播」，入口与直播队列都不再启用（代码保留）
         setBackgroundColor(Color.BLACK);
@@ -350,6 +359,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         {
             long bt = SystemClock.uptimeMillis();
             build();
+            if (initialSplashHold && video != null) video.setLaunchHold(true);
             com.sanhe.sv.diag.Diag.boot("page built " + platform + " in " + (SystemClock.uptimeMillis() - bt) + "ms");
         }
         FeedManager.Source src;
@@ -2495,7 +2505,9 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     private boolean splashHold = false;   // v17.73: 启动页显示期间只预加载不播放
     public void setSplashHold(boolean hold) {
         splashHold = hold;
-        if (!hold && visible && !userPaused && !blocked() && mgr != null && mgr.current() != null) video.play();
+        video.setLaunchHold(hold);
+        if (hold) video.pause();
+        else if (visible && !userPaused && !blocked() && mgr != null && mgr.current() != null) video.play();
     }
     private boolean blocked() { return mobileBlocked || mobileAsking || splashHold; }
 
@@ -2762,28 +2774,19 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     }
 
     private void warmLoudAhead() {
-        if (liveMode || mgr == null) return;
+        if (liveMode || mgr == null || prefetcher == null) return;
         try {
             if (mobileBlocked || mobileAsking || needMobileConsent()) return;
             int idx = mgr.index;
-            int aheadMax = Prefetcher.aheadNow();
-            Map<String, String> hd = videoHeaders();
-            for (int i = idx + 1; i <= idx + aheadMax && i < mgr.items.size(); i++) {
+            // 响度预热只读本地已下载文件；不再为后续 8 条远程视频同时开 MediaExtractor 抢网络。
+            for (int i = idx + 1; i <= idx + 3 && i < mgr.items.size(); i++) {
                 Item it = mgr.items.get(i);
                 if (it == null || it.playUrl == null || it.playUrl.isEmpty()) continue;
                 String key = it.key();
                 if (com.sanhe.sv.media.LoudnessProbe.cacheGet(key) != null) continue;
-                File f = prefetcher == null ? null : prefetcher.completed(it);
-                String u;
-                Map<String, String> h;
-                if (f != null) { u = "file://" + f.getAbsolutePath(); h = null; }
-                else {
-                    List<String> c = MediaUrls.candidates(it);
-                    u = (c == null || c.isEmpty()) ? it.playUrl : c.get(0);
-                    h = hd;
-                }
-                if (u.contains(".m3u8") || u.contains(".flv")) continue;   // v8.5: 直播流不做响度预热
-                com.sanhe.sv.media.LoudnessProbe.warmUp(getContext(), key, u, h);
+                File f = prefetcher.completed(it);
+                if (f == null || !f.exists() || f.length() <= 0) continue;
+                com.sanhe.sv.media.LoudnessProbe.warmUp(getContext(), key, "file://" + f.getAbsolutePath(), null);
             }
         } catch (Throwable ignored) {}
     }
@@ -2801,7 +2804,13 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         Item nx = mgr.items.get(i);
         if (nx == null) { video.prewarm(null); return; }
         File f = prefetcher.completed(nx);
-        if (f != null && f.exists() && f.length() > 0) video.prewarm("file://" + f.getAbsolutePath());
+        if (f != null && f.exists() && f.length() > 0) {
+            video.prewarm("file://" + f.getAbsolutePath());
+            return;
+        }
+        // 下一条已有一截本地数据时，也用同一条本地回环流提前 prepare；不新开额外远程连接。
+        String partial = prefetcher.streamUrl(nx);
+        if (partial != null) video.prewarm(partial);
         else video.prewarm(null);
     }
 

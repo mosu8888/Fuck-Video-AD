@@ -117,6 +117,17 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
     /** v6.7: 当前视频的 key（缓存响度归一结果用）；在 setSource 之前调用。 */
     public void setClipKey(String key) { clipKey = key == null ? "" : key; }
 
+    private boolean launchHold = false;   // 启动页期间只允许 prepare/预加载，禁止真正 start 播放
+
+    public void setLaunchHold(boolean hold) {
+        launchHold = hold;
+        if (hold) {
+            wantPlay = false;
+            try { if (player != null && prepared && player.isPlaying()) player.pause(); } catch (Throwable ignored) {}
+        }
+        // 解除 hold 不在这里自动播放，由 FeedPage 在启动页视图完全移除后调用 play()
+    }
+
     public void setSource(String url, Map<String, String> headers) {
         this.url = url;
         this.headers = headers;
@@ -124,7 +135,7 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
         resetZoom();                    // every new clip starts back at 1x
         // v4.7: player + Surface are reused across clips (see startPlayer); only stop the old clip's output
         releaseClip();
-        wantPlay = true;                // play as soon as the new source is ready (FeedPage pauses on hide)
+        wantPlay = !launchHold;         // 启动页 hold 时仍 prepare，但不自动播放
         // NOTE: visibility is intentionally left VISIBLE; the black frameMask in FeedPage
         // covers the old frame until onFirstFrame arrives.
         // v3.2 flash fix: the TextureView keeps the PREVIOUS clip's last buffer until the new
@@ -148,6 +159,7 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
     public int getVideoHeight() { return videoH; }
 
     public void play() {
+        if (launchHold) { wantPlay = false; return; }
         wantPlay = true;
         if (player == null || !prepared) {
             // surface was recreated (or not ready yet) while this clip is the current one: (re)start it
@@ -174,7 +186,7 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
      *   will start it because wantPlay is left true.
      */
     public boolean recover() {
-        if (released || url == null) return false;
+        if (launchHold || released || url == null) return false;
         wantPlay = true;
         if (player != null && prepared) {
             try {
@@ -326,16 +338,20 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
         }
         final com.sanhe.sv.media.LoudnessProbe.Result cached = com.sanhe.sv.media.LoudnessProbe.cacheGet(ck);
         if (cached != null) { applyLoudness(m, gen, u, cached, "cache"); return; }
-        try {
-            com.sanhe.sv.media.LoudnessProbe.submit(getContext(), ck, u, hd, new com.sanhe.sv.media.LoudnessProbe.Callback() {
-                @Override public void done(final com.sanhe.sv.media.LoudnessProbe.Result r) {
-                    main.post(new Runnable() { @Override public void run() {
-                        if (gen != audioGen || player != m || !prepared) return;   // clip already changed -> result stays cached for next time
-                        applyLoudness(m, gen, u, r, "async");
-                    } });
-                }
-            });
-        } catch (Throwable ignored) {}
+        // 远程响度分析会开 MediaExtractor 读取媒体流；延后到起播之后，避免与首帧争抢网络和解码器。
+        main.postDelayed(new Runnable() { @Override public void run() {
+            if (gen != audioGen || player != m || !prepared) return;
+            try {
+                com.sanhe.sv.media.LoudnessProbe.submit(getContext(), ck, u, hd, new com.sanhe.sv.media.LoudnessProbe.Callback() {
+                    @Override public void done(final com.sanhe.sv.media.LoudnessProbe.Result r) {
+                        main.post(new Runnable() { @Override public void run() {
+                            if (gen != audioGen || player != m || !prepared) return;
+                            applyLoudness(m, gen, u, r, "async");
+                        } });
+                    }
+                });
+            } catch (Throwable ignored) {}
+        }}, 1200L);
     }
 
     /**
@@ -485,9 +501,14 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
      * v8.2: 给即将上屏的下一条提前把 MediaPlayer prepare 好（只 prepare，不 start、不占屏、不渲染）。
      * 同一地址重复调用无操作；u 为空 或 换了一条 -> 释放旧的预热。
      */
+    private String warmFailedUrl = "";
+    private long warmRetryAfter = 0L;
+
     public void prewarm(String u) {
         if (released) return;
         if (u == null || u.isEmpty()) { if (warmMp != null) releaseWarm(); return; }
+        long nowW = android.os.SystemClock.uptimeMillis();
+        if (u.equals(warmFailedUrl) && nowW < warmRetryAfter) return;
         if (warmMp != null && u.equals(warmUrl) && !warmError) return;
         releaseWarm();
         try {
@@ -505,7 +526,12 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
             });
             mp.setOnErrorListener(new MediaPlayer.OnErrorListener() {
                 @Override public boolean onError(MediaPlayer m, int what, int extra) {
-                    if (m == warmMp) { warmError = true; releaseWarm(); }
+                    if (m == warmMp) {
+                        warmError = true;
+                        warmFailedUrl = u;
+                        warmRetryAfter = android.os.SystemClock.uptimeMillis() + 5000L;
+                        releaseWarm();
+                    }
                     return true;
                 }
             });
@@ -648,7 +674,7 @@ public class CropVideoView extends TextureView implements TextureView.SurfaceTex
             try { m.seekTo(startPosMs); } catch (Throwable ignored) {}
         }
         applyCachedLoudness(m);                // v7.6: 增益已知就赶在第一帧出声前应用
-        if (wantPlay) { try { m.start(); } catch (Throwable ignored) {} }
+        if (wantPlay && !launchHold) { try { m.start(); } catch (Throwable ignored) {} }
         startLoudnessProbe(m, url, headers);   // v6.0/v7.6: loudness normalisation (background, never blocks playback)
         // Safety net: if the rendering callback never arrives shortly after start,
         // reveal the surface anyway so the UI can never stay stuck on the spinner.

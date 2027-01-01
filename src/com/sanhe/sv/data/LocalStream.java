@@ -61,7 +61,9 @@ public final class LocalStream {
     }
 
     static void total(File dir, String name, long len) {
-        if (len > 0) totals.put(key(dir, name), len);
+        String k = key(dir, name);
+        if (len > 0) totals.put(k, len);
+        failed.remove(k);   // 新一轮下载/续传开始，清除上一轮临时失败标记
     }
 
     /** v17.6: 这条的 Content-Length（未知返回 null）。 */
@@ -84,6 +86,7 @@ public final class LocalStream {
         String k = key(dir, name);
         failed.put(k, T);
         totals.remove(k);
+        done.remove(k);
     }
 
     static void forget(File dir, String name) {

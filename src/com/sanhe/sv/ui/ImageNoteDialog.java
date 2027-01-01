@@ -5,8 +5,10 @@ import android.app.Dialog;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Matrix;
+import android.graphics.Paint;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Handler;
@@ -35,7 +37,11 @@ import com.sanhe.sv.model.Item;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -59,41 +65,76 @@ public final class ImageNoteDialog {
         }
     };
     private static final Set<String> IN_FLIGHT = new HashSet<String>();
+    // 同一 URL 的所有等待者都登记回调；请求完成后统一通知，不再使用「最多等 15 秒」的轮询。
+    private static final Map<String, List<LoadCb>> CALLBACKS = new HashMap<String, List<LoadCb>>();
     // v17.65: 当前图文会话的强引用缓存，打开时预加载全部图片，滑动时同步命中不闪烁、不被 LruCache 淘汰
     private static final java.util.Map<String, Bitmap> SESSION = new java.util.HashMap<String, Bitmap>();
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
 
     private interface LoadCb { void onLoaded(String url, Bitmap bm); }
 
-    /** 缓存命中同步返回；未命中异步加载（同 URL 只发一个请求），回调在主线程。 */
-    private static Bitmap loadAsync(final Item it, final String url, final LoadCb cb) {
+    private static Bitmap cached(String url) {
         synchronized (SESSION) { Bitmap sh = SESSION.get(url); if (sh != null) return sh; }
         Bitmap hit = CACHE.get(url);
         if (hit != null) { synchronized (SESSION) { SESSION.put(url, hit); } return hit; }
+        return null;
+    }
+
+    /** 缓存命中同步返回；未命中异步加载（同 URL 只发一个请求），所有回调都在主线程收到最终结果。 */
+    private static Bitmap loadAsync(final Item it, final String url, final LoadCb cb) {
+        Bitmap hit = cached(url);
+        if (hit != null) return hit;
         synchronized (IN_FLIGHT) {
+            // 进入锁后再查一次缓存，避免刚完成的请求与新建请求之间出现空窗。
+            Bitmap again = cached(url);
+            if (again != null) return again;
             if (IN_FLIGHT.contains(url)) {
-                // 已有请求在飞：轮询等它进缓存，避免重复下载
-                new Thread(new Runnable() { @Override public void run() {
-                    for (int i = 0; i < 100; i++) {
-                        Bitmap bm = CACHE.get(url);
-                        if (bm != null) { postCb(cb, url, bm); return; }
-                        synchronized (IN_FLIGHT) { if (!IN_FLIGHT.contains(url)) break; }
-                        try { Thread.sleep(150); } catch (Throwable ignored) {}
-                    }
-                    postCb(cb, url, CACHE.get(url));
-                }}).start();
+                if (cb != null) {
+                    List<LoadCb> list = CALLBACKS.get(url);
+                    if (list == null) { list = new ArrayList<LoadCb>(); CALLBACKS.put(url, list); }
+                    list.add(cb);
+                }
                 return null;
             }
             IN_FLIGHT.add(url);
+            if (cb != null) {
+                List<LoadCb> list = new ArrayList<LoadCb>();
+                list.add(cb);
+                CALLBACKS.put(url, list);
+            }
         }
         new Thread(new Runnable() { @Override public void run() {
             Bitmap bm = null;
             try { bm = loadBitmap(it, url); } catch (Throwable ignored) {}
             if (bm != null) { CACHE.put(url, bm); synchronized (SESSION) { SESSION.put(url, bm); } }
-            synchronized (IN_FLIGHT) { IN_FLIGHT.remove(url); }
-            postCb(cb, url, bm);
-        }}).start();
+            List<LoadCb> callbacks;
+            synchronized (IN_FLIGHT) {
+                IN_FLIGHT.remove(url);
+                callbacks = CALLBACKS.remove(url);
+            }
+            if (callbacks != null) for (LoadCb c : callbacks) postCb(c, url, bm);
+        }}, "image-load").start();
         return null;
+    }
+
+    /** 当前图最先加载；其余图片保持预加载，但最多两个预取任务同时推进，避免 8 张一起抢带宽。 */
+    private static void preloadImages(final Item it) {
+        if (it.images == null || it.images.isEmpty()) return;
+        final List<String> queue = new ArrayList<String>();
+        final int start = Math.max(0, Math.min(it.imageIndex, it.images.size() - 1));
+        queue.add(it.images.get(start));
+        for (int i = 0; i < it.images.size(); i++) if (i != start) queue.add(it.images.get(i));
+        final int[] next = {0};
+        for (int i = 0; i < 2; i++) preloadNext(it, queue, next);
+    }
+
+    private static void preloadNext(final Item it, final List<String> queue, final int[] next) {
+        if (next[0] >= queue.size()) return;
+        final String url = queue.get(next[0]++);
+        Bitmap hit = loadAsync(it, url, new LoadCb() {
+            @Override public void onLoaded(String loadedUrl, Bitmap bm) { preloadNext(it, queue, next); }
+        });
+        if (hit != null) preloadNext(it, queue, next);
     }
 
     private static void postCb(final LoadCb cb, final String url, final Bitmap bm) {
@@ -120,8 +161,8 @@ public final class ImageNoteDialog {
         }
         dismissActive();
         synchronized (SESSION) { SESSION.clear(); }
-        // v17.65: 打开即并行预加载全部图片进会话缓存，之后左右滑同步命中、不闪黑
-        for (String u : it.images) loadAsync(it, u, null);
+        // 当前页优先，其余图片限流预加载；加载完成仍会通知当前页的回调。
+        preloadImages(it);
 
         final Dialog d = new Dialog(ctx, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
         d.requestWindowFeature(Window.FEATURE_NO_TITLE);
@@ -171,6 +212,22 @@ public final class ImageNoteDialog {
         topLP.gravity = Gravity.TOP;
         root.addView(top, topLP);
         pager.counter = counter;
+
+        // 多图底部小滑块：细白线 + 小圆点，拖动时连续切图；位于下载按钮上方，不挡图片操作。
+        if (it.images.size() > 1) {
+            ImageSeekBar seek = new ImageSeekBar(ctx, it.images.size(), new ImageSeekBar.Callback() {
+                @Override public void onSeek(int index, boolean dragging) { pager.onScrubSeek(index); }
+                @Override public void onSeekEnd() { pager.onScrubEnd(); }
+            });
+            FrameLayout.LayoutParams seekLP = new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT, dp(ctx, 56));
+            seekLP.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+            seekLP.leftMargin = dp(ctx, 24);
+            seekLP.rightMargin = dp(ctx, 24);
+            seekLP.bottomMargin = dp(ctx, 84);
+            root.addView(seek, seekLP);
+            pager.slider = seek;
+        }
         pager.updateCounter();
 
         // 底部下载按钮：只显示下载图标（v17.65，用户要求去掉「下载」文字）
@@ -297,7 +354,10 @@ public final class ImageNoteDialog {
         private boolean movedFar = false;
 
         TextView counter;
+        ImageSeekBar slider;
         ProgressBar spinner;
+        TextView failureView;
+        private final Set<String> failedUrls = new HashSet<String>();
         Runnable onDismissRequest;
 
         PagerView(Context ctx, Item it) {
@@ -312,6 +372,22 @@ public final class ImageNoteDialog {
                 addView(pages[i].iv, new LayoutParams(
                         LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
             }
+            failureView = new TextView(ctx);
+            failureView.setText("图片加载失败\n点击重试");
+            failureView.setTextColor(0xE6FFFFFF);
+            failureView.setTextSize(15);
+            failureView.setGravity(Gravity.CENTER);
+            failureView.setPadding(dp(ctx, 20), dp(ctx, 14), dp(ctx, 20), dp(ctx, 14));
+            GradientDrawable fbg = new GradientDrawable();
+            fbg.setColor(0xCC202024);
+            fbg.setCornerRadius(dp(ctx, 22));
+            failureView.setBackground(fbg);
+            failureView.setVisibility(GONE);
+            failureView.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { retryCurrent(); }
+            });
+            addView(failureView, new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
         }
 
         int currentIndex() { return cur; }
@@ -324,7 +400,25 @@ public final class ImageNoteDialog {
 
         void updateCounter() {
             if (counter != null) counter.setText((cur + 1) + " / " + total);
+            if (slider != null) slider.setProgress(total > 1 ? cur / (float) (total - 1) : 0f);
             item.imageIndex = cur;
+        }
+
+        void onScrubSeek(int target) {
+            target = Math.max(0, Math.min(total - 1, target));
+            if (target != cur) {
+                if (settleAnim != null) settleAnim.cancel();
+                settling = false;
+                dragX = 0f;
+                dragY = 0f;
+                resetZoom();
+                cur = target;
+                bindAll();
+            }
+        }
+
+        void onScrubEnd() {
+            if (slider != null) slider.setProgress(total > 1 ? cur / (float) (total - 1) : 0f);
         }
 
         private int idx(int slot) {
@@ -344,26 +438,38 @@ public final class ImageNoteDialog {
             final Page p = pages[slot];
             p.index = idx(slot);
             p.url = item.images.get(p.index);
+            failedUrls.remove(p.url);
             p.iv.setVisibility(total == 1 && slot != 1 ? INVISIBLE : VISIBLE);
             Bitmap hit = loadAsync(item, p.url, new LoadCb() {
                 @Override public void onLoaded(String url, Bitmap bm) {
-                    // 只更新仍绑定同一 URL 的页，防快速滑动错位
-                    if (bm != null && url.equals(p.url)) {
+                    // 只更新仍绑定同一 URL 的页；成功或最终失败都结束当前页的转圈状态。
+                    if (!url.equals(p.url)) return;
+                    if (bm != null) {
+                        failedUrls.remove(url);
                         p.setBitmap(bm, getWidth(), getHeight());
-                        if (slot == 1) { applyZoomMatrix(); updateSpinner(); }
-                    } else if (bm == null && slot == 1 && url.equals(p.url)) {
-                        updateSpinner();
+                        if (slot == 1) applyZoomMatrix();
+                    } else {
+                        failedUrls.add(url);
                     }
+                    updateSpinner();
                 }
             });
-            if (hit != null) p.setBitmap(hit, getWidth(), getHeight());
+            if (hit != null) { failedUrls.remove(p.url); p.setBitmap(hit, getWidth(), getHeight()); }
             else p.setBitmap(null, getWidth(), getHeight());
             if (slot == 1) applyZoomMatrix();
         }
 
+        private void retryCurrent() {
+            failedUrls.remove(pages[1].url);
+            bindSlot(1);
+            updateSpinner();
+        }
+
         private void updateSpinner() {
             if (spinner == null) return;
-            spinner.setVisibility(pages[1].bitmap == null ? VISIBLE : GONE);
+            boolean failed = pages[1].bitmap == null && failedUrls.contains(pages[1].url);
+            spinner.setVisibility(pages[1].bitmap == null && !failed ? VISIBLE : GONE);
+            if (failureView != null) failureView.setVisibility(failed ? VISIBLE : GONE);
         }
 
         @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
@@ -693,6 +799,124 @@ public final class ImageNoteDialog {
         }
     }
 
+    /** 明显可拖动的胶囊手柄：双箭头 + 加宽轨道 + 大尺寸触控区域。 */
+    private static final class ImageSeekBar extends View {
+        interface Callback {
+            void onSeek(int index, boolean dragging);
+            void onSeekEnd();
+        }
+
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final int total;
+        private final Callback callback;
+        private float progress = 0f;
+        private float touchProgress = 0f;
+        private boolean dragging = false;
+
+        ImageSeekBar(Context ctx, int total, Callback callback) {
+            super(ctx);
+            this.total = Math.max(1, total);
+            this.callback = callback;
+            setContentDescription("左右滑动切换图片");
+        }
+
+        void setProgress(float p) {
+            if (dragging) return;
+            progress = Math.max(0f, Math.min(1f, p));
+            invalidate();
+        }
+
+        // 拖动中手柄半宽 26dp，加上阴影与 4dp 安全边距后内缩 30dp；两端不再超出 View 边界。
+        private float trackLeft() {
+            float d = getResources().getDisplayMetrics().density;
+            return 30f * d;
+        }
+
+        private float trackRight() {
+            float d = getResources().getDisplayMetrics().density;
+            return Math.max(trackLeft(), getWidth() - 30f * d);
+        }
+
+        private void drawArrow(Canvas canvas, float tipX, float cy, int dir, float density) {
+            android.graphics.Path p = new android.graphics.Path();
+            p.moveTo(tipX - dir * 5f * density, cy - 6f * density);
+            p.lineTo(tipX, cy);
+            p.lineTo(tipX - dir * 5f * density, cy + 6f * density);
+            canvas.drawPath(p, paint);
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            float d = getResources().getDisplayMetrics().density;
+            float left = trackLeft(), right = trackRight(), cy = getHeight() / 2f;
+            float p = dragging ? touchProgress : progress;
+            float activeX = left + (right - left) * p;
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(0xB8222834);
+            canvas.drawRoundRect(left, cy - 6f * d, right, cy + 6f * d, 6f * d, 6f * d, paint);
+            paint.setColor(0xFF55C7F5);
+            canvas.drawRoundRect(left, cy - 6f * d, activeX, cy + 6f * d, 6f * d, 6f * d, paint);
+
+            float hw = (dragging ? 52f : 48f) * d, hh = (dragging ? 36f : 32f) * d;
+            paint.setColor(0x52000000);
+            canvas.drawRoundRect(activeX - hw / 2f + 2f * d, cy - hh / 2f + 3f * d,
+                    activeX + hw / 2f + 2f * d, cy + hh / 2f + 3f * d, hh / 2f, hh / 2f, paint);
+            paint.setColor(0xFFF5FAFF);
+            canvas.drawRoundRect(activeX - hw / 2f, cy - hh / 2f, activeX + hw / 2f, cy + hh / 2f,
+                    hh / 2f, hh / 2f, paint);
+
+            paint.setColor(0xFF172536);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(2.4f * d);
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            paint.setStrokeJoin(Paint.Join.ROUND);
+            drawArrow(canvas, activeX - 8f * d, cy, -1, d);
+            drawArrow(canvas, activeX + 8f * d, cy, 1, d);
+            paint.setStyle(Paint.Style.FILL);
+        }
+
+        private void updateTouch(MotionEvent e) {
+            float left = trackLeft(), right = trackRight();
+            float span = Math.max(1f, right - left);
+            touchProgress = Math.max(0f, Math.min(1f, (e.getX() - left) / span));
+            int index = Math.round(touchProgress * (total - 1));
+            if (callback != null) callback.onSeek(index, true);
+        }
+
+        @Override public boolean onTouchEvent(MotionEvent e) {
+            int action = e.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                dragging = true;
+                if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
+                updateTouch(e);
+                invalidate();
+                return true;
+            }
+            if (action == MotionEvent.ACTION_MOVE && dragging) {
+                updateTouch(e);
+                invalidate();
+                return true;
+            }
+            if (action == MotionEvent.ACTION_UP && dragging) {
+                updateTouch(e);
+                dragging = false;
+                if (callback != null) callback.onSeekEnd();
+                invalidate();
+                performClick();
+                return true;
+            }
+            if (action == MotionEvent.ACTION_CANCEL && dragging) {
+                dragging = false;
+                if (callback != null) callback.onSeekEnd();
+                invalidate();
+                return true;
+            }
+            return false;
+        }
+
+        @Override public boolean performClick() { return super.performClick(); }
+    }
+
     // ================= 下载（逻辑不变） =================
     private static Bitmap loadBitmap(Item it, String url) {
         // v17.72: 小红书原图域名偶发连不上/极慢，换备用域名重试，不再一直转圈
@@ -706,7 +930,7 @@ public final class ImageNoteDialog {
             Bitmap bm = loadBitmapOnce(it, u);
             if (bm != null) return bm;
         }
-        try { com.sanhe.sv.diag.Diag.log("Clip", "image load failed tries=" + tries.size()); } catch (Throwable ignored) {}
+        try { com.sanhe.sv.diag.Diag.log("Clip", "image load failed host=" + new URL(url).getHost() + " tries=" + tries.size()); } catch (Throwable ignored) {}
         return null;
     }
 

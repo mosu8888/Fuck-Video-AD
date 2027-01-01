@@ -32,9 +32,9 @@ import java.util.Locale;
  * kept until the page goes away). The total size is capped too.
  */
 public final class Prefetcher {
-    public static final int AHEAD = 8;                                   // v8.0: 提前并行预加载接下来最多 6 条
-    public static final int WORKERS = 4;                                 // v8.2: 2 条同时下（给正在播放的那条留带宽），最近的下一条排在最前
-    /** v8.0: 移动网络只预取 2 条，WiFi 6 条（省流量、少抢带宽）。 */
+    public static final int AHEAD = 4;                                   // Wi-Fi 窗口收窄到 4 条，避免 8 条一起下成大量半截文件
+    public static final int WORKERS = 3;                                 // 最多 3 路预取，让紧邻下一条更快完整落地
+    /** 移动网络只预取 2 条，Wi-Fi 预取 4 条。 */
     public static int aheadNow() { return com.sanhe.sv.net.NetState.mobile() ? 2 : AHEAD; }
     private static final long MAX_CACHE_BYTES = 160L * 1024 * 1024;      // hard cap for one page's cache dir
     // v9.0: 单条超过 48MB 不整段预取（日志实测有 162MB/40s、40MB/25s 的预取，长时间抢带宽拖慢当前播放）；
@@ -49,7 +49,8 @@ public final class Prefetcher {
     private final HashSet<String> allowed = new HashSet<>();   // file names that may stay on disk
     private final HashSet<String> inflight = new HashSet<>();   // v8.2: 正在下载中的文件名
     private boolean live = false;                               // v8.2: 直播/非点播窗口（不预取当前条）
-    private final HashSet<String> failed = new HashSet<>();    // names that failed this session (no retry loops)
+    private final HashSet<String> failed = new HashSet<>();    // 正在冷却的失败项；20 秒后可重试，不永久拉黑
+    private final java.util.HashMap<String, Long> failedAt = new java.util.HashMap<>();
     private final ArrayList<Item> queue = new ArrayList<>();   // clips waiting to be downloaded (nearest first)
     private final ArrayList<Thread> workers = new ArrayList<>();   // v8.0: 多个并行下载线程
     private int gen = 0;
@@ -135,7 +136,7 @@ public final class Prefetcher {
     /** v3.5: the clip has a fresh link now — let the worker try it again. */
     public void allowRetry(Item it) {
         if (it == null) return;
-        synchronized (lock) { failed.remove(fileName(it)); }
+        synchronized (lock) { String n = fileName(it); failed.remove(n); failedAt.remove(n); }
     }
 
     /** Drops a cache file the player could not read, and remembers not to prefetch it again. */
@@ -180,6 +181,11 @@ public final class Prefetcher {
         }
         synchronized (lock) {
             stopped = false;
+            long nowFail = android.os.SystemClock.uptimeMillis();
+            for (java.util.Iterator<java.util.Map.Entry<String, Long>> it = failedAt.entrySet().iterator(); it.hasNext(); ) {
+                java.util.Map.Entry<String, Long> e = it.next();
+                if (nowFail - e.getValue() >= 20000L) { failed.remove(e.getKey()); it.remove(); }
+            }
             HashSet<String> keep = new HashSet<>();
             if (prev != null) { try { keep.add(fileName(prev)); } catch (Throwable ignored) {} }
             if (current != null) keep.add(fileName(current));
@@ -248,6 +254,7 @@ public final class Prefetcher {
             inflight.clear();
             allowed.clear();
             failed.clear();
+            failedAt.clear();
             File[] fs = dir.listFiles();
             if (fs != null) for (File f : fs) f.delete();
             lock.notifyAll();
@@ -309,10 +316,33 @@ public final class Prefetcher {
             }
             boolean ok = fetch(task, myGen);
             synchronized (lock) {
-                inflight.remove(fileName(task));
-                if (!ok) failed.add(fileName(task));
+                String fn = fileName(task);
+                inflight.remove(fn);
+                if (!ok) { failed.add(fn); failedAt.put(fn, android.os.SystemClock.uptimeMillis()); }
+                else { failed.remove(fn); failedAt.remove(fn); }
             }
         }
+    }
+
+    private static long rangeStart(String contentRange) {
+        try {
+            if (contentRange == null || !contentRange.startsWith("bytes ")) return -1;
+            int dash = contentRange.indexOf('-');
+            return Long.parseLong(contentRange.substring(6, dash).trim());
+        } catch (Throwable t) { return -1; }
+    }
+
+    private static long rangeTotal(String contentRange, long fallback) {
+        try {
+            if (contentRange != null) {
+                int slash = contentRange.lastIndexOf('/');
+                if (slash >= 0 && slash + 1 < contentRange.length()) {
+                    String s = contentRange.substring(slash + 1).trim();
+                    if (!"*".equals(s)) return Long.parseLong(s);
+                }
+            }
+        } catch (Throwable ignored) {}
+        return fallback;
     }
 
     private boolean fetch(Item it, int myGen) {
@@ -320,9 +350,7 @@ public final class Prefetcher {
         final String name = fileName(it);
         final File part = new File(dir, name + ".part");
         final File out = new File(dir, name);
-        // v17.4: B站走 DASH 最高清（1080P 视频轨 + 音频轨合成一个 mp4），合成成功再做本地缓存
         if ("bv".equals(it.platform) && fetchBiliDash(it, name, out, part, myGen, tStart)) return true;
-        // v3.5: never download from an expired link — refresh it on this worker thread first
         if (MediaUrls.isStale(it)) {
             if (!UrlRefresh.fresh(it)) return false;
             synchronized (lock) { MediaUrls.clearDirect(it); }
@@ -331,44 +359,54 @@ public final class Prefetcher {
         if (urls.isEmpty()) return false;
         boolean dy = "dy".equals(it.platform);
         for (String u : urls) {
-            if (!stillWanted(name, myGen)) { part.delete(); return false; }
+            if (!stillWanted(name, myGen)) return false;
             HttpURLConnection c = null;
             InputStream in = null;
             FileOutputStream fo = null;
             try {
+                long resume = part.exists() ? part.length() : 0L;
+                boolean wantRange = resume >= MIN_PARTIAL;
                 c = (HttpURLConnection) new URL(u).openConnection();
                 c.setInstanceFollowRedirects(true);
-                c.setConnectTimeout(10000);
+                c.setConnectTimeout(8000);
                 c.setReadTimeout(15000);
                 c.setRequestProperty("User-Agent", dy ? DouyinApi.UA : KsApi.UA);
                 c.setRequestProperty("Referer", dy ? "https://www.douyin.com/" : "https://www.kuaishou.com/");
                 c.setRequestProperty("Accept", "*/*");
+                if (wantRange) c.setRequestProperty("Range", "bytes=" + resume + "-");
                 int code = c.getResponseCode();
-                if (code != 200) { c.disconnect(); continue; }
-                String ct = c.getContentType();
-                if (ct != null && ct.toLowerCase(Locale.US).startsWith("text/")) { c.disconnect(); continue; }
-                long len = c.getContentLength();
-                boolean headOnly = len > MAX_PREFETCH_BYTES;   // v15.9: 大文件只预取头部，首帧走本地半截文件
-                if (headOnly) {
-                    try { com.sanhe.sv.diag.Diag.log("Prefetch", "head large " + it.platform + " key=" + it.key() + " bytes=" + len); } catch (Throwable ignored) {}
+                if (code != 200 && code != 206) { c.disconnect(); c = null; continue; }
+                String contentRange = c.getHeaderField("Content-Range");
+                // 半截文件只能在正确的 206 位置续传；不支持 Range 时放弃本候选，绝不截断正在播放的文件。
+                if (wantRange && (code != 206 || rangeStart(contentRange) != resume)) {
+                    c.disconnect(); c = null;
+                    try { com.sanhe.sv.diag.Diag.log("Prefetch", "range rejected key=" + it.key() + " resume=" + resume); } catch (Throwable ignored) {}
+                    continue;
                 }
+                String ct = c.getContentType();
+                if (ct != null && ct.toLowerCase(Locale.US).startsWith("text/")) { c.disconnect(); c = null; continue; }
+                boolean append = wantRange && code == 206;
+                long existing = append ? resume : 0L;
+                long responseLen = c.getContentLength();
+                long len = append ? rangeTotal(contentRange, existing + responseLen) : responseLen;
+                boolean headOnly = len > MAX_PREFETCH_BYTES;
+                long target = headOnly ? Math.min(8L * 1024 * 1024, len) : len;
                 if (!dir.exists()) dir.mkdirs();
-                LocalStream.total(dir, name, len);                 // v2.5: lets the loopback stream answer Range requests
+                if (len > 0) LocalStream.total(dir, name, len);
                 try {
-                    // v2.5: remember the final CDN url behind the play gateway (skips the 302 next time)
                     URL fin = c.getURL();
                     if (fin != null && !fin.toString().equals(u)) MediaUrls.rememberDirect(it, fin.toString());
                 } catch (Throwable ignored) {}
                 in = c.getInputStream();
-                fo = new FileOutputStream(part);
+                fo = new FileOutputStream(part, append);
                 byte[] buf = new byte[64 * 1024];
-                long total = 0;
+                long total = existing;
                 int n;
                 while ((n = in.read(buf)) > 0) {
                     fo.write(buf, 0, n);
                     total += n;
-                    if (headOnly && total >= 8L * 1024 * 1024) break;
-                    if (!headOnly && total > MAX_PREFETCH_BYTES) throw new IOException("too large");
+                    if (headOnly && total >= target) break;
+                    if (!headOnly && target > 0 && total > target) throw new IOException("too large");
                     if (!stillWanted(name, myGen)) throw new IOException("cancelled");
                 }
                 fo.flush();
@@ -376,11 +414,15 @@ public final class Prefetcher {
                 fo = null;
                 try { in.close(); } catch (Exception ignored) {}
                 in = null;
-                if (headOnly) return true;   // 保留 .part + total，播放走 loopback 半截流
-                if (len > 0 && total != len) throw new IOException("short read");
+                if (target > 0 && total < target) throw new IOException("short read " + total + "/" + target);
+                if (!headOnly && len > 0 && total != len) throw new IOException("length mismatch " + total + "/" + len);
                 if (total <= 0) throw new IOException("empty");
+                if (headOnly) {
+                    try { com.sanhe.sv.diag.Diag.log("Prefetch", "head ready " + it.platform + " key=" + it.key() + " bytes=" + total + " of=" + len + " tookMs=" + (android.os.SystemClock.uptimeMillis() - tStart)); } catch (Throwable ignored) {}
+                    return true;
+                }
                 synchronized (lock) {
-                    if (!stillWanted(name, myGen)) { part.delete(); return false; }
+                    if (!stillWanted(name, myGen)) return false;
                     if (out.exists()) out.delete();
                     if (!part.renameTo(out)) throw new IOException("rename failed");
                     LocalStream.markDone(dir, name);
@@ -389,16 +431,16 @@ public final class Prefetcher {
                 try { com.sanhe.sv.diag.Diag.log("Prefetch", "ready " + it.platform + " key=" + it.key() + " bytes=" + total + " tookMs=" + (android.os.SystemClock.uptimeMillis() - tStart)); } catch (Throwable ignored) {}
                 return true;
             } catch (Throwable t) {
+                // 保留已有半截文件，下一次按 Range 续传；播放器失败时仍可按原有错误链回退直连。
+            } finally {
                 try { if (fo != null) fo.close(); } catch (Exception ignored) {}
                 try { if (in != null) in.close(); } catch (Exception ignored) {}
                 try { if (c != null) c.disconnect(); } catch (Exception ignored) {}
-                try { fo = null; } catch (Exception ignored) {}
-                part.delete();
-                if (!stillWanted(name, myGen)) return false;
             }
+            if (!stillWanted(name, myGen)) return false;
         }
-        part.delete();
         LocalStream.markFailed(dir, name);
+        try { com.sanhe.sv.diag.Diag.log("Prefetch", "failed " + it.platform + " key=" + it.key() + " keptPart=" + (part.exists() ? part.length() : 0)); } catch (Throwable ignored) {}
         return false;
     }
 
