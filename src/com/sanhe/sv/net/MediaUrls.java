@@ -58,6 +58,9 @@ public final class MediaUrls {
                 if (!out.contains(u)) out.add(u);
             }
         }
+        if ("xhs".equals(it.platform) && it.extra != null && it.extra.startsWith("http")) {
+            if (!out.contains(it.extra.trim())) out.add(it.extra.trim());   // v17.67: 压缩流备选
+        }
         if ("bv".equals(it.platform)) {
             // v5.0: B站备用线路（backup_url）排在主线路后面，主线路超时/报错时换线
             try {
@@ -95,6 +98,13 @@ public final class MediaUrls {
      */
     public static List<String> playOrder(Item it) {
         List<String> c = candidates(it);
+        // v17.67: 小红书播放先走压缩流（起播快），原片无水印直链兜底；下载仍用 candidates 原片优先
+        if (it != null && "xhs".equals(it.platform) && c.size() >= 2) {
+            java.util.List<String> r = new ArrayList<>();
+            r.add(c.get(c.size() - 1));
+            for (int i = 0; i < c.size() - 1; i++) if (!r.contains(c.get(i))) r.add(c.get(i));
+            return r;
+        }
         if (it == null || !"dy".equals(it.platform) || it.playUrl == null || !it.playUrl.contains("/aweme/v1/play/")) return c;
         if (c.size() < 2) return c;
         // v4.7: a CDN link already resolved for this clip (from the prefetcher / an earlier play) goes first —

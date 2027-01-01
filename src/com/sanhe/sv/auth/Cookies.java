@@ -25,8 +25,8 @@ import java.util.Map;
 public final class Cookies {
     private Cookies() {}
 
-    public static final String DY = "dy", KS = "ks", BV = "bv", XHS = "xhs", WB = "wb", TX = "tx", X = "x";
-    public static final String[] PLATFORMS = {DY, KS, BV, XHS, TX, WB, X};   // v17.1: 加入腾讯视频（第 5 位）
+    public static final String DY = "dy", KS = "ks", BV = "bv", XHS = "xhs", WB = "wb", TX = "tx", X = "x", YB = "yb";
+    public static final String[] PLATFORMS = {DY, KS, BV, XHS, TX, WB, X, YB};   // v17.1: 加入腾讯视频（第 5 位）
     /** v6.2: 小红书入口暂时隐藏的静态开关 —— 改回 true 重新打包即恢复（代码与 Cookie 支持都保留）。 */
     public static final boolean SHOW_XHS = false;   // v17.7: 去掉小红书图标（分享链接解析保留）    // v12.0: 重新打开小红书入口（游客走隐藏 WebView 截 /feed 详情流，不要求登录）
 
@@ -46,6 +46,7 @@ public final class Cookies {
         if (WB.equals(p)) return "微博";
         if (TX.equals(p)) return "腾讯视频";
         if (X.equals(p)) return "X";
+        if (YB.equals(p)) return "腾讯元宝（视频号解析）";
         return p;
     }
 
@@ -58,6 +59,7 @@ public final class Cookies {
         if (WB.equals(p)) return "weibo";
         if (TX.equals(p)) return "tencent";
         if (X.equals(p)) return "x";
+        if (YB.equals(p)) return "yuanbao";
         return "other";
     }
 
@@ -80,6 +82,7 @@ public final class Cookies {
         if (WB.equals(p)) return "https://passport.weibo.com/sso/signin?entry=miniblog&source=miniblog&url=https%3A%2F%2Fm.weibo.cn%2F";
         // v6.2: X —— 网页版登录流程（手机 UA），登录完写 auth_token / ct0 到 .x.com
         if (X.equals(p)) return "https://x.com/i/flow/login";
+        if (YB.equals(p)) return "https://yuanbao.tencent.com/";
         return "about:blank";
     }
 
@@ -101,7 +104,7 @@ public final class Cookies {
 
     public static boolean wantsDesktopUa(String p) {
         // v5.0: 快手 改用手机版首页 + Chrome 手机 UA；抖音/小红书 继续电脑 UA
-        return DY.equals(p) || XHS.equals(p);
+        return DY.equals(p) || XHS.equals(p) || YB.equals(p);
     }
 
     /** The cookie name the manual "已登录，保存并返回" button requires before it will save. */
@@ -124,6 +127,7 @@ public final class Cookies {
         if (WB.equals(p)) return new String[]{"https://m.weibo.cn/", "https://weibo.com/", "https://www.weibo.com/", "https://passport.weibo.com/",
                 "https://login.sina.com.cn/", "https://h5.video.weibo.com/", "https://video.weibo.com/"};
         if (X.equals(p)) return new String[]{"https://x.com/", "https://twitter.com/", "https://mobile.x.com/", "https://api.x.com/", "https://abs.twimg.com/"};
+        if (YB.equals(p)) return new String[]{"https://yuanbao.tencent.com/"};
         return new String[0];
     }
 
@@ -137,6 +141,7 @@ public final class Cookies {
         if (XHS.equals(p)) return new String[]{"web_session"};
         if (WB.equals(p)) return new String[]{"SUB", "SUBP", "SSOLoginState", "ALF"};
         if (X.equals(p)) return new String[]{"auth_token", "ct0"};
+        if (YB.equals(p)) return new String[]{"hy_token", "hy_user"};
         return new String[0];
     }
 
@@ -148,6 +153,7 @@ public final class Cookies {
         if (XHS.equals(p)) return new String[]{"web_session", "a1", "webId", "xsecuid"};
         if (WB.equals(p)) return new String[]{"SUB", "SUBP", "SSOLoginState", "ALF", "XSRF-TOKEN", "_T_WM", "M_WEIBOCN_PARAMS"};
         if (X.equals(p)) return new String[]{"auth_token", "ct0", "twid", "kdt", "guest_id"};
+        if (YB.equals(p)) return new String[]{"hy_token", "hy_user"};
         return new String[0];
     }
 

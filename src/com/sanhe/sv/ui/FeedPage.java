@@ -344,7 +344,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         this.store = Store.get(ctx);
         this.profileMode = profileMode;
         dyMain = "dy".equals(platform) && customSrc == null && !profileMode && seed == null;
-        liveTab = customSrc == null && !profileMode && seed == null && ("dy".equals(platform) || "ks".equals(platform) || "bv".equals(platform));
+        liveTab = false;   // v17.63: 用户要求去掉「看直播」，入口与直播队列都不再启用（代码保留）
         setBackgroundColor(Color.BLACK);
         setClickable(true);
         {
@@ -470,7 +470,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         });
         videoMgr.verbatim = profileMode;     // v5.0: search results / UP主作品 / 我的回放 —— 点哪条就播哪条，不按已看过过滤、不重排
         mgr = videoMgr;
-        if (dyMain) {
+        if (dyMain && liveTab) {
             final com.sanhe.sv.net.DouyinLiveApi lapi = new com.sanhe.sv.net.DouyinLiveApi();
             liveMgr = new FeedManager(com.sanhe.sv.net.DouyinLiveApi.PLATFORM, new FeedManager.Source() {
                 @Override public List<Item> rawBatch() throws Exception { return lapi.feed(); }
@@ -742,7 +742,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         peekAvatar = makeAvatar(c);
         peekAuthorRow = makeAuthorRow(c, peekAvatar, peekAuthor);
         FrameLayout.LayoutParams palp = new FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(ISLAND_H_DP));
-        palp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+        palp.gravity = Gravity.TOP | Gravity.START;   // v17.65: 博主头像+名称左上角
         palp.topMargin = dp(56);
         peekLayer.addView(peekAuthorRow, palp);
 
@@ -1007,7 +1007,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         // (capsule tap = author's works list, picture tap = play/pause, long press on either = copy text)
         authorRow.setClickable(false);
         LayoutParams alp = new LayoutParams(LayoutParams.WRAP_CONTENT, dp(ISLAND_H_DP));
-        alp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+        alp.gravity = Gravity.TOP | Gravity.START;   // v17.65: 博主头像+名称左上角
         alp.topMargin = dp(8);
         alp.leftMargin = dp(20); alp.rightMargin = dp(20);
         content.addView(authorRow, alp);
@@ -1594,16 +1594,20 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         peekTitle.setVisibility(land || !peekTitleHasText ? GONE : VISIBLE);
         peekHint.setVisibility(land || !peekHintWanted ? GONE : VISIBLE);
 
+        FrameLayout.LayoutParams palp2 = (FrameLayout.LayoutParams) peekAuthorRow.getLayoutParams();
+        palp2.topMargin = top + dp(2);
+        palp2.leftMargin = left + dp(8);
+        peekAuthorRow.setLayoutParams(palp2);
         LayoutParams alp = (LayoutParams) authorRow.getLayoutParams();
         // v2.5: author (avatar + name) sits right below the status bar / cutout, not half a screen lower
-        alp.topMargin = top + dp(land ? 6 : 44);
+        alp.topMargin = top + dp(2);   // v17.53: 作者头像+名称紧贴状态栏下边缘
         if (hintView != null) {                                   // v4.4: caption hugs the capsule's lower edge
             LayoutParams hlp = (LayoutParams) hintView.getLayoutParams();
-            hlp.topMargin = top + dp((land ? 6 : 28) + ISLAND_H_DP + 5);
+            hlp.topMargin = top + dp(2 + ISLAND_H_DP + 5);
             hintView.setLayoutParams(hlp);
             if (land) clearHintState();
         }
-        alp.leftMargin = left + dp(20); alp.rightMargin = right + dp(20);
+        alp.leftMargin = left + dp(8); alp.rightMargin = right + dp(20);
         authorRow.setLayoutParams(alp);
 
         // v3.5: the left / right button columns are lifted so their rounded frames end 14dp ABOVE the bottom
@@ -1717,7 +1721,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
 
         // peek layer mirrors the same insets
         FrameLayout.LayoutParams palp = (FrameLayout.LayoutParams) peekAuthorRow.getLayoutParams();
-        palp.topMargin = top + dp(land ? 6 : 44);        // v2.6: same slot as the content layer's author row (no jump / flash after sliding)
+        palp.topMargin = top + dp(2);   // v17.53: 作者头像+名称紧贴状态栏下边缘        // v2.6: same slot as the content layer's author row (no jump / flash after sliding)
         palp.leftMargin = left + dp(20); palp.rightMargin = right + dp(20);
         peekAuthorRow.setLayoutParams(palp);
         FrameLayout.LayoutParams ptl = (FrameLayout.LayoutParams) peekTitle.getLayoutParams();
@@ -2100,9 +2104,10 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         loadTimeoutTask = r;
         // v5.0: 直播没首帧就主动恢复/换房，视频仍是 10s；v6.2 直播每档 4s，最多再换 2 档 -> 8~12s 内必然有结果
         long tmo = liveMode ? LIVE_LOAD_TIMEOUT_MS : LOAD_TIMEOUT_MS;
+        if (!liveMode && key.equals(previewInserted)) tmo = 12000L;   // v17.67: 剪贴板视频多等一会，不轻易放弃
         // v8.3: 还没缓存、远程直连、后面还有备选档位 —— 首档最多等 3.5 s（实测有 720p 网关档直接空转 10 s），
         // 由 recoverLoadTimeout 立刻换下一档；最后一档仍按 10 s 走原来的超时流程。
-        if (!liveMode && !playingCached && urlIdx + 1 < urlCandidates.size()) tmo = FAST_TIER_TIMEOUT_MS;
+        if (!liveMode && !key.equals(previewInserted) && !playingCached && urlIdx + 1 < urlCandidates.size()) tmo = FAST_TIER_TIMEOUT_MS;
         main.postDelayed(r, tmo);
     }
 
@@ -2679,6 +2684,8 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
 
     /** Starts (or keeps) the ready-race for the clip just bound. */
     private void startReadyRace(final Item cur) {
+        // v17.66: 剪贴板插入的视频是用户明确要看的，ready-race 不能因为它起播慢就跳去后面的预取条
+        if (cur != null && cur.key().equals(previewInserted)) { cancelReadyRace(); return; }
         if (cur == null || !visible || liveMode || profileMode || prefetcher == null) { cancelReadyRace(); return; }
         if (mobileBlocked || mobileAsking || needMobileConsent()) { cancelReadyRace(); return; }
         String k = cur.key();
@@ -2691,15 +2698,11 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         raceTick = new Runnable() { @Override public void run() {
             if (!raceActive || raceTick != this) return;
             if (!visible || userPaused || dragging || animating || frameShown || showingKey == null || !showingKey.equals(raceKey)) { cancelReadyRace(); return; }
-            // v17.7: 已经开始播了（哪怕首帧回调没来得及置位）就绝不再把当前这条换掉；
-            // 以前只看 frameShown，首帧没置位时豚巴竞赛跳到前面已缓存的条目，用户看到的就是「播着播着突然从头播」。
-            if (lastPosMs > 1000 || video != null && video.getPositionMs() > 1000) { cancelReadyRace(); return; }
+            if (lastPosMs > 1000 || video != null && video.getPositionMs() > 1000) { cancelReadyRace(); return; }   // v17.7: 已在播不再换条
             long waited = android.os.SystemClock.uptimeMillis() - raceStartAt;
             int idx = mgr.index;
             int best = -1;
-            // v17.7: 只能跳到紧邻的下一条（不再跳过中间几条去找已缓存的），
-            // 否则用户刚看到的条目会被抽走，再回来时从 0 重播。
-            for (int i = idx + 1; i <= idx + 1 && i < mgr.items.size(); i++) {
+            for (int i = idx + 1; i <= idx + 1 && i < mgr.items.size(); i++) {   // v17.7: 只跳紧邻下一条
                 Item a = mgr.items.get(i);
                 if (a == null) continue;
                 if (prefetcher.completed(a) != null && !FeedManager.isWatched(store, a)) { best = i; break; }
@@ -2903,7 +2906,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             // v5.0: consent is per mobile session — a new clip plays straight away after 是, and asks again after 否
             mobileBlocked = false; mobileHoldAtStart = false; pausedByGate = false;
             updatePauseUi();
-            bind(it);
+            bind(it, false);   // v17.68: render 已先把 showingKey 改成新条，bind 里不能再用它判断同条
         }
         if (!playingCached && !frameShown) startReadyRace(it); else cancelReadyRace();
         refreshMoreText();
@@ -3097,6 +3100,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         if ("wb".equals(platform)) return com.sanhe.sv.net.Http.map("User-Agent", com.sanhe.sv.net.WeiboApi.UA, "Referer", com.sanhe.sv.net.WeiboApi.REFERER);
         if ("x".equals(platform)) return com.sanhe.sv.net.Http.map("User-Agent", com.sanhe.sv.net.XApi.UA, "Referer", com.sanhe.sv.net.XApi.REFERER);
         if ("tx".equals(platform)) return com.sanhe.sv.net.Http.map("User-Agent", com.sanhe.sv.net.TxApi.UA, "Referer", com.sanhe.sv.net.TxApi.REFERER);
+        if ("wx".equals(platform)) return com.sanhe.sv.net.Http.map("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36", "Referer", "https://channels.weixin.qq.com/");
         return null;
     }
 
@@ -3491,18 +3495,18 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         applyLayout();
     }
 
-    private void bind(final Item it) {
+    private void bind(final Item it) { bind(it, it != null && it.key() != null && it.key().equals(showingKey)); }
+
+    private void bind(final Item it, boolean sameClip) {
         com.sanhe.sv.diag.Diag.boot("bind " + it.platform);
-        // v17.7: 同一条重新 bind（网络切换、后台切回、竞速归位等）时不清掉当前进度，
-        // 否则会从 0 重播（表现就是「播着播着突然从头播」）。
-        boolean sameClip = it != null && it.key() != null && it.key().equals(showingKey);
+        if (!sameClip) { progressPct = 0; setProgress(0); }   // v17.68: 新条进度条从头，seek 进度不带过去
         int keepPos = sameClip ? (lastPosMs > 0 ? lastPosMs : (video != null ? video.getPositionMs() : 0)) : 0;
         // v4.7: every new clip starts from 0. A drag-to-seek earlier set CropVideoView.startPosMs (and the
         // pending resume position); without clearing them the next clip's player seeked to the old spot
         // and the bar kept the dragged percentage. Reset all of it here, before anything is handed to the player.
         resumeMs = sameClip ? keepPos : 0; lastPosMs = sameClip ? keepPos : 0;
         scrubActive = false; scrubPct = 0; scrubStartPct = 0; scrubDurMs = 0;
-        if (video != null) video.setStartPositionMs(sameClip ? keepPos : 0);   // v17.7: 同条保留进度
+        if (video != null) video.setStartPositionMs(sameClip ? keepPos : 0);
         // v2.5: whatever is actually put on screen goes into the persistent watched ledger
         // v3.2: live rooms never enter the watched ledger (they are ephemeral, not short videos)
         if (!liveMode) FeedManager.markWatched(store, it);
@@ -3589,9 +3593,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         playingCached = cached != null;
         lastPath = cached != null ? "local-file" : (partial != null ? "loopback" : "remote");
         tierTimeouts = 0;   // v8.3
-        // v17.7: 同一条重新 bind 时保留进度（见方法开头的 keepPos）
-        resumeMs = sameClip ? keepPos : 0;
-        lastPosMs = sameClip ? keepPos : 0;
+        resumeMs = sameClip ? keepPos : 0; lastPosMs = sameClip ? keepPos : 0;
         {
             Integer saved = resumeByKey.remove(it.key());
             if (saved != null && saved > 0) { resumeMs = saved; lastPosMs = saved; video.setStartPositionMs(saved); }
@@ -3668,13 +3670,12 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         updateLoadingBadge();
     }
 
-
     /**
      * v5.0: 剪贴板链接插入。正在播（已出首帧）时：当前这条保留为「上一条」（并记住进度），
      * 剪贴板视频插到当前位置直接播；没有正在播就不接（返回 false，由调用方直接打开）。
      */
     public boolean insertClipAndPlay(final Item it) {
-        if (it == null || !visible || mgr == null || liveMode) return false;
+        if (it == null || it.isImageNote() || !visible || mgr == null || liveMode) return false;
         if (dragging || animating) return false;
         if (!frameShown || showingKey == null) return false;
         Item cur = mgr.current();
@@ -3682,8 +3683,9 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         if (cur.key().equals(it.key())) return false;
         int pos = lastPosMs > 0 ? lastPosMs : 0;
         if (pos > 0) resumeByKey.put(showingKey, pos);
-        if (!mgr.insertAfterCurrent(it)) return false;
+        cancelReadyRace();
         previewInserted = it.key();
+        if (!mgr.insertAfterCurrent(it)) { previewInserted = ""; return false; }
         pendingAdvance = true;
         onUpdate();
         return true;
@@ -4647,7 +4649,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         if (liked) {
             popIcon(likeIcon, likeIcon.getParent() instanceof View ? (View) likeIcon.getParent() : likeIcon, 1.45f);
             burstFrom(likeIcon, true);
-                    // v17.7: 点赞不再弹气泡
+            // v17.7: 点赞不再弹气泡
         } else {
             View cell = likeIcon.getParent() instanceof View ? (View) likeIcon.getParent() : likeIcon;
             cell.animate().cancel(); cell.setScaleX(1f); cell.setScaleY(1f);
@@ -4662,7 +4664,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         likeIcon.setActive(false);
         popIcon(dislikeIcon, dislikeIcon.getParent() instanceof View ? (View) dislikeIcon.getParent() : dislikeIcon, 1.5f);
         burstFrom(dislikeIcon, false);
-                    // v17.7: 点垃圾不再弹气泡
+        showLikeToastAboveIcon("不推荐");   // v7.8: 用户要求「垃圾」提示改成「不推荐」，和「赞啦」一样显示在点赞图标正上方
         main.postDelayed(new Runnable() { @Override public void run() {
             if (mgr.current() == it) goNext();
         }}, 320);

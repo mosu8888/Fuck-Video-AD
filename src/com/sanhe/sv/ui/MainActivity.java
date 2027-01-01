@@ -642,7 +642,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
                 updateSearchVisibility();
                 v.animate().alpha(1f).setDuration(350L).start();
             } else {
-                v.setVisibility("x".equals(PLATFORMS[cur]) ? View.GONE : View.VISIBLE);
+                v.setVisibility(View.GONE); // 分类按钮已删除，退出清屏也不恢复
                 v.animate().alpha(1f).setDuration(350L).start();
             }
         }
@@ -1329,10 +1329,16 @@ public class MainActivity extends Activity implements FeedPage.Host {
                     return;
                 }
                 try {
-                    if (pages[cur] != null && pages[cur].insertClipAndPlay(it)) {
+                    if (it.isImageNote()) {
+                        // v17.62: 图文笔记直接打开图片浏览，不能先插入视频流（playUrl 为空会被当坏视频跳过）
+                        // v17.64: 关闭图片浏览后恢复底层视频（打开前已 pauseForSourceMenu）
+                        ImageNoteDialog.show(MainActivity.this, it, new Runnable() {
+                            @Override public void run() {
+                                if (pages[cur] != null) pages[cur].resumeAfterSourceMenu();
+                            }
+                        });
+                    } else if (pages[cur] != null && pages[cur].insertClipAndPlay(it)) {
                         // v16.19: 插入视频流，不叠层
-                    } else if (it.isImageNote()) {
-                        ImageNoteDialog.show(MainActivity.this, it);
                     } else {
                         PlayDialog.show(MainActivity.this, it);
                     }

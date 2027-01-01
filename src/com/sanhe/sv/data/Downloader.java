@@ -58,6 +58,7 @@ public final class Downloader {
         if ("wb".equals(p)) return "微博";
         if ("tx".equals(p)) return "腾讯视频";
         if ("x".equals(p)) return "X";
+        if ("wx".equals(p)) return "视频号";
         return "视频";
     }
 

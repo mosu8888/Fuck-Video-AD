@@ -17,6 +17,11 @@ import java.util.regex.Pattern;
 public final class ClipLink {
     private ClipLink() {}
 
+    private static android.content.Context appCtx;
+    public static void init(android.content.Context ctx) {
+        if (ctx != null) appCtx = ctx.getApplicationContext();
+    }
+
     public static final class Found {
         public String platform = "";   // "dy" | "ks" | "bv"
         public String id = "";         // empty when the text only carried a short link
@@ -37,6 +42,8 @@ public final class ClipLink {
     // v16.6: 长链必须连 query 一起捕获（xsec_token 在 query 里）；之前 f.url 只有 host+path，token 丢了。
     private static final Pattern P_XHS_ID = Pattern.compile("https?://(?:www\\.)?xiaohongshu\\.com/(?:discovery/item|explore)/([0-9a-f]{24})[^\\s]*");
     private static final Pattern P_XHS_SHORT = Pattern.compile("https?://xhslink\\.com/[A-Za-z0-9_\\-/]+");
+    // v17.52: 微信视频号分享链接 weixin.qq.com/sph/<id> 或 channels 预览页 id=
+    private static final Pattern P_WX_SPH = Pattern.compile("(?:weixin\\.qq\\.com/sph/|channels\\.weixin\\.qq\\.com/finder-preview/pages/sph\\?id=)([A-Za-z0-9_\\-]{6,})");
 
     /** Finds the first supported video link in a piece of text; null when there is none. */
     public static Found detect(String text) {
@@ -62,6 +69,8 @@ public final class ClipLink {
         if (m.find()) { f.platform = "xhs"; f.id = m.group(1); f.url = m.group(); return f; }
         m = P_XHS_SHORT.matcher(t);
         if (m.find()) { f.platform = "xhs"; f.url = m.group(); return f; }
+        m = P_WX_SPH.matcher(t);
+        if (m.find()) { f.platform = "wx"; f.id = m.group(1); f.url = "https://weixin.qq.com/sph/" + m.group(1); return f; }
         return null;
     }
 
@@ -95,6 +104,7 @@ public final class ClipLink {
                 if (g != null && g.platform.equals(f.platform) && g.id != null && !g.id.isEmpty()) id = g.id;
             }
             if (id.isEmpty()) return null;
+            if ("wx".equals(f.platform)) return resolveWx(id);
             if ("dy".equals(f.platform)) return resolveDy(id);
             if ("ks".equals(f.platform)) return resolveKs(id);
             if ("bv".equals(f.platform)) return resolveBv(id);
@@ -233,7 +243,9 @@ public final class ClipLink {
             boolean isVideo = "video".equals(type);
             // 视频笔记的 imageList 是封面帧，不是图文；只有非 video 类型才当图片笔记
             JSONArray imgs = note.optJSONArray("imageList");
-            if (!isVideo && imgs != null) {
+            // v17.69: 有些图文笔记 type 标成 video 但 imageList 有多张图（小红书里左右滑看图），
+            // 不能只看 type；多图一律按图文处理，单图+视频才是真视频笔记（封面帧）
+            if (imgs != null) {
                 for (int i = 0; i < imgs.length(); i++) {
                     JSONObject im = imgs.optJSONObject(i);
                     if (im == null) continue;
@@ -247,9 +259,14 @@ public final class ClipLink {
                 String mp4 = pickXhsVideoUrl(video);
                 if (mp4 != null && !mp4.isEmpty()) {
                     it.playUrl = mp4;
+                    // v17.67: 原片直链起播慢（2.5s 超时被放弃），压缩流作播放首选、原片兜底+下载优先
+                    String stream = pickXhsStreamUrl(video);
+                    if (stream != null && !stream.isEmpty() && !stream.equals(mp4)) it.extra = stream;
                 }
             }
-            if (isVideo && it.playUrl.isEmpty()) return null;   // 视频笔记没拿到流就不算成功
+            if (it.images.size() >= 2) it.playUrl = "";   // v17.69: 多图图文，不当视频播
+            else if (it.images.size() == 1 && !it.playUrl.isEmpty()) it.images.clear();   // 单图是视频封面帧
+            if (isVideo && it.playUrl.isEmpty() && it.images.isEmpty()) return null;   // 视频笔记没拿到流就不算成功
             if (isVideo && imgs != null && it.coverUrl.isEmpty() && imgs.length() > 0) {
                 // v16.7: video.image 是个对象（thumbnailFileid），不是 URL，之前 optString 拿到 JSON 串当封面；
                 // 封面改用 imageList[0] 的 fileId 拼原图地址（无水印）。
@@ -329,6 +346,29 @@ public final class ClipLink {
                     if (bk == null) bk = o.optJSONArray("backupUrls");
                     if (bk != null && bk.length() > 0) {
                         String u = bk.optString(0, "");
+                        if (u != null && !u.isEmpty()) return u;
+                    }
+                }
+            }
+            return "";
+        } catch (Throwable t) { return ""; }
+    }
+
+    /** v17.67: stream 压缩流（起播快，播放首选）。 */
+    private static String pickXhsStreamUrl(JSONObject video) {
+        try {
+            JSONObject media = video.optJSONObject("media");
+            if (media == null) media = video;
+            JSONObject stream = media.optJSONObject("stream");
+            if (stream == null) stream = media;
+            for (String codec : new String[]{"h264", "h265", "av1"}) {
+                JSONArray arr = stream.optJSONArray(codec);
+                if (arr == null) continue;
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject o = arr.optJSONObject(i);
+                    if (o == null) continue;
+                    for (String k : new String[]{"masterUrl", "master_url", "url", "backup_url", "backupUrl"}) {
+                        String u = o.optString(k, "");
                         if (u != null && !u.isEmpty()) return u;
                     }
                 }
@@ -462,4 +502,269 @@ public final class ClipLink {
             return it;
         } catch (Throwable t) { return null; }
     }
+    // ---------------- 微信视频号 v17.52 ----------------
+    // 链路：元宝 get_parse_result（需元宝 cookie，匿名有时可用，稳定需在设置页登录元宝）
+    //   -> playable_url 里的 token/eid -> finder-preview get_feed_info -> finder.video.qq.com 直链。
+    // 原画争取：分享预览链路默认只给签名锁定的中等规格（X-snsvideoflag + basedata field1=3）。
+    // 逐个探测变体（原链 / 去 flag / 去 flag+改 basedata field1=2 / 只留 token 前参数），
+    // 用 Range 请求读总大小并校验 ftyp 头（加密原画头不是 ftyp，直接排除），选体积最大可播的一条。
+    private static Item resolveWx(String sphId) {
+        try {
+            String shareUrl = "https://weixin.qq.com/sph/" + sphId;
+            String cookie = com.sanhe.sv.auth.Cookies.header(com.sanhe.sv.auth.Cookies.YB);
+            if (cookie == null || cookie.isEmpty()) {
+                // 匿名 cookie：先访元宝首页拿 Set-Cookie
+                try {
+                    Http.Resp home = Http.get("https://yuanbao.tencent.com/",
+                            Http.map("User-Agent", UA_DESKTOP));
+                    String sc = home.headers.get("set-cookie");
+                    if (sc != null) {
+                        StringBuilder sb = new StringBuilder();
+                        for (String line : sc.split("\n")) {
+                            String first = line.split(";", 2)[0].trim();
+                            if (first.contains("=")) {
+                                if (sb.length() > 0) sb.append("; ");
+                                sb.append(first);
+                            }
+                        }
+                        cookie = sb.toString();
+                    }
+                } catch (Throwable ignored) {}
+            }
+            JSONObject parseReq = new JSONObject();
+            parseReq.put("type", "video_channel_url");
+            parseReq.put("url", shareUrl);
+            parseReq.put("scene", 1);
+            java.util.Map<String, String> ph = Http.map(
+                    "User-Agent", UA_DESKTOP,
+                    "Content-Type", "application/json",
+                    "Origin", "https://yuanbao.tencent.com",
+                    "Referer", "https://yuanbao.tencent.com/");
+            if (cookie != null && !cookie.isEmpty()) ph.put("Cookie", cookie);
+            Http.Resp pr = Http.post("https://yuanbao.tencent.com/api/weixin/get_parse_result", ph, parseReq.toString());
+            JSONObject pdata = new JSONObject(pr.body).optJSONObject("data");
+            if (pdata == null || pdata.optString("wx_export_id").isEmpty()) {
+                Diag.log("Clip", "wx yuanbao parse failed http=" + pr.code
+                        + " hasLoginCookie=" + (cookie != null && cookie.contains("hy_token"))
+                        + ", try webview");
+                // v17.53: 直连匿名 cookie 会被元宝 401；改走隐藏 WebView 页面上下文 fetch，
+                // 页面 JS 会自己生成匿名会话（开源工具在浏览器里就是这么过的）。
+                pdata = yuanbaoParseViaWebView(shareUrl);
+                if (pdata == null || pdata.optString("wx_export_id").isEmpty()) {
+                    Diag.log("Clip", "wx webview parse failed too");
+                    return null;
+                }
+                Diag.log("Clip", "wx webview parse ok");
+            }
+            String playable = pdata.optString("playable_url");
+            String token = queryParam(playable, "token");
+            String eid = queryParam(playable, "eid");
+            if (eid.isEmpty()) eid = pdata.optString("wx_export_id");
+
+            JSONObject feedReq = new JSONObject();
+            feedReq.put("baseReq", new JSONObject().put("generalToken", token));
+            feedReq.put("exportId", eid);
+            Http.Resp fr = Http.post("https://channels.weixin.qq.com/finder-preview/api/feed/get_feed_info",
+                    Http.map("User-Agent", UA_DESKTOP,
+                            "Content-Type", "application/json",
+                            "Origin", "https://channels.weixin.qq.com",
+                            "Referer", "https://channels.weixin.qq.com/finder-preview/pages/sph"),
+                    feedReq.toString());
+            JSONObject fdata = new JSONObject(fr.body).optJSONObject("data");
+            JSONObject info = fdata == null ? null : fdata.optJSONObject("feedInfo");
+            if (info == null) {
+                Diag.log("Clip", "wx feed_info failed http=" + fr.code);
+                return null;
+            }
+            String h264 = optVideoUrl(info, "h264VideoInfo");
+            String h265 = optVideoUrl(info, "h265VideoInfo");
+            if (h264.isEmpty()) h264 = info.optString("videoUrl");
+            String best = pickBestWxUrl(h264, h265);
+            if (best == null || best.isEmpty()) {
+                Diag.log("Clip", "wx no playable url");
+                return null;
+            }
+            Item it = new Item();
+            it.platform = "wx";
+            it.id = sphId;
+            it.playUrl = best;
+            it.title = info.optString("description").trim();
+            JSONObject author = fdata.optJSONObject("authorInfo");
+            if (author != null) {
+                it.author = author.optString("nickname");
+                it.avatarUrl = firstNonEmpty(author.optString("headImgUrl"), author.optString("avatar"));
+            }
+            it.coverUrl = firstNonEmpty(info.optString("coverUrl"),
+                    firstNonEmpty(info.optString("thumbUrl"), info.optString("headUrl")));
+            Diag.log("Clip", "wx resolve ok");
+            return it;
+        } catch (Throwable t) {
+            Diag.log("Clip", "wx resolve error " + t);
+            return null;
+        }
+    }
+
+    private static String optVideoUrl(JSONObject info, String key) {
+        JSONObject node = info.optJSONObject(key);
+        return node == null ? "" : node.optString("videoUrl");
+    }
+
+    private static String firstNonEmpty(String a, String b) {
+        return a != null && !a.isEmpty() ? a : (b == null ? "" : b);
+    }
+
+    private static String queryParam(String url, String name) {
+        if (url == null) return "";
+        Matcher m = Pattern.compile("[?&]" + name + "=([^&]+)").matcher(url);
+        if (!m.find()) return "";
+        try { return java.net.URLDecoder.decode(m.group(1), "UTF-8"); }
+        catch (Throwable t) { return m.group(1); }
+    }
+
+    /** 探测所有变体，返回体积最大且 ftyp 头正常（未加密可播）的地址；全失败回退 h264 原链。 */
+    private static String pickBestWxUrl(String h264, String h265) {
+        java.util.LinkedHashSet<String> variants = new java.util.LinkedHashSet<String>();
+        for (String base : new String[]{h264, h265}) {
+            if (base == null || base.isEmpty()) continue;
+            variants.add(base);
+            String noFlag = removeParam(base, "X-snsvideoflag");
+            variants.add(noFlag);
+            variants.add(patchBasedata(noFlag));
+            variants.add(stripAfterToken(base));
+        }
+        String best = null;
+        long bestSize = -1;
+        for (String u : variants) {
+            long size = probeWxUrl(u);
+            Diag.log("Clip", "wx variant size=" + size);
+            if (size > bestSize) { bestSize = size; best = u; }
+        }
+        if (best == null) return h264;
+        Diag.log("Clip", "wx best size=" + bestSize);
+        return best;
+    }
+
+    /** Range 读前 1KB：校验 ftyp，返回总字节数；不可播/加密返回 -1。 */
+    private static long probeWxUrl(String url) {
+        java.net.HttpURLConnection c = null;
+        try {
+            c = (java.net.HttpURLConnection) new URL(url).openConnection();
+            c.setConnectTimeout(8000);
+            c.setReadTimeout(10000);
+            c.setRequestProperty("User-Agent", UA_DESKTOP);
+            c.setRequestProperty("Referer", "https://channels.weixin.qq.com/");
+            c.setRequestProperty("Range", "bytes=0-1023");
+            int code = c.getResponseCode();
+            if (code != 200 && code != 206) return -1;
+            java.io.InputStream is = c.getInputStream();
+            byte[] head = new byte[16];
+            int got = 0;
+            while (got < head.length) {
+                int n = is.read(head, got, head.length - got);
+                if (n < 0) break;
+                got += n;
+            }
+            is.close();
+            if (got < 8 || head[4] != 'f' || head[5] != 't' || head[6] != 'y' || head[7] != 'p') return -1;
+            String range = c.getHeaderField("Content-Range");
+            if (range != null) {
+                int slash = range.lastIndexOf('/');
+                if (slash >= 0) {
+                    try { return Long.parseLong(range.substring(slash + 1).trim()); }
+                    catch (Throwable ignored) {}
+                }
+            }
+            long len = c.getContentLengthLong();
+            return len > 0 ? len : 0;
+        } catch (Throwable t) {
+            return -1;
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
+
+    private static String removeParam(String url, String name) {
+        return url.replaceAll("([?&])" + Pattern.quote(name) + "=[^&]*&?", "$1")
+                  .replaceAll("[?&]$", "");
+    }
+
+    /** 只保留 token 及之前的参数（旧抓包经验：截断后可能是更高清档）。 */
+    private static String stripAfterToken(String url) {
+        Matcher m = Pattern.compile("([?&]token=[^&]+)").matcher(url);
+        if (!m.find()) return url;
+        return url.substring(0, m.end());
+    }
+
+    /** basedata 是 base64url 的 protobuf：field1 varint 3 改 2，保留其余字节。 */
+    private static String patchBasedata(String url) {
+        try {
+            String bd = queryParam(url, "basedata");
+            if (bd.isEmpty()) return url;
+            byte[] raw = android.util.Base64.decode(bd,
+                    android.util.Base64.URL_SAFE | android.util.Base64.NO_WRAP);
+            if (raw.length < 2 || raw[0] != 0x08) return url;
+            if (raw[1] == 2) return url;
+            raw[1] = 2;
+            String enc = android.util.Base64.encodeToString(raw,
+                    android.util.Base64.URL_SAFE | android.util.Base64.NO_WRAP | android.util.Base64.NO_PADDING);
+            return url.replaceAll("([?&]basedata=)[^&]*", "$1" + Matcher.quoteReplacement(enc));
+        } catch (Throwable t) {
+            return url;
+        }
+    }
+
+    /** 隐藏 WebView 打开元宝首页，在页面上下文里 fetch 解析接口；阻塞等待结果（工作线程调用）。 */
+    private static JSONObject yuanbaoParseViaWebView(final String shareUrl) {
+        if (appCtx == null) return null;
+        final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+        final String[] result = new String[1];
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(new Runnable() {
+            @Override public void run() {
+                try {
+                    final android.webkit.WebView wv = new android.webkit.WebView(appCtx);
+                    wv.getSettings().setJavaScriptEnabled(true);
+                    wv.getSettings().setDomStorageEnabled(true);
+                    wv.getSettings().setUserAgentString(UA_DESKTOP);
+                    android.webkit.CookieManager.getInstance().setAcceptCookie(true);
+                    android.webkit.CookieManager.getInstance().setAcceptThirdPartyCookies(wv, true);
+                    wv.addJavascriptInterface(new Object() {
+                        @android.webkit.JavascriptInterface
+                        public void onResult(String text) {
+                            result[0] = text;
+                            latch.countDown();
+                            new android.os.Handler(android.os.Looper.getMainLooper()).post(new Runnable() {
+                                @Override public void run() { try { wv.destroy(); } catch (Throwable ignored) {} }
+                            });
+                        }
+                    }, "ShBridge");
+                    wv.setWebViewClient(new android.webkit.WebViewClient() {
+                        private boolean fired = false;
+                        @Override public void onPageFinished(android.webkit.WebView view, String url) {
+                            if (fired) return;
+                            fired = true;
+                            String js = "setTimeout(function(){"
+                                    + "fetch('https://yuanbao.tencent.com/api/weixin/get_parse_result',{method:'POST',"
+                                    + "headers:{'content-type':'application/json'},"
+                                    + "body:JSON.stringify({type:'video_channel_url',url:'" + shareUrl + "',scene:1})})"
+                                    + ".then(function(r){return r.text();})"
+                                    + ".then(function(t){ShBridge.onResult(t);})"
+                                    + ".catch(function(e){ShBridge.onResult('');});"
+                                    + "},1200);";
+                            view.evaluateJavascript(js, null);
+                        }
+                    });
+                    wv.loadUrl("https://yuanbao.tencent.com/");
+                } catch (Throwable t) {
+                    latch.countDown();
+                }
+            }
+        });
+        try {
+            if (!latch.await(25, java.util.concurrent.TimeUnit.SECONDS)) return null;
+        } catch (Throwable t) { return null; }
+        if (result[0] == null || result[0].isEmpty()) return null;
+        try { return new JSONObject(result[0]).optJSONObject("data"); }
+        catch (Throwable t) { return null; }
+    }
+
 }

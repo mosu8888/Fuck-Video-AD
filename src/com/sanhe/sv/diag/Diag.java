@@ -101,6 +101,7 @@ public final class Diag {
         try { DBG_ON = appCtx.getSharedPreferences(DBG_PREF, Context.MODE_PRIVATE).getBoolean("debug_log", false); } catch (Throwable t) { DBG_ON = false; }
         if (DBG_ON) { try { com.sanhe.sv.diag.LogUploader.onEnabled(appCtx); } catch (Throwable ignored) {} }
         try { GhLogUploader.init(appCtx); } catch (Throwable ignored) {}
+        try { com.sanhe.sv.net.ClipLink.init(appCtx); } catch (Throwable ignored) {}
         try { pruneLocalLogs(); } catch (Throwable ignored) {}   // v16.3: 启动也清本地日志，只留最近2条
         log("Diag", "diagnostics installed");
     }
