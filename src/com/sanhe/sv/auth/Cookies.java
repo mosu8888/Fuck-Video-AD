@@ -26,7 +26,7 @@ public final class Cookies {
     private Cookies() {}
 
     public static final String DY = "dy", KS = "ks", BV = "bv", XHS = "xhs", WB = "wb", TX = "tx", X = "x";
-    public static final String[] PLATFORMS = {DY, KS, BV, XHS, WB, X};
+    public static final String[] PLATFORMS = {DY, KS, BV, XHS, TX, WB, X};   // v17.1: 加入腾讯视频（第 5 位）
     /** v6.2: 小红书入口暂时隐藏的静态开关 —— 改回 true 重新打包即恢复（代码与 Cookie 支持都保留）。 */
     public static final boolean SHOW_XHS = true;    // v12.0: 重新打开小红书入口（游客走隐藏 WebView 截 /feed 详情流，不要求登录）
 
@@ -44,6 +44,7 @@ public final class Cookies {
         if (BV.equals(p)) return "B站";
         if (XHS.equals(p)) return "小红书";
         if (WB.equals(p)) return "微博";
+        if (TX.equals(p)) return "腾讯视频";
         if (X.equals(p)) return "X";
         return p;
     }
@@ -55,6 +56,7 @@ public final class Cookies {
         if (BV.equals(p)) return "bilibili";
         if (XHS.equals(p)) return "xhs";
         if (WB.equals(p)) return "weibo";
+        if (TX.equals(p)) return "tencent";
         if (X.equals(p)) return "x";
         return "other";
     }
