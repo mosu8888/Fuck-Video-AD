@@ -37,8 +37,6 @@ public final class ClipLink {
     // v16.6: 长链必须连 query 一起捕获（xsec_token 在 query 里）；之前 f.url 只有 host+path，token 丢了。
     private static final Pattern P_XHS_ID = Pattern.compile("https?://(?:www\\.)?xiaohongshu\\.com/(?:discovery/item|explore)/([0-9a-f]{24})[^\\s]*");
     private static final Pattern P_XHS_SHORT = Pattern.compile("https?://xhslink\\.com/[A-Za-z0-9_\\-/]+");
-    private static final Pattern P_WB_ID = Pattern.compile("weibo\\.(?:cn|com)/(?:status/|\\d+/)([A-Za-z0-9]+)");
-    private static final Pattern P_WB_SHORT = Pattern.compile("https?://t\\.cn/[A-Za-z0-9]+");
 
     /** Finds the first supported video link in a piece of text; null when there is none. */
     public static Found detect(String text) {
@@ -64,10 +62,6 @@ public final class ClipLink {
         if (m.find()) { f.platform = "xhs"; f.id = m.group(1); f.url = m.group(); return f; }
         m = P_XHS_SHORT.matcher(t);
         if (m.find()) { f.platform = "xhs"; f.url = m.group(); return f; }
-        m = P_WB_ID.matcher(t);
-        if (m.find()) { f.platform = "wb"; f.id = m.group(1); f.url = m.group(); return f; }
-        m = P_WB_SHORT.matcher(t);
-        if (m.find()) { f.platform = "wb"; f.url = m.group(); return f; }
         return null;
     }
 
@@ -253,12 +247,12 @@ public final class ClipLink {
                 String mp4 = pickXhsVideoUrl(video);
                 if (mp4 != null && !mp4.isEmpty()) {
                     it.playUrl = mp4;
-                    if (it.coverUrl.isEmpty()) it.coverUrl = video.optString("image", "") == null ? "" : video.optString("image", "");
                 }
             }
             if (isVideo && it.playUrl.isEmpty()) return null;   // 视频笔记没拿到流就不算成功
             if (isVideo && imgs != null && it.coverUrl.isEmpty() && imgs.length() > 0) {
-                // 封面兜底
+                // v16.7: video.image 是个对象（thumbnailFileid），不是 URL，之前 optString 拿到 JSON 串当封面；
+                // 封面改用 imageList[0] 的 fileId 拼原图地址（无水印）。
                 JSONObject im0 = imgs.optJSONObject(0);
                 if (im0 != null) it.coverUrl = pickXhsImageUrl(im0);
             }
@@ -269,9 +263,17 @@ public final class ClipLink {
         } catch (Throwable t) { return null; }
     }
 
-    /** imageList[].infoList[]：优先 H5_DTL（详情页大图），否则取第一张。 */
+    /** imageList[]：v16.7 优先 fileId 拼原始无水印图（sns-img-bd），取不到再退回 infoList 的 H5_DTL。 */
     private static String pickXhsImageUrl(JSONObject image) {
         try {
+            // v16.7: H5_DTL 的 !h5_1080jpg 是带「小红书」水印的预览图；fileId 走 sns-img-bd 是原图无水印
+            String fid = image.optString("fileId", "");
+            if (fid == null) fid = "";
+            fid = fid.trim();
+            if (!fid.isEmpty()) {
+                if (fid.startsWith("http://") || fid.startsWith("https://")) return fid;
+                return "https://sns-img-bd.xhscdn.com/" + fid;
+            }
             JSONArray list = image.optJSONArray("infoList");
             if (list == null) return image.optString("url", "");
             String first = "";
@@ -288,9 +290,22 @@ public final class ClipLink {
         } catch (Throwable t) { return ""; }
     }
 
-    /** video.media.stream.{h264,h265,av1}[].masterUrl / master_url / url / backup_urls[]. */
+    /** video：v16.7 优先 consumer.originVideoKey 拼原始无水印视频（sns-video-bd），取不到再退回 stream.masterUrl。 */
     private static String pickXhsVideoUrl(JSONObject video) {
         try {
+            // v16.7: stream 的 _259/_537 是带作者水印的分享版（h264 实测上下角都有水印）；
+            // originVideoKey 指向上传原片，sns-video-bd 直出 6.4MB 1088x1942 无水印。
+            JSONObject consumer = video.optJSONObject("consumer");
+            if (consumer == null) {
+                JSONObject media0 = video.optJSONObject("media");
+                if (media0 != null) consumer = media0.optJSONObject("consumer");
+            }
+            if (consumer != null) {
+                String ok = consumer.optString("originVideoKey", "");
+                if (ok == null) ok = "";
+                ok = ok.trim();
+                if (!ok.isEmpty()) return "https://sns-video-bd.xhscdn.com/" + ok;
+            }
             // 本笔记可能是 imageList 里的 video（图文带视频的情况）
             String direct = video.optString("masterUrl", "");
             if (direct != null && !direct.isEmpty()) return direct;
@@ -432,30 +447,6 @@ public final class ClipLink {
             }
             it.extra = String.valueOf(cid);
             it.playUrl = u;
-            return it;
-        } catch (Throwable t) { return null; }
-    }
-
-    private static Item resolveWb(String id) {
-        try {
-            Http.Resp r = Http.get("https://m.weibo.cn/statuses/show?id=" + id,
-                Http.map("User-Agent", UA_DESKTOP, "Referer", "https://m.weibo.cn/"));
-            if (r.code != 200 || r.body == null) return null;
-            JSONObject root = new JSONObject(r.body);
-            JSONObject data = root.optJSONObject("data");
-            if (data == null) return null;
-            JSONObject page = data.optJSONObject("page_info");
-            if (page == null) return null;
-            JSONObject media = page.optJSONObject("media_info");
-            String url = media == null ? "" : media.optString("stream_url_hd", "");
-            if (url.isEmpty() && media != null) url = media.optString("stream_url", "");
-            if (url.isEmpty()) return null;
-            Item it = new Item();
-            it.platform = "wb"; it.id = id; it.playUrl = url;
-            it.title = data.optString("text", "").replaceAll("<[^>]+>", "");
-            JSONObject user = data.optJSONObject("user");
-            if (user != null) { it.author = user.optString("screen_name", ""); it.avatarUrl = user.optString("profile_image_url", ""); }
-            it.coverUrl = page.optString("page_pic", "");
             return it;
         } catch (Throwable t) { return null; }
     }
