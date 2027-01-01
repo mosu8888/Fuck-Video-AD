@@ -210,15 +210,11 @@ public final class XgCatalogView extends FrameLayout {
         grid.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
         grid.setHorizontalSpacing(dp(10));
         grid.setVerticalSpacing(dp(10));
-        grid.setPadding(dp(12), dp(6), dp(12), 0);
+        grid.setPadding(dp(12), dp(6), dp(12), dp(96));   // 底部留白 96dp 防底栏遮挡（GridView 无 addFooterView）
         grid.setClipToPadding(false);
         grid.setSelector(new ColorDrawable(0x00000000));
         grid.setScrollingCacheEnabled(false);
         grid.setDrawSelectorOnTop(false);
-
-        View footer = new View(context);
-        footer.setLayoutParams(new AbsListView.LayoutParams(LayoutParams.MATCH_PARENT, dp(90)));
-        grid.addFooterView(footer);
 
         adapter = new CatAdapter();
         grid.setAdapter(adapter);
