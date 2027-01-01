@@ -56,21 +56,67 @@ public class SplashView extends FrameLayout {
         nlp.topMargin = dp(14);
         col.addView(name, nlp);
 
-        // v3.6: the 「小抖 · 小快 · 小B」 line is gone — launch screen = icon + 上滑 + spinner only
+        // v17.70: 启动页一眼看懂功能：一句话 + 平台 + 功能小标签
+        TextView slogan = new TextView(c);
+        slogan.setText("五大平台，一个上滑");
+        slogan.setTextColor(0xE6FFFFFF);
+        slogan.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        slogan.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        slp.topMargin = dp(8);
+        col.addView(slogan, slp);
+
+        TextView sources = new TextView(c);
+        sources.setText("抖音 · 快手 · B站 · 腾讯视频 · 微博");
+        sources.setTextColor(0x99FFFFFF);
+        sources.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        sources.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams solp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        solp.topMargin = dp(6);
+        col.addView(sources, solp);
+
+        String[][] feats = {{"上滑刷视频", "长按 2.5 倍速"}, {"复制链接解析", "图文左右滑"}, {"无水印下载", "自动滑 · 清屏"}};
+        LinearLayout grid = new LinearLayout(c);
+        grid.setOrientation(LinearLayout.VERTICAL);
+        grid.setGravity(Gravity.CENTER_HORIZONTAL);
+        for (String[] rowF : feats) {
+            LinearLayout row = new LinearLayout(c);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER);
+            for (String f : rowF) {
+                TextView chip = new TextView(c);
+                chip.setText(f);
+                chip.setTextColor(0xE6FFFFFF);
+                chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+                chip.setGravity(Gravity.CENTER);
+                chip.setPadding(dp(14), dp(7), dp(14), dp(7));
+                GradientDrawable cb = new GradientDrawable();
+                cb.setColor(0x1FFFFFFF);
+                cb.setCornerRadius(dp(16));
+                cb.setStroke(Math.max(1, dp(1)), 0x33FFFFFF);
+                chip.setBackground(cb);
+                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                clp.leftMargin = dp(5); clp.rightMargin = dp(5); clp.topMargin = dp(5); clp.bottomMargin = dp(5);
+                row.addView(chip, clp);
+            }
+            grid.addView(row);
+        }
+        LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        glp.topMargin = dp(26);
+        col.addView(grid, glp);
+
+        // v17.74: 启动页不显示转圈，加载指示在启动页下层的视频页上
         spinner = new SpinnerView(c);
-        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(dp(46), dp(46));
-        plp.topMargin = dp(64);
-        plp.gravity = Gravity.CENTER_HORIZONTAL;
-        col.addView(spinner, plp);
+        spinner.setVisibility(GONE);
 
         status = new TextView(c);
-        status.setText("正在加载…");
+        status.setText("");   // v17.74: 加载指示在下层视频页，启动页只在出错/太慢时说话
         status.setTextColor(0xCCFFFFFF);
         status.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         status.setGravity(Gravity.CENTER);
         status.setLineSpacing(dp(3), 1f);
         LinearLayout.LayoutParams stlp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        stlp.topMargin = dp(16);
+        stlp.topMargin = dp(30);
         stlp.leftMargin = dp(28);
         stlp.rightMargin = dp(28);
         col.addView(status, stlp);
@@ -107,14 +153,14 @@ public class SplashView extends FrameLayout {
     }
 
     public void showLoading() {
-        spinner.setVisibility(VISIBLE);
+        spinner.setVisibility(GONE);
         retry.setVisibility(GONE);
-        status.setText("正在加载…");
+        status.setText("");
     }
 
     /** Still loading but slower than usual: keep the spinner, say so, and offer 重试. */
     public void showSlow() {
-        spinner.setVisibility(VISIBLE);
+        spinner.setVisibility(GONE);
         status.setText("还在加载，网络有点慢…\n可以点下面重试");
         retry.setVisibility(VISIBLE);
     }

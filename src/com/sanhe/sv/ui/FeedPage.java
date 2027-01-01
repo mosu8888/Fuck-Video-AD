@@ -682,9 +682,32 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     private void loadAvatar(Item it, CircleImageView view) {
         if (view == null) return;
         String url = it == null || it.avatarUrl == null ? "" : it.avatarUrl;
-        android.graphics.drawable.Drawable ph = getContext().getDrawable(com.sanhe.sv.R.drawable.ic_default_avatar);
+        // v17.70: 没头像（如腾讯源）用作者名首字做文字头像，不再空白/默认图
+        android.graphics.drawable.Drawable ph = textAvatar(it == null ? "" : it.author);
         if (url.isEmpty()) { view.setTag(""); view.setImageDrawable(ph); return; }
         ImageLoader.load(url, view, avatarHeaders(url), ph);
+    }
+
+    /** 作者名首字 + 按名字取色的圆形文字头像。 */
+    private android.graphics.drawable.Drawable textAvatar(String author) {
+        String name = author == null ? "" : author.trim();
+        String ch = name.isEmpty() ? "?" : name.substring(0, 1);
+        int[] colors = {0xFF5B8DEF, 0xFFEF7D54, 0xFF3FB97C, 0xFF9B6BEF, 0xFFE05299, 0xFF2FA8A0, 0xFFF0A13C};
+        int color = colors[Math.abs(name.hashCode()) % colors.length];
+        int size = dp(96);
+        android.graphics.Bitmap bm = android.graphics.Bitmap.createBitmap(size, size, android.graphics.Bitmap.Config.ARGB_8888);
+        android.graphics.Canvas cv = new android.graphics.Canvas(bm);
+        android.graphics.Paint bg = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        bg.setColor(color);
+        cv.drawCircle(size / 2f, size / 2f, size / 2f, bg);
+        android.graphics.Paint tp = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        tp.setColor(Color.WHITE);
+        tp.setTextSize(size * 0.52f);
+        tp.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        tp.setTextAlign(android.graphics.Paint.Align.CENTER);
+        android.graphics.Paint.FontMetrics fm = tp.getFontMetrics();
+        cv.drawText(ch, size / 2f, size / 2f - (fm.ascent + fm.descent) / 2f, tp);
+        return new android.graphics.drawable.BitmapDrawable(getResources(), bm);
     }
 
     private Map<String, String> avatarHeaders(String url) {
@@ -2469,7 +2492,12 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     }
 
     // ---------------- cellular-data guard (v4.9: confirm every playback on mobile data) ----------------
-    private boolean blocked() { return mobileBlocked || mobileAsking; }
+    private boolean splashHold = false;   // v17.73: 启动页显示期间只预加载不播放
+    public void setSplashHold(boolean hold) {
+        splashHold = hold;
+        if (!hold && visible && !userPaused && !blocked() && mgr != null && mgr.current() != null) video.play();
+    }
+    private boolean blocked() { return mobileBlocked || mobileAsking || splashHold; }
 
     /** True while this device is on cellular data and the viewer has not tapped 是 in this mobile session. */
     private boolean needMobileConsent() { return NetState.isMobile(getContext()) && !mobileOk; }
@@ -3515,7 +3543,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         String an = it.author == null || it.author.isEmpty() ? "" : it.author;
         if (liveMode) authorView.setText(an.isEmpty() ? hostName() : an);   // v3.4: just the streamer's name
         else authorView.setText(an.isEmpty() ? "未知作者" : an);
-        if (!it.avatarUrl.isEmpty()) loadAvatar(it, authorAvatar); else authorAvatar.setImageDrawable(null);
+        loadAvatar(it, authorAvatar);   // v17.70: 无头像走文字头像
         String ti = it.title == null ? "" : it.title.trim();
         liveUserSwitch = false; liveSwitchTries = 0;
         if (liveMode) { liveFailKey = null; liveFailMsg = ""; liveTries = 0; }

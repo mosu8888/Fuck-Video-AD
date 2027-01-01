@@ -695,12 +695,28 @@ public final class ImageNoteDialog {
 
     // ================= 下载（逻辑不变） =================
     private static Bitmap loadBitmap(Item it, String url) {
+        // v17.72: 小红书原图域名偶发连不上/极慢，换备用域名重试，不再一直转圈
+        java.util.List<String> tries = new java.util.ArrayList<>();
+        tries.add(url);
+        if (url.contains("sns-img-bd.xhscdn.com")) {
+            tries.add(url.replace("sns-img-bd.xhscdn.com", "sns-img-qc.xhscdn.com"));
+            tries.add(url.replace("https://sns-img-bd.xhscdn.com/", "https://ci.xiaohongshu.com/"));
+        }
+        for (String u : tries) {
+            Bitmap bm = loadBitmapOnce(it, u);
+            if (bm != null) return bm;
+        }
+        try { com.sanhe.sv.diag.Diag.log("Clip", "image load failed tries=" + tries.size()); } catch (Throwable ignored) {}
+        return null;
+    }
+
+    private static Bitmap loadBitmapOnce(Item it, String url) {
         HttpURLConnection c = null;
         try {
             c = (HttpURLConnection) new URL(url).openConnection();
             c.setInstanceFollowRedirects(true);
-            c.setConnectTimeout(15000);
-            c.setReadTimeout(30000);
+            c.setConnectTimeout(8000);
+            c.setReadTimeout(15000);
             if ("dy".equals(it.platform)) {
                 c.setRequestProperty("User-Agent", com.sanhe.sv.net.DouyinApi.UA);
                 c.setRequestProperty("Referer", "https://www.douyin.com/");

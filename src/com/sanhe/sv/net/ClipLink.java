@@ -742,14 +742,16 @@ public final class ClipLink {
                         @Override public void onPageFinished(android.webkit.WebView view, String url) {
                             if (fired) return;
                             fired = true;
-                            String js = "setTimeout(function(){"
-                                    + "fetch('https://yuanbao.tencent.com/api/weixin/get_parse_result',{method:'POST',"
+                            // v17.71: 等页面匿名会话建立后再请求，401 时隔 2.5s 重试一次，并把状态码带回日志
+                            String js = "function go(n){"
+                                    + "fetch('https://yuanbao.tencent.com/api/weixin/get_parse_result',{method:'POST',credentials:'include',"
                                     + "headers:{'content-type':'application/json'},"
                                     + "body:JSON.stringify({type:'video_channel_url',url:'" + shareUrl + "',scene:1})})"
-                                    + ".then(function(r){return r.text();})"
-                                    + ".then(function(t){ShBridge.onResult(t);})"
-                                    + ".catch(function(e){ShBridge.onResult('');});"
-                                    + "},1200);";
+                                    + ".then(function(r){return r.text().then(function(t){"
+                                    + "if(r.status===401&&n<2){setTimeout(function(){go(n+1);},2500);}"
+                                    + "else ShBridge.onResult(r.status+'|'+t);});})"
+                                    + ".catch(function(e){if(n<2)setTimeout(function(){go(n+1);},2500);else ShBridge.onResult('0|');});}"
+                                    + "setTimeout(function(){go(0);},2500);";
                             view.evaluateJavascript(js, null);
                         }
                     });
@@ -762,8 +764,13 @@ public final class ClipLink {
         try {
             if (!latch.await(25, java.util.concurrent.TimeUnit.SECONDS)) return null;
         } catch (Throwable t) { return null; }
-        if (result[0] == null || result[0].isEmpty()) return null;
-        try { return new JSONObject(result[0]).optJSONObject("data"); }
+        if (result[0] == null || result[0].isEmpty()) { Diag.log("Clip", "wx webview no result"); return null; }
+        String body = result[0];
+        int bar = body.indexOf('|');
+        String code = bar > 0 ? body.substring(0, bar) : "?";
+        if (bar >= 0) body = body.substring(bar + 1);
+        Diag.log("Clip", "wx webview http=" + code + " len=" + body.length());
+        try { return new JSONObject(body).optJSONObject("data"); }
         catch (Throwable t) { return null; }
     }
 

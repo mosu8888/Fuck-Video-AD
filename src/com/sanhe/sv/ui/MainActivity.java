@@ -419,7 +419,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
                     hit = true;
                     try { rootView.getViewTreeObserver().removeOnPreDrawListener(this); } catch (Throwable ignored) {}
                     long shown = android.os.SystemClock.uptimeMillis() - splashStartUptime;
-                    long wait = Math.max(0L, 120L - shown);
+                    long wait = Math.max(0L, 2000L - shown);   // v17.70: 冷启动启动页停留 2 秒
                     com.sanhe.sv.diag.Diag.boot("first draw (+" + shown + "ms after splash) -> splash leaves in " + wait + "ms");
                     uiTick.postDelayed(new Runnable() { @Override public void run() { dismissSplash(); } }, wait);
                     return true;
@@ -432,7 +432,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
     private final Runnable splashPoll = new Runnable() { @Override public void run() {
         if (splash == null || splashDismissed) return;
         FeedPage p = pages[0];
-        if (p != null && p.isFirstScreenReady()) { com.sanhe.sv.diag.Diag.boot("first screen ready"); dismissSplash(); return; }
+        if (p != null && p.isFirstScreenReady() && android.os.SystemClock.uptimeMillis() - splashStartUptime >= 2000) { com.sanhe.sv.diag.Diag.boot("first screen ready"); dismissSplash(); return; }
         String err = p == null ? "" : p.firstScreenError();
         if (err != null && !err.isEmpty()) {
             if (!err.equals(splashErrShown)) { splashErrShown = err; splash.showError(err); }
@@ -458,6 +458,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
                 .withEndAction(new Runnable() { @Override public void run() {
                     if (sv.getParent() == rootView) rootView.removeView(sv);
                     splashGone = true;
+                    for (FeedPage fp : pages) if (fp != null) fp.setSplashHold(false);   // v17.73: 启动页完全消失才开始播放
                     // v4.6: the very first clipboard read waits until the launch screen has left the screen
                     com.sanhe.sv.diag.Diag.log("Clip", "splash gone, cold clipboard check");
                     // v4.7: dump the launch timeline (boot stages) to sherror/boot_v47_*.txt for profiling
@@ -484,6 +485,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
         if (pages[i] == null) {
             com.sanhe.sv.diag.Diag.boot("create page " + PLATFORMS[i]);
             FeedPage p = new FeedPage(this, PLATFORMS[i], this);
+            if (!splashGone) p.setSplashHold(true);   // v17.73: 启动页期间只预加载
             pages[i] = p;
             p.setVisibility(i == cur ? View.VISIBLE : View.GONE);
             host.addView(p, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
