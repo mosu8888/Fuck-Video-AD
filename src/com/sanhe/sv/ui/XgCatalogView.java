@@ -1,0 +1,453 @@
+package com.sanhe.sv.ui;
+
+import android.content.Context;
+import android.graphics.Color;
+import android.graphics.Outline;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.TextUtils;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.ViewOutlineProvider;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.AbsListView;
+import android.widget.AdapterView;
+import android.widget.BaseAdapter;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.GridView;
+import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+
+import com.sanhe.sv.model.Item;
+import com.sanhe.sv.net.Http;
+import com.sanhe.sv.net.XgApi;
+
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * 星光4K 片库浏览页：顶部搜索框 + 分类胶囊 + 双列封面网格，上滑滚动到底自动加载下一页。
+ * 只负责浏览选片；点击某部片交给回调由 FeedPage 做深度验流并进入全屏播放。
+ */
+public final class XgCatalogView extends FrameLayout {
+    public interface Callback {
+        void onPick(Item it);
+        void onResumeClip();
+    }
+
+    private static final String[][] CATS = {
+            {"全部", "0"}, {"电影", "1"}, {"电视剧", "2"}, {"动漫", "3"}, {"综艺", "4"}
+    };
+
+    private final Context ctx;
+    private final Callback cb;
+    private final XgApi api = new XgApi();
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final List<Item> items = new ArrayList<Item>();
+    private final HashSet<String> seenIds = new HashSet<String>();
+    private final CatAdapter adapter;
+
+    private TextView statusTv;
+    private TextView continueBtn;
+    private TextView checkingTv;
+    private EditText searchInput;
+    private GridView grid;
+    private final List<TextView> catChips = new ArrayList<TextView>();
+
+    private int selectedType = 0;
+    private String keyword = "";
+    private int page = 1;
+    private boolean loading = false;
+    private boolean endReached = false;
+    private int loadGen = 0;
+    private boolean startedOnce = false;
+
+    public XgCatalogView(Context context, Callback callback) {
+        super(context);
+        this.ctx = context;
+        this.cb = callback;
+        setBackgroundColor(Color.rgb(12, 15, 23));
+        setClickable(true);
+        setFocusable(true);
+
+        LinearLayout root = new LinearLayout(context);
+        root.setOrientation(LinearLayout.VERTICAL);
+        addView(root, new FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+
+        LinearLayout header = new LinearLayout(context);
+        header.setOrientation(LinearLayout.VERTICAL);
+        header.setPadding(dp(12), dp(8), dp(12), dp(4));
+        root.addView(header, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+
+        // 标题行 + 「继续播放」按钮
+        LinearLayout titleRow = new LinearLayout(context);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        header.addView(titleRow, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+
+        TextView titleTv = new TextView(context);
+        titleTv.setText("星光4K");
+        titleTv.setTextSize(19f);
+        titleTv.setTextColor(0xFFFFC93C);
+        titleTv.setTypeface(null, android.graphics.Typeface.BOLD);
+        titleRow.addView(titleTv, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView hintTv = new TextView(context);
+        hintTv.setText("点封面播放 · 上滑浏览");
+        hintTv.setTextSize(11f);
+        hintTv.setTextColor(0xFF8E97AC);
+        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+        hlp.rightMargin = dp(6);
+        titleRow.addView(hintTv, hlp);
+
+        continueBtn = new TextView(context);
+        continueBtn.setText("继续播放");
+        continueBtn.setTextSize(12f);
+        continueBtn.setTextColor(0xFF161B26);
+        continueBtn.setTypeface(null, android.graphics.Typeface.BOLD);
+        continueBtn.setGravity(Gravity.CENTER);
+        continueBtn.setPadding(dp(10), dp(5), dp(10), dp(5));
+        continueBtn.setBackground(pill(0xFFFFC93C, 14));
+        continueBtn.setVisibility(GONE);
+        continueBtn.setOnClickListener(new OnClickListener() { @Override public void onClick(View v) { if (cb != null) cb.onResumeClip(); } });
+        titleRow.addView(continueBtn, new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
+
+        // 搜索框行
+        LinearLayout searchRow = new LinearLayout(context);
+        searchRow.setOrientation(LinearLayout.HORIZONTAL);
+        searchRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams srlp = new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+        srlp.topMargin = dp(8);
+        header.addView(searchRow, srlp);
+
+        searchInput = new EditText(context);
+        searchInput.setHint("搜索片名，如：流浪地球、阿凡达");
+        searchInput.setTextSize(14f);
+        searchInput.setTextColor(0xFFF2F4F8);
+        searchInput.setHintTextColor(0xFF7D8599);
+        searchInput.setSingleLine(true);
+        searchInput.setGravity(Gravity.CENTER_VERTICAL);
+        searchInput.setPadding(dp(12), 0, dp(12), 0);
+        searchInput.setBackground(pill(0xFF1B2232, 19));
+        searchInput.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+        searchInput.setOnEditorActionListener(new TextView.OnEditorActionListener() {
+            @Override public boolean onEditorAction(TextView v, int actionId, KeyEvent event) {
+                if (actionId == EditorInfo.IME_ACTION_SEARCH) { doSearch(); return true; }
+                return false;
+            }
+        });
+        searchRow.addView(searchInput, new LinearLayout.LayoutParams(0, dp(38), 1f));
+
+        TextView searchBtn = new TextView(context);
+        searchBtn.setText("搜索");
+        searchBtn.setTextSize(13.5f);
+        searchBtn.setTextColor(0xFF161B26);
+        searchBtn.setTypeface(null, android.graphics.Typeface.BOLD);
+        searchBtn.setGravity(Gravity.CENTER);
+        searchBtn.setBackground(pill(0xFFFFC93C, 19));
+        searchBtn.setOnClickListener(new OnClickListener() { @Override public void onClick(View v) { doSearch(); } });
+        LinearLayout.LayoutParams sblp = new LinearLayout.LayoutParams(dp(62), dp(38));
+        sblp.leftMargin = dp(8);
+        searchRow.addView(searchBtn, sblp);
+
+        // 分类胶囊横向滑条
+        HorizontalScrollView hs = new HorizontalScrollView(context);
+        hs.setHorizontalScrollBarEnabled(false);
+        LinearLayout.LayoutParams hslp = new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+        hslp.topMargin = dp(8);
+        header.addView(hs, hslp);
+
+        LinearLayout catRow = new LinearLayout(context);
+        catRow.setOrientation(LinearLayout.HORIZONTAL);
+        catRow.setGravity(Gravity.CENTER_VERTICAL);
+        hs.addView(catRow, new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
+        for (int i = 0; i < CATS.length; i++) {
+            final int t = Integer.parseInt(CATS[i][1]);
+            TextView chip = new TextView(context);
+            chip.setText(CATS[i][0]);
+            chip.setTextSize(12.5f);
+            chip.setGravity(Gravity.CENTER);
+            chip.setPadding(dp(13), dp(6), dp(13), dp(6));
+            chip.setTag(t);
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+            clp.rightMargin = dp(7);
+            chip.setLayoutParams(clp);
+            chip.setOnClickListener(new OnClickListener() { @Override public void onClick(View v) {
+                Integer tt = (Integer) v.getTag();
+                selectCategory(tt == null ? 0 : tt);
+            } });
+            catRow.addView(chip, clp);
+            catChips.add(chip);
+        }
+        refreshChips();
+
+        statusTv = new TextView(context);
+        statusTv.setTextSize(11.5f);
+        statusTv.setTextColor(0xFF9AA3B8);
+        statusTv.setSingleLine(true);
+        statusTv.setEllipsize(TextUtils.TruncateAt.END);
+        statusTv.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams stlp = new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, dp(24));
+        stlp.topMargin = dp(4);
+        header.addView(statusTv, stlp);
+        statusTv.setOnClickListener(new OnClickListener() { @Override public void onClick(View v) {
+            if (!loading) { if (endReached || items.isEmpty()) { page = 1; endReached = false; if (items.isEmpty()) startLoad(false); else loadMore(); } else loadMore(); }
+        } });
+
+        grid = new GridView(context);
+        grid.setNumColumns(2);
+        grid.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
+        grid.setHorizontalSpacing(dp(10));
+        grid.setVerticalSpacing(dp(10));
+        grid.setPadding(dp(12), dp(6), dp(12), 0);
+        grid.setClipToPadding(false);
+        grid.setSelector(new ColorDrawable(0x00000000));
+        grid.setScrollingCacheEnabled(false);
+        grid.setDrawSelectorOnTop(false);
+
+        View footer = new View(context);
+        footer.setLayoutParams(new AbsListView.LayoutParams(LayoutParams.MATCH_PARENT, dp(90)));
+        grid.addFooterView(footer);
+
+        adapter = new CatAdapter();
+        grid.setAdapter(adapter);
+        grid.setOnItemClickListener(new AdapterView.OnItemClickListener() {
+            @Override public void onItemClick(AdapterView<?> parent, View view, int position, long id) {
+                if (position < 0 || position >= items.size()) return;
+                Item it = items.get(position);
+                if (cb != null && it != null) cb.onPick(it);
+            }
+        });
+        grid.setOnScrollListener(new AbsListView.OnScrollListener() {
+            @Override public void onScrollStateChanged(AbsListView view, int scrollState) {}
+            @Override public void onScroll(AbsListView view, int firstVisibleItem, int visibleItemCount, int totalItemCount) {
+                if (totalItemCount <= 0 || loading || endReached) return;
+                if (firstVisibleItem + visibleItemCount >= totalItemCount - 4) loadMore();
+            }
+        });
+        root.addView(grid, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f));
+
+        // 检测线路居中提示（盖在网格上）
+        checkingTv = new TextView(context);
+        checkingTv.setText("正在检测可用线路…");
+        checkingTv.setTextColor(0xFFFFFFFF);
+        checkingTv.setTextSize(14f);
+        checkingTv.setGravity(Gravity.CENTER);
+        checkingTv.setPadding(dp(20), dp(12), dp(20), dp(12));
+        checkingTv.setBackground(pill(0xE61B2232, 22));
+        FrameLayout.LayoutParams clp = new FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER);
+        addView(checkingTv, clp);
+        checkingTv.setVisibility(GONE);
+    }
+
+    private int dp(float v) { return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics()); }
+
+    private GradientDrawable pill(int color, float radiusDp) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(color);
+        g.setCornerRadius(dp(radiusDp));
+        return g;
+    }
+
+    public void setTopInset(int topInsetPx) {
+        setPadding(0, topInsetPx > 0 ? topInsetPx : dp(8), 0, 0);
+    }
+
+    public void setContinueVisible(boolean vis) {
+        if (continueBtn != null) continueBtn.setVisibility(vis ? VISIBLE : GONE);
+    }
+
+    public void showChecking(boolean show) {
+        if (checkingTv != null) checkingTv.setVisibility(show ? VISIBLE : GONE);
+    }
+
+    public void onPageShown() {
+        if (!startedOnce && items.isEmpty()) {
+            startedOnce = true;
+            startLoad(false);
+        } else if (items.isEmpty() && !loading) {
+            startLoad(false);
+        }
+    }
+
+    private void doSearch() {
+        InputMethodManager imm = (InputMethodManager) ctx.getSystemService(Context.INPUT_METHOD_SERVICE);
+        if (imm != null) try { imm.hideSoftInputFromWindow(searchInput.getWindowToken(), 0); } catch (Throwable ignored) {}
+        keyword = searchInput.getText() == null ? "" : searchInput.getText().toString().trim();
+        startLoad(true);
+    }
+
+    private void selectCategory(int typeId) {
+        if (selectedType == typeId && keyword.isEmpty()) return;
+        selectedType = typeId;
+        keyword = "";
+        if (searchInput != null) searchInput.setText("");
+        refreshChips();
+        startLoad(true);
+    }
+
+    private void refreshChips() {
+        for (TextView chip : catChips) {
+            Integer t = (Integer) chip.getTag();
+            boolean sel = t != null && t == selectedType;
+            chip.setBackground(pill(sel ? 0xFFFFC93C : 0xFF1C2333, 15));
+            chip.setTextColor(sel ? 0xFF161B26 : 0xFFD5DAE6);
+            chip.setTypeface(null, sel ? android.graphics.Typeface.BOLD : android.graphics.Typeface.NORMAL);
+        }
+    }
+
+    private void startLoad(boolean clearFirst) {
+        final int gen = ++loadGen;   // 自增代次作废所有旧任务
+        loading = true;
+        endReached = false;
+        page = 1;
+        if (clearFirst) {
+            items.clear();
+            seenIds.clear();
+            adapter.notifyDataSetChanged();
+        }
+        statusTv.setText(keyword.isEmpty() ? "正在加载片库…" : ("正在搜索「" + keyword + "」…"));
+        final int t = selectedType;
+        final String kw = keyword;
+        new Thread(new Runnable() { @Override public void run() {
+            final List<Item> batch = api.browse(1, t, kw);
+            main.post(new Runnable() { @Override public void run() {
+                if (gen != loadGen) return;
+                loading = false;
+                append(batch);
+                adapter.notifyDataSetChanged();
+                updateStatus();
+                if (grid.getChildCount() > 0) grid.setSelection(0);
+                if (!endReached && page == 1) loadMore();   // 预取第 2 页让首屏更满
+            } });
+        } }, "xg-cat-1").start();
+    }
+
+    private void loadMore() {
+        if (loading || endReached) return;
+        loading = true;
+        final int next = page + 1;
+        final int gen = loadGen;
+        statusTv.setText("加载下一页…");
+        final int t = selectedType;
+        final String kw = keyword;
+        new Thread(new Runnable() { @Override public void run() {
+            final List<Item> batch = api.browse(next, t, kw);
+            main.post(new Runnable() { @Override public void run() {
+                if (gen != loadGen) return;
+                loading = false;
+                int added = append(batch);
+                adapter.notifyDataSetChanged();
+                if (added > 0) page = next; else endReached = true;
+                if (batch == null || batch.isEmpty()) endReached = true;
+                updateStatus();
+            } });
+        } }, "xg-cat-more").start();
+    }
+
+    private int append(List<Item> batch) {
+        if (batch == null) return 0;
+        int n = 0;
+        for (Item it : batch) {
+            if (it == null || it.id == null) continue;
+            String k = it.key();
+            if (seenIds.contains(k)) continue;
+            seenIds.add(k);
+            items.add(it);
+            n++;
+        }
+        return n;
+    }
+
+    private void updateStatus() {
+        if (items.isEmpty()) {
+            statusTv.setText(keyword.isEmpty() ? "暂时没拿到片库，点这里重试" : ("没有找到「" + keyword + "」相关的直链影片，点这里重试"));
+        } else if (endReached) {
+            statusTv.setText("共 " + items.size() + " 部 · 已显示全部" + (keyword.isEmpty() ? "" : ("（搜索：" + keyword + "）")));
+        } else {
+            statusTv.setText("共 " + items.size() + " 部 · 上滑加载更多" + (keyword.isEmpty() ? "" : ("（搜索：" + keyword + "）")));
+        }
+    }
+
+    private static final class Holder {
+        ImageView iv;
+        TextView tvTitle;
+        TextView tvSub;
+    }
+
+    private final class CatAdapter extends BaseAdapter {
+        private final GradientDrawable placeholder = pill(0xFF222B3E, 8);
+        private final Map<String, String> coverHeaders = Http.map("User-Agent", XgApi.UA);
+
+        @Override public int getCount() { return items.size(); }
+        @Override public Object getItem(int position) { return items.get(position); }
+        @Override public long getItemId(int position) { return items.get(position).id.hashCode(); }
+
+        @Override public View getView(int position, View convertView, ViewGroup parent) {
+            Holder h;
+            if (convertView == null) {
+                LinearLayout card = new LinearLayout(ctx);
+                card.setOrientation(LinearLayout.VERTICAL);
+                card.setBackground(pill(0xFF171C28, 14));
+                card.setClipToOutline(true);
+                card.setOutlineProvider(new ViewOutlineProvider() {
+                    @Override public void getOutline(View view, Outline outline) {
+                        outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dp(14));
+                    }
+                });
+
+                h = new Holder();
+                FrameLayout posterBox = new FrameLayout(ctx) {
+                    @Override protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+                        int w = MeasureSpec.getSize(widthMeasureSpec);
+                        int hgt = (int) (w * 1.42f);
+                        super.onMeasure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(hgt, MeasureSpec.EXACTLY));
+                    }
+                };
+                h.iv = new ImageView(ctx);
+                h.iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                posterBox.addView(h.iv, new FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+                card.addView(posterBox, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+
+                h.tvTitle = new TextView(ctx);
+                h.tvTitle.setTextSize(13.5f);
+                h.tvTitle.setTextColor(0xFFF2F4F8);
+                h.tvTitle.setSingleLine(true);
+                h.tvTitle.setEllipsize(TextUtils.TruncateAt.END);
+                h.tvTitle.setTypeface(null, android.graphics.Typeface.BOLD);
+                h.tvTitle.setPadding(dp(9), dp(7), dp(9), 0);
+                card.addView(h.tvTitle, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+
+                h.tvSub = new TextView(ctx);
+                h.tvSub.setTextSize(11f);
+                h.tvSub.setTextColor(0xFFFFC93C);
+                h.tvSub.setSingleLine(true);
+                h.tvSub.setEllipsize(TextUtils.TruncateAt.END);
+                h.tvSub.setPadding(dp(9), dp(2), dp(9), dp(9));
+                card.addView(h.tvSub, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+
+                card.setTag(h);
+                convertView = card;
+            } else {
+                h = (Holder) convertView.getTag();
+            }
+            Item it = items.get(position);
+            h.tvTitle.setText(it.title == null ? "" : it.title);
+            h.tvSub.setText(it.badge == null ? "" : it.badge);
+            h.iv.setImageDrawable(null);
+            try { ImageLoader.load(it.coverUrl, h.iv, coverHeaders, placeholder); } catch (Throwable ignored) {}
+            return convertView;
+        }
+    }
+}

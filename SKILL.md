@@ -298,6 +298,12 @@ ote。
 - **播放链路适配**：纯 m3u8 在线播 —— `Prefetcher.disabled` 加入 `xg4k`（避免把 m3u8 文本当 mp4 预取/回环播放）；`videoHeaders()` 用桌面 UA + `https://xkykmovie.com/` Referer（实测分片裸 UA 也能 200/206）；`videoMgr.verbatim = true` 且不计入 `markWatched`/`isWatched`/`pruneWatchedAhead`（片池小，避免被已看过滤清空）；到底 `mgr.ended` 时用 `retryFeed()` 调 `mgr.reset()` 重洗片池；下载点击提示暂不支持 m3u8 下载，博主主页点击提示无主页。
 - **版本号规则更新**：用户要求「每次版本号 +0.001」是相对当前版本加，例如 `17.6 → 17.601`、本次 `17.79 → 17.791`，versionCode 仍 +1。
 
+### v17.792 星光4K改为片库网格 + 修复播放失败
+
+- **播放失败根因（实网复现）**：① `videoHeaders()` 带了 `Referer: https://xkykmovie.com/`，部分 CDN（如 `setup.ffzy-ting.com`）对该 Referer 拒连超时，去掉 Referer 仅 UA 即恢复 200/206；② v17.791 只验了 master m3u8（96B），没验内层 variant 和 `.ts` 分片，且纳入了 `:999` 端口的 AES-128 加密流。
+- **改为片库浏览**：`ui/XgCatalogView.java`（顶部标题 + 搜索框 `wd=` + 分类胶囊 `t=` + 双列海报封面网格 `GridView`，滚到底自动加载下一页，点卡片回调 `FeedPage.playXgFromCatalog`）。搜索和分类都是服务端参数（`?ac=list&pg=N&t=T&wd=KW`，注意 `wd` 里空格把 `URLEncoder` 的 `+` 换成 `%20`）。列表阶段不做慢速验流，封面标题秒出。
+- **点开深度验流**：`XgApi.resolvePlayable` 在外层 m3u8 → 第一个 variant m3u8 → 首个视频分片（`Range: bytes=0-1023`，只读前 512B 就 `disconnect()`，不 close 输入流避免排空大分片）逐层实测；先找非 AES-128 流，再退回允许 AES-128（加密流同时验 `enc.key` 可取到 16B）。全程只带 `User-Agent` 不带 `Referer`。`videoHeaders()` 与 `coverHeaders()` 对 `xg4k` 也只发 UA。
+- **播放态与片库切换**：在 `FeedPage` 里用 `xgCatalog`（盖在最上层，`MainActivity` 底栏图标在其上方仍可随时切源）+ `xgBackBtn`（右上角「‹ 返回片库」）。`MainActivity.onBackPressed()` 先问 `pages[cur].onHostBackPressed()`。队列 `mgr.items` 只放选中这一条、`mgr.ended = true` 且 `xg4k` 的 `src` 返回空列表，禁止自动拉未验流片源。`isFirstScreenReady()` 对 `xg4k` 恒 true（不卡启动页）。播放失败/超时错误页点击返回片库（`giveUpClip` 分支），不再连环跳片；看完循环播放。回到片库后右上角有「继续播放」接着上次进度。
 ## 8. 用户沟通偏好
 
 - 中文、短句、直接说结论和下一步；不要客套和长篇报告。

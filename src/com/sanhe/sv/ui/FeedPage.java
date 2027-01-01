@@ -247,6 +247,10 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     private final HashMap<String, Integer> urlRetries = new HashMap<>();
     private boolean refreshing = false;                        // a link refresh for showingKey is in flight
     private int resumeMs = 0;                                  // position the next setSource should start from
+    private com.sanhe.sv.ui.XgCatalogView xgCatalog;
+    private TextView xgBackBtn;
+    private boolean xgCatalogShowing = true;
+    private volatile boolean xgPicking = false;
     private int lastPosMs = 0;                                 // last playback position reported by the ticker
     private int skipGuard = 0;
     private final HashMap<String, Integer> resumeByKey = new HashMap<>();   // v5.0: 剪贴板插入后，回到上一条时接着上次的进度
@@ -471,9 +475,8 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             final com.sanhe.sv.net.XApi api = new com.sanhe.sv.net.XApi();
             src = new FeedManager.Source() { @Override public List<Item> rawBatch() throws Exception { return api.feed(); } };
         } else if ("xg4k".equals(platform)) {
-            // v17.791: 星光4K —— xkykmovie MacCMS 公开接口，取直链 m3u8（push:// 网盘链接跳过），入队前已验流
-            final com.sanhe.sv.net.XgApi api = new com.sanhe.sv.net.XgApi();
-            src = new FeedManager.Source() { @Override public List<Item> rawBatch() throws Exception { return api.feed(); } };
+            // v17.792: 星光4K 改为片库网格选片（XgCatalogView），底层 FeedManager 不自动拉随机片源，只播用户在片库挑中的那条
+            src = new FeedManager.Source() { @Override public List<Item> rawBatch() throws Exception { return new ArrayList<Item>(); } };
         } else {
             src = new FeedManager.Source() { @Override public List<Item> rawBatch() throws Exception {
                 throw new Exception("这个平台暂未接入");
@@ -520,7 +523,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             if ("dy".equals(platform)) DouyinApi.upgradeLegacy(seed);
             seedKey = seed.key();
             mgr.seed(seed);
-        } else if (customSrc == null && !profileMode && !"dylive".equals(platform) && !"kslive".equals(platform) && !"bvlive".equals(platform)) {
+        } else if (customSrc == null && !profileMode && !"dylive".equals(platform) && !"kslive".equals(platform) && !"bvlive".equals(platform) && !"xg4k".equals(platform)) {
             // v5.3: 冷启动先把上次那条 + 起播地址塞进队列（不等网络）。onShow 时直接 bind/setSource，
             // 启动页还在时播放器就开始 prepare；列表接口在后台跑完再把后面的队列补上。
             try {
@@ -533,6 +536,134 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
                 }
             } catch (Throwable ignored) {}
         }
+
+        if ("xg4k".equals(platform) && !profileMode) {
+            xgCatalogShowing = true;
+            xgCatalog = new com.sanhe.sv.ui.XgCatalogView(getContext(), new com.sanhe.sv.ui.XgCatalogView.Callback() {
+                @Override public void onPick(Item it) { playXgFromCatalog(it); }
+                @Override public void onResumeClip() { resumeXgClip(); }
+            });
+            xgCatalog.setTopInset(dp(24));
+
+            xgBackBtn = new TextView(getContext());
+            xgBackBtn.setText("‹ 返回片库");
+            xgBackBtn.setTextSize(13f);
+            xgBackBtn.setTextColor(0xFFFFFFFF);
+            xgBackBtn.setGravity(Gravity.CENTER);
+            xgBackBtn.setPadding(dp(11), dp(7), dp(11), dp(7));
+            GradientDrawable bbg = new GradientDrawable();
+            bbg.setColor(0xAA1B2232);
+            bbg.setCornerRadius(dp(16));
+            bbg.setStroke(Math.max(1, dp(1)), 0x44FFFFFF);
+            xgBackBtn.setBackground(bbg);
+            xgBackBtn.setOnClickListener(new OnClickListener() { @Override public void onClick(View v) { returnToCatalog(null); } });
+            LayoutParams blp = new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.END);
+            blp.topMargin = dp(8); blp.rightMargin = dp(12);
+            addView(xgBackBtn, blp);
+            xgBackBtn.setVisibility(GONE);
+
+            addView(xgCatalog, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+            xgCatalog.bringToFront();
+            xgCatalog.onPageShown();
+        }
+    }
+
+    // ---------------- 星光4K 片库模式（v17.792） ----------------
+    private boolean isXgCatalogShowing() { return "xg4k".equals(platform) && xgCatalogShowing && xgCatalog != null; }
+
+    private void updateXgUi() {
+        if (!"xg4k".equals(platform)) return;
+        if (xgCatalog != null) {
+            xgCatalog.setVisibility(isXgCatalogShowing() ? VISIBLE : GONE);
+            if (isXgCatalogShowing()) xgCatalog.bringToFront();
+        }
+        if (xgBackBtn != null) {
+            boolean showBack = !isXgCatalogShowing() && !uiHidden && visible;
+            xgBackBtn.setVisibility(showBack ? VISIBLE : GONE);
+            if (showBack) xgBackBtn.bringToFront();
+        }
+        if (isXgCatalogShowing() && host != null) { host.onLoadingState(false); host.onPausedState(false); }
+    }
+
+    private void playXgFromCatalog(final Item it) {
+        if (it == null || xgPicking) return;
+        xgPicking = true;
+        if (xgCatalog != null) xgCatalog.showChecking(true);
+        new Thread(new Runnable() { @Override public void run() {
+            final String ok = com.sanhe.sv.net.XgApi.resolvePlayable(it);
+            main.post(new Runnable() { @Override public void run() {
+                xgPicking = false;
+                if (xgCatalog != null) xgCatalog.showChecking(false);
+                if (ok == null || ok.isEmpty()) {
+                    toast("这部暂时没测到能用的线路，换一部试试");
+                    return;
+                }
+                it.playUrl = ok;
+                startXgPlayback(it);
+            } });
+        } }, "xg-verify-pick").start();
+    }
+
+    private void startXgPlayback(Item it) {
+        if (mgr == null || it == null) return;
+        xgCatalogShowing = false;
+        badKeys.remove(it.key());
+        try { urlRetries.remove(it.key()); } catch (Throwable ignored) {}
+        resumeMs = 0; lastPosMs = 0;
+        userPaused = false; refreshing = false; videoError = false; frameShown = false; buffering = false;
+        lastPlayerError = "";
+        synchronized (mgr) {
+            mgr.items.clear();
+            mgr.items.add(it);
+            mgr.index = 0; mgr.maxIndex = 0;
+            mgr.loading = false; mgr.error = null; mgr.errorNeedLogin = false; mgr.ended = true;
+        }
+        showingKey = null;
+        stateBox.setVisibility(GONE);
+        if (xgCatalog != null) xgCatalog.setContinueVisible(true);
+        updateXgUi();
+        render();
+        armWatchdog();
+        updateLoadingBadge();
+        updateXgUi();
+    }
+
+    private void returnToCatalog(String msg) {
+        if (!"xg4k".equals(platform) || xgCatalog == null) return;
+        if (msg != null && !msg.isEmpty()) toast(msg);
+        xgCatalogShowing = true;
+        userPaused = true;
+        cancelLoadTimeout();
+        cancelWatchdog();
+        cancelReadyRace();
+        clearPreviewHint();
+        try { video.pause(); } catch (Throwable ignored) {}
+        xgCatalog.setVisibility(VISIBLE);
+        xgCatalog.onPageShown();
+        xgCatalog.setContinueVisible(mgr != null && mgr.current() != null && showingKey != null);
+        stateBox.setVisibility(GONE);
+        updateXgUi();
+        updateLoadingBadge();
+        updatePauseUi();
+    }
+
+    private void resumeXgClip() {
+        if (mgr == null || mgr.current() == null || showingKey == null) { toast("还没有正在看的影片"); return; }
+        xgCatalogShowing = false;
+        userPaused = false;
+        updateXgUi();
+        updatePauseUi();
+        try { video.play(); } catch (Throwable ignored) {}
+        updateLoadingBadge();
+        armWatchdog();
+    }
+
+    public boolean onHostBackPressed() {
+        if ("xg4k".equals(platform) && xgCatalog != null && !xgCatalogShowing) {
+            returnToCatalog(null);
+            return true;
+        }
+        return false;
     }
 
     private int dp(float v) { return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics()); }
@@ -556,6 +687,12 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
 
     /** Show the spinner badge whenever the current clip is not on screen yet (loading / buffering) or the list is loading. */
     private void updateLoadingBadge() {
+        if (isXgCatalogShowing()) {
+            if (loadBadge != null) loadBadge.setVisibility(GONE);
+            if (loadHint != null) loadHint.setVisibility(GONE);
+            if (host != null) host.onLoadingState(false);
+            return;
+        }
         if (loadBadge == null) return;
         boolean show;
         if (mgr.current() == null) show = mgr.error == null && !mgr.ended && !(mobileBlocked || mobileAsking);   // loading the first batch
@@ -935,6 +1072,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
                 main.post(new Runnable() { @Override public void run() { if (!landscapeNow) updateReflection(false); applyLayout(); } });   // v8.1: 尺寸出来了才知道是不是横屏视频 -> 刷新「切换横屏」按钮显隐
             }
             @Override public void onCompletion() {
+                if ("xg4k".equals(platform)) { try { video.setLooping(true); } catch (Throwable ignored) {} return; }
                 try { com.sanhe.sv.diag.Diag.log("Auto", "completion auto=" + autoSwipe + " live=" + liveMode + " vis=" + visible + " key=" + showingKey); } catch (Throwable ignored) {}
                 if (!liveMode) {
                     final String doneKey = showingKey;
@@ -1319,7 +1457,8 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         content.addView(stateBox, slp);
         stateBox.setOnClickListener(new OnClickListener() { @Override public void onClick(View v) {
             if (liveFailKey != null) { retryLive(); return; }   // v6.2: 直播失败页 = 点一下重试
-            if (mobileBlocked && NetState.isMobile(getContext())) { askMobile(); return; }   // v4.9: ask again
+            if (mobileBlocked && NetState.isMobile(getContext())) { askMobile(); return; }
+            if ("xg4k".equals(platform)) { returnToCatalog(null); return; }   // v4.9: ask again
             if (mgr.error != null || mgr.ended) { retryFeed(); }
         }});
 
@@ -1481,6 +1620,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
 
     public void setInsets(int top, int bottom, int left, int right) {
         topInset = top; bottomInset = bottom; leftInset = left; rightInset = right;
+        if (xgCatalog != null) xgCatalog.setTopInset(topInset);
         applyLayout();
     }
 
@@ -2227,6 +2367,13 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
 
     // ---------------- lifecycle ----------------
     public void onShow() {
+        if (isXgCatalogShowing()) {
+            visible = true; userPaused = true; mobileBlocked = false; pausedByGate = false;
+            try { video.pause(); } catch (Throwable ignored) {}
+            if (xgCatalog != null) { xgCatalog.setVisibility(VISIBLE); xgCatalog.bringToFront(); xgCatalog.onPageShown(); }
+            updateXgUi(); updateLoadingBadge(); updatePauseUi(); notifyOrientation();
+            return;
+        }
         // v6.3: a manual pause survives a trip to another page / the background (it used to be silently forgotten)
         boolean keepPaused = bgUserPaused && mgr != null && mgr.current() != null && showingKey != null;
         visible = true;
@@ -2243,7 +2390,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             mgr.error = "复制小红书分享链接后回到这里自动解析播放";
         } else if (!mobileNoConsent) {
             setFeedHold(false);
-            mgr.start();
+            if (!"xg4k".equals(platform)) mgr.start();
             if (!profileMode && !"xg4k".equals(platform)) mgr.pruneWatchedAhead(store);
             mgr.ensurePrefetch();     // seeded replay (from 「我的」) has no batch yet: line up the next 3 right away
         }
@@ -2294,6 +2441,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
 
     /** v3.2: re-push spinner / pause state to the host (called after a tab switch and by the host's safety tick). */
     public void syncHostIndicators() {
+        updateXgUi();
         if (!visible) return;
         updateLoadingBadge();
         updatePauseUi();
@@ -2301,6 +2449,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
 
     /** v3.4 splash: true once the first clip is on screen, or the feed failed / ran out (nothing more to wait for). */
     public boolean isFirstScreenReady() {
+        if ("xg4k".equals(platform)) return true;
         if (mgr == null) return false;
         if (NetState.isMobile(getContext()) && !mobileOk) return true;   // v5.0: the cellular question is on screen — leave the launch screen
         return (mgr.current() != null && (frameShown || videoError)) || mgr.error != null || mgr.ended;
@@ -2362,7 +2511,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         autoSwipe = !autoSwipe;
         getContext().getSharedPreferences("ui", Context.MODE_PRIVATE).edit().putBoolean("auto_swipe", autoSwipe).apply();
         if (autoIcon != null) autoIcon.setActive(autoSwipe);
-        video.setLooping(!liveMode && !autoSwipe);
+        video.setLooping(!liveMode && (!autoSwipe || "xg4k".equals(platform)));
     }
 
     private boolean uiHidden = false;
@@ -2830,6 +2979,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     }
 
     private void render() {
+        if (isXgCatalogShowing()) { updateXgUi(); return; }
         Item it = mgr.current();
         if (it == null) {
             showingKey = null;
@@ -2920,7 +3070,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             updatePauseUi();
             bind(it, false);   // v17.68: render 已先把 showingKey 改成新条，bind 里不能再用它判断同条
         }
-        if (!playingCached && !frameShown) startReadyRace(it); else cancelReadyRace();
+        if (!"xg4k".equals(platform) && !playingCached && !frameShown) startReadyRace(it); else cancelReadyRace();
         refreshMoreText();
     }
 
@@ -2980,6 +3130,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
 
     /** Tries to give the clip a fresh link. Returns true when a refresh is running (or already was). */
     private boolean tryRefresh(final String key) {
+        if ("xg4k".equals(platform)) return false;
         if (key == null || !key.equals(showingKey)) return false;
         if (refreshing) { armWatchdog(); return true; }
         Integer used = urlRetries.get(key);
@@ -3036,6 +3187,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
 
     /** No fresh link could be had: drop the clip and glide on to the next one. */
     private void giveUpClip(final String key) {
+        if ("xg4k".equals(platform) && !isXgCatalogShowing()) { returnToCatalog("当前线路播放失败，已返回片库"); return; }
         if (showingKey == null || !key.equals(showingKey)) return;
         try { com.sanhe.sv.diag.Diag.dlog(platform, "play", "giveUpClip key=" + key + " live=" + liveMode + " lastErr=" + lastPlayerError + " -> skip to next"); } catch (Throwable ignored) {}
         resumeMs = 0; lastPosMs = 0;
@@ -3112,7 +3264,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         if ("wb".equals(platform)) return com.sanhe.sv.net.Http.map("User-Agent", com.sanhe.sv.net.WeiboApi.UA, "Referer", com.sanhe.sv.net.WeiboApi.REFERER);
         if ("x".equals(platform)) return com.sanhe.sv.net.Http.map("User-Agent", com.sanhe.sv.net.XApi.UA, "Referer", com.sanhe.sv.net.XApi.REFERER);
         if ("tx".equals(platform)) return com.sanhe.sv.net.Http.map("User-Agent", com.sanhe.sv.net.TxApi.UA, "Referer", com.sanhe.sv.net.TxApi.REFERER);
-        if ("xg4k".equals(platform)) return com.sanhe.sv.net.Http.map("User-Agent", com.sanhe.sv.net.XgApi.UA, "Referer", com.sanhe.sv.net.XgApi.REFERER);
+        if ("xg4k".equals(platform)) return com.sanhe.sv.net.Http.map("User-Agent", com.sanhe.sv.net.XgApi.UA);
         if ("wx".equals(platform)) return com.sanhe.sv.net.Http.map("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36", "Referer", "https://channels.weixin.qq.com/");
         return null;
     }
@@ -3154,7 +3306,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         if ("wb".equals(platform)) return com.sanhe.sv.net.Http.map("User-Agent", com.sanhe.sv.net.WeiboApi.UA, "Referer", com.sanhe.sv.net.WeiboApi.REFERER);
         if ("x".equals(platform)) return com.sanhe.sv.net.Http.map("User-Agent", com.sanhe.sv.net.XApi.UA, "Referer", com.sanhe.sv.net.XApi.REFERER);
         if ("tx".equals(platform)) return com.sanhe.sv.net.Http.map("User-Agent", com.sanhe.sv.net.TxApi.UA, "Referer", com.sanhe.sv.net.TxApi.REFERER);
-        if ("xg4k".equals(platform)) return com.sanhe.sv.net.Http.map("User-Agent", com.sanhe.sv.net.XgApi.UA, "Referer", com.sanhe.sv.net.XgApi.REFERER);
+        if ("xg4k".equals(platform)) return com.sanhe.sv.net.Http.map("User-Agent", com.sanhe.sv.net.XgApi.UA);
         return null;
     }
 
@@ -3620,7 +3772,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         // v3.5: the link we are about to hand to the player has expired (or is about to): ask for a fresh
         // one first instead of waiting for the 403 to come back as a playback error
         if (!playingCached && partial == null && !refreshing && MediaUrls.isStale(it)) {
-            video.setLooping(!liveMode && !autoSwipe);
+            video.setLooping(!liveMode && (!autoSwipe || "xg4k".equals(platform)));
             frameMask.setVisibility(VISIBLE);
             updateZoomUi();
             refreshPrefetch();
@@ -3639,7 +3791,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         } else {
             first = urlCandidates.isEmpty() ? it.playUrl : urlCandidates.get(0);
         }
-        video.setLooping(!liveMode && !autoSwipe);                // v3.3: live rooms stop at the end instead of looping a stale buffer
+        video.setLooping(!liveMode && (!autoSwipe || "xg4k".equals(platform)));                // v3.3: live rooms stop at the end instead of looping a stale buffer
         com.sanhe.sv.diag.Diag.log("Feed", "start " + it.platform + " key=" + showingKey + " cached=" + (cached != null) + " partial=" + (partial != null) + " live=" + liveMode);
         if (partial != null) { try { com.sanhe.sv.diag.Diag.dlog(platform, "play", "partial stream key=" + showingKey); } catch (Throwable ignored) {} }
         lastHandedUrl = first;
@@ -4515,6 +4667,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     /** 面板打开 -> 暂停当前视频（没在播 / 用户已经手动暂停 / 被流量守卫挡住时什么都不做）。 */
     public void hideAuthorRow() { if (authorRow != null) authorRow.setVisibility(GONE); }
     public void pauseForSourceMenu() {
+        if (isXgCatalogShowing()) { menuPausedByUs = false; return; }
         if (!visible || mgr == null || mgr.current() == null) return;
         if (userPaused || blocked() || videoError) return;
         boolean was = false;
@@ -4526,6 +4679,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
 
     /** 面板取消（关闭）-> 如果这次暂停是面板造成的，就接着播；用户自己按的暂停保持暂停。 */
     public void resumeAfterSourceMenu() {
+        if (isXgCatalogShowing()) { menuPausedByUs = false; return; }
         if (!menuPausedByUs) return;
         menuPausedByUs = false;
         if (!visible || userPaused || blocked() || needMobileConsent() || mgr == null || mgr.current() == null) {
@@ -4560,6 +4714,11 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
      * (author / search / dialog) also use the bottom-centre spot.
      */
     private void updatePauseUi() {
+        if (isXgCatalogShowing()) {
+            if (host != null) host.onPausedState(false);
+            if (playOverlay != null) playOverlay.setVisibility(GONE);
+            return;
+        }
         boolean paused = userPaused && mgr != null && mgr.current() != null;
         boolean hostSlot = host != null && host.showsLoadingInIconBar() && !landscapeNow;
         if (host != null) host.onPausedState(visible && paused && !landscapeNow);

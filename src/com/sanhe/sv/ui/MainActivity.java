@@ -1146,6 +1146,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
 
     @Override public void onBackPressed() {
         if (srcMenuOpen) { dismissSourceMenu(true); return; }
+        if (cur >= 0 && cur < pages.length && pages[cur] != null && pages[cur].onHostBackPressed()) return;
         super.onBackPressed();
     }
 
