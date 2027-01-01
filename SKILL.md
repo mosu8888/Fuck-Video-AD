@@ -6,7 +6,7 @@ description: 「上滑」安卓短视频聚合 App（仓库 mosu8888/Fuck-Video-
 # 上滑 App 开发接手手册（SKILL）
 
 > 仓库：https://github.com/mosu8888/Fuck-Video-AD （public，分支 `main`）
-> 包名：`com.sanhe.sv` ｜ 当前公开版本：**v17.5**（远程 versionCode 173；六个视频源：抖音/快手/B站/小红书/腾讯视频/微博；底栏当前源图标居中、点击打开视频源面板，清屏按钮在源图标右侧，分类按钮已删除并永久隐藏；自动滑与清屏记住开关；长按画面 2.5 倍速；抖音/小红书视频与图文优先无水印下载，B站优先 DASH 1080P 合成下载；剪贴板可解析抖音/快手/B站/小红书链接，图文全屏浏览；响度目标 -14 LUFS + 实时压缩器；Wi-Fi 预取提前 8 条、4 并行，大文件预取头部 8MB；在线日志走用户配置的 GitHub 私有仓库，`cookie_*` 永不上传；改完代码先出菜单问是否出包，代码等用户说上传再推并连 `skills/` 一起上传）｜ 最近远程提交：`67f9ead`（2027-01-01，Asia/Shanghai）
+> 包名：`com.sanhe.sv` ｜ 当前公开版本：**v17.601**（versionCode 176）（远程 versionCode 173；六个视频源：抖音/快手/B站/小红书/腾讯视频/微博；底栏当前源图标居中、点击打开视频源面板，清屏按钮在源图标右侧，分类按钮已删除并永久隐藏；自动滑与清屏记住开关；长按画面 2.5 倍速；抖音/小红书视频与图文优先无水印下载，B站优先 DASH 1080P 合成下载；剪贴板可解析抖音/快手/B站/小红书链接，图文全屏浏览；响度目标 -14 LUFS + 实时压缩器；Wi-Fi 预取提前 8 条、4 并行，大文件预取头部 8MB；在线日志走用户配置的 GitHub 私有仓库，`cookie_*` 永不上传；改完代码先出菜单问是否出包，代码等用户说上传再推并连 `skills/` 一起上传）｜ 最近远程提交：`67f9ead`（2027-01-01，Asia/Shanghai）
 > 本文件是项目的「长期记忆」：需求口径以这里为准，改代码前先核对「用户偏好与界面规格」和「不要做的事」。
 
 ---
@@ -276,6 +276,17 @@ ote。
 - 直接 `new JSONObject(body)` 会抛异常 → `resolvePlay` 返回 null → 界面表现为「没拿到视频」。
 - 修复：`net/TxApi.stripQZ()` 剥掉前缀/分号后再解析。
 - 会员内容 `preview` 字段给出试看秒数（如 30 / 180），`td` 是整片时长；`preview > 0 && preview < td - 1` 判为试看片段，界面提示并自动下滑。非会员短片 `preview == td`（如 38/38）不算试看。
+
+### v17.601 修复集（用户反馈）
+
+- **腾讯广告过滤**：`TxApi.collect` 里带 `ad_action`/`ad_title`/`advertiser_name`/`ad_type`/`advertiser_url`/`third_click_urls` 的卡片全部丢弃；`ad_list` 整块跳过；`pc_carousel` 只取 `children_list.list`（正常内容），不再整卡丢。另加 `looksLikeAd()` 标题关键词兔底（打金/传奇/元宝/爆率/千倍/手游 等）。
+- **B 站下载 403**：`DashMux.fetch` 补上 `Cookie`（`BiliApi.fullCookie()`）+ `Origin` + `Accept-Language` + `Accept-Encoding: identity`；`Downloader.saveBiliBest` 与 `Prefetcher.fetchBiliDash` 调用时传 Cookie（旧签名保留兼容）。
+- **小红书图标**：`Cookies.SHOW_XHS = false`（底栏图标不显示）；分享链接解析 `ClipLink` 不受该开关影响，粘贴链接照常解析。
+- **点赞/垃圾气泡**：`FeedPage` 里 `showLikeToastAboveIcon("赞啦")` 与 `showLikeToastAboveIcon("不推荐")` 两处调用去掉。
+- **抖音「播着播着从头播」**：
+  - 根因：`startReadyRace` 竞速会扫描后面 6 条已缓存条目并直接 `mgr.index = best` 跳过去，再回来时 `bind()` 把 `lastPosMs`/`resumeMs` 清 0 → 从头播。
+  - 修：竞速改为只能跳紧邻下一条；已经播超 1 秒（`lastPosMs>1000` 或 `video.getPositionMs()>1000`）就取消竞速；`bind()` 开头判断是否同一条重新 bind，是则保留 `keepPos` 不清零。
+- **版本号规则**：用户要求以后每次发版版本号 **+0.001**（`17.6 → 17.601`），versionCode 仍 +1。
 
 ## 8. 用户沟通偏好
 

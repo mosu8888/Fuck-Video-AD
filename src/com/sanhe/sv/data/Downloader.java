@@ -249,9 +249,9 @@ public final class Downloader {
             File vf = File.createTempFile("bili_v_", ".mp4", ctx.getCacheDir());
             File af = File.createTempFile("bili_a_", ".m4a", ctx.getCacheDir());
             try {
-                int vCode = DashMux.fetchAny(hi.videoUrls, vf, com.sanhe.sv.net.BiliApi.UA, com.sanhe.sv.net.BiliApi.REFERER);
+                int vCode = DashMux.fetchAny(hi.videoUrls, vf, com.sanhe.sv.net.BiliApi.UA, com.sanhe.sv.net.BiliApi.REFERER, com.sanhe.sv.net.BiliApi.fullCookie());
                 if (vCode != 200) { cb.onError("高清视频轨下载失败 HTTP " + vCode); return true; }
-                int aCode = DashMux.fetchAny(hi.audioUrls, af, com.sanhe.sv.net.BiliApi.UA, com.sanhe.sv.net.BiliApi.REFERER);
+                int aCode = DashMux.fetchAny(hi.audioUrls, af, com.sanhe.sv.net.BiliApi.UA, com.sanhe.sv.net.BiliApi.REFERER, com.sanhe.sv.net.BiliApi.fullCookie());
                 if (aCode != 200) { cb.onError("音频轨下载失败 HTTP " + aCode); return true; }
                 File muxed = new File(ctx.getCacheDir(), "bili_mux_" + System.currentTimeMillis() + ".mp4");
                 boolean ok = DashMux.mux(vf, af, muxed);

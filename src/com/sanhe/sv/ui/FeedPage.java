@@ -2691,10 +2691,15 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         raceTick = new Runnable() { @Override public void run() {
             if (!raceActive || raceTick != this) return;
             if (!visible || userPaused || dragging || animating || frameShown || showingKey == null || !showingKey.equals(raceKey)) { cancelReadyRace(); return; }
+            // v17.7: 已经开始播了（哪怕首帧回调没来得及置位）就绝不再把当前这条换掉；
+            // 以前只看 frameShown，首帧没置位时豚巴竞赛跳到前面已缓存的条目，用户看到的就是「播着播着突然从头播」。
+            if (lastPosMs > 1000 || video != null && video.getPositionMs() > 1000) { cancelReadyRace(); return; }
             long waited = android.os.SystemClock.uptimeMillis() - raceStartAt;
             int idx = mgr.index;
             int best = -1;
-            for (int i = idx + 1; i <= idx + RACE_MAX_ITEMS && i < mgr.items.size(); i++) {
+            // v17.7: 只能跳到紧邻的下一条（不再跳过中间几条去找已缓存的），
+            // 否则用户刚看到的条目会被抽走，再回来时从 0 重播。
+            for (int i = idx + 1; i <= idx + 1 && i < mgr.items.size(); i++) {
                 Item a = mgr.items.get(i);
                 if (a == null) continue;
                 if (prefetcher.completed(a) != null && !FeedManager.isWatched(store, a)) { best = i; break; }
@@ -3488,12 +3493,16 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
 
     private void bind(final Item it) {
         com.sanhe.sv.diag.Diag.boot("bind " + it.platform);
+        // v17.7: 同一条重新 bind（网络切换、后台切回、竞速归位等）时不清掉当前进度，
+        // 否则会从 0 重播（表现就是「播着播着突然从头播」）。
+        boolean sameClip = it != null && it.key() != null && it.key().equals(showingKey);
+        int keepPos = sameClip ? (lastPosMs > 0 ? lastPosMs : (video != null ? video.getPositionMs() : 0)) : 0;
         // v4.7: every new clip starts from 0. A drag-to-seek earlier set CropVideoView.startPosMs (and the
         // pending resume position); without clearing them the next clip's player seeked to the old spot
         // and the bar kept the dragged percentage. Reset all of it here, before anything is handed to the player.
-        resumeMs = 0; lastPosMs = 0;
+        resumeMs = sameClip ? keepPos : 0; lastPosMs = sameClip ? keepPos : 0;
         scrubActive = false; scrubPct = 0; scrubStartPct = 0; scrubDurMs = 0;
-        if (video != null) video.setStartPositionMs(0);
+        if (video != null) video.setStartPositionMs(sameClip ? keepPos : 0);   // v17.7: 同条保留进度
         // v2.5: whatever is actually put on screen goes into the persistent watched ledger
         // v3.2: live rooms never enter the watched ledger (they are ephemeral, not short videos)
         if (!liveMode) FeedManager.markWatched(store, it);
@@ -3580,10 +3589,13 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         playingCached = cached != null;
         lastPath = cached != null ? "local-file" : (partial != null ? "loopback" : "remote");
         tierTimeouts = 0;   // v8.3
-        resumeMs = 0; lastPosMs = 0;
+        // v17.7: 同一条重新 bind 时保留进度（见方法开头的 keepPos）
+        resumeMs = sameClip ? keepPos : 0;
+        lastPosMs = sameClip ? keepPos : 0;
         {
             Integer saved = resumeByKey.remove(it.key());
             if (saved != null && saved > 0) { resumeMs = saved; lastPosMs = saved; video.setStartPositionMs(saved); }
+            else if (sameClip && keepPos > 0) { resumeMs = keepPos; lastPosMs = keepPos; video.setStartPositionMs(keepPos); }
         }
         // v4.9: on mobile data nothing is handed to the player (and no link is refreshed) before the viewer taps 是
         if (needMobileConsent()) { mobileHoldAtStart = true; holdForMobile(); return; }
@@ -3655,6 +3667,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         if (visible && !userPaused && !blocked()) video.play();
         updateLoadingBadge();
     }
+
 
     /**
      * v5.0: 剪贴板链接插入。正在播（已出首帧）时：当前这条保留为「上一条」（并记住进度），
@@ -4634,7 +4647,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         if (liked) {
             popIcon(likeIcon, likeIcon.getParent() instanceof View ? (View) likeIcon.getParent() : likeIcon, 1.45f);
             burstFrom(likeIcon, true);
-            showLikeToastAboveIcon("赞啦");   // v7.8: 用户要求「赞啦」显示在点赞图标的正上方（应用内小气泡，不再用系统 Toast）
+                    // v17.7: 点赞不再弹气泡
         } else {
             View cell = likeIcon.getParent() instanceof View ? (View) likeIcon.getParent() : likeIcon;
             cell.animate().cancel(); cell.setScaleX(1f); cell.setScaleY(1f);
@@ -4649,7 +4662,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         likeIcon.setActive(false);
         popIcon(dislikeIcon, dislikeIcon.getParent() instanceof View ? (View) dislikeIcon.getParent() : dislikeIcon, 1.5f);
         burstFrom(dislikeIcon, false);
-        showLikeToastAboveIcon("不推荐");   // v7.8: 用户要求「垃圾」提示改成「不推荐」，和「赞啦」一样显示在点赞图标正上方
+                    // v17.7: 点垃圾不再弹气泡
         main.postDelayed(new Runnable() { @Override public void run() {
             if (mgr.current() == it) goNext();
         }}, 320);

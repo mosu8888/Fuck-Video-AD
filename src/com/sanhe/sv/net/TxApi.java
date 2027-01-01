@@ -113,13 +113,25 @@ public final class TxApi {
         }
         if (!(node instanceof JSONObject)) return;
         JSONObject o = (JSONObject) node;
-        // 广告卡片直接跳过
         String type = o.optString("type", "");
-        if (type.startsWith("pc_carousel") || o.has("ad_action") || o.has("ad_title") || o.has("advertiser_name")) return;
         JSONObject p = o.optJSONObject("params");
+        // v17.7: 广告过滤 —— 带广告字段的卡片一律跳过（页游/手游广告，如「打金传奇」）
+        if (o.has("ad_action") || o.has("ad_title") || o.has("advertiser_name")) return;
+        if (p != null && (p.has("ad_action") || p.has("ad_title") || p.has("advertiser_name")
+                || p.has("ad_type") || p.has("advertiser_url") || p.has("third_click_urls"))) return;
+        // v17.7: pc_carousel 整卡不要，但里面 children_list.list 里是正常内容，要递归继续找；
+        // ad_list 是广告列表，整块丢掉。
+        if (type.startsWith("pc_carousel")) {
+            JSONObject ch = o.optJSONObject("children_list");
+            if (ch != null) {
+                Object list = ch.opt("list");
+                if (list != null) collect(list, out);
+            }
+            return;
+        }
         if (p != null) {
             String vid = p.optString("vid", "");
-            if (!vid.isEmpty() && !vid.startsWith("ad_")) {
+            if (!vid.isEmpty() && !vid.startsWith("ad_") && !looksLikeAd(p)) {
                 addItem(p, out);
             }
         }
@@ -128,9 +140,24 @@ public final class TxApi {
         while (it.hasNext()) {
             String k = it.next();
             if ("params".equals(k)) continue;
+            if ("ad_list".equals(k)) continue;        // v17.7: 明确的广告列表
             Object v = o.opt(k);
             if (v instanceof JSONObject || v instanceof JSONArray) collect(v, out);
         }
+    }
+
+    /** v17.7: 标题看出是页游/引流广告的，直接丢掉（有些卡片不带 ad 字段但内容是广告）。 */
+    private static boolean looksLikeAd(JSONObject p) {
+        String t = p.optString("title", "");
+        if (t.isEmpty()) t = p.optString("mz_title", "");
+        if (t.isEmpty()) t = p.optString("title_pc", "");
+        if (t.isEmpty()) t = p.optString("card_title", "");
+        if (t.isEmpty()) return false;
+        String[] bad = {"\u6253\u91d1", "\u4f20\u5947", "\u5143\u5b9d", "\u7206\u7387", "\u6ef4\u6c34",
+                "\u5b98\u670d", "\u767e\u500d", "\u5343\u500d", "\u5168\u5c4f", "\u81ea\u52a8\u56de\u6536",
+                "\u624b\u6e38", "\u6e38\u620f", "\u4e0a\u7ebf", "\u653b\u57ce", "\u795e\u88c5"};
+        for (String b : bad) if (t.contains(b)) return true;
+        return false;
     }
 
     private void addItem(JSONObject p, List<Item> out) {

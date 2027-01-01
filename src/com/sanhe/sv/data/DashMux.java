@@ -24,8 +24,8 @@ import java.util.List;
 public final class DashMux {
     private DashMux() {}
 
-    /** 下载一条轨到 file，返回 HTTP 状态（200 成功）。 */
-    public static int fetch(String url, File file, String ua, String referer) throws IOException {
+    /** v17.7: 带 Cookie 的下载（B站 CDN 校验 Referer + Cookie，缺 Cookie 会 403）。 */
+    public static int fetch(String url, File file, String ua, String referer, String cookie) throws IOException {
         HttpURLConnection c = null;
         try {
             c = (HttpURLConnection) new URL(url).openConnection();
@@ -35,6 +35,10 @@ public final class DashMux {
             c.setRequestProperty("User-Agent", ua);
             c.setRequestProperty("Referer", referer);
             c.setRequestProperty("Accept", "*/*");
+            c.setRequestProperty("Origin", "https://www.bilibili.com");
+            c.setRequestProperty("Accept-Language", "zh-CN,zh;q=0.9");
+            c.setRequestProperty("Accept-Encoding", "identity");
+            if (cookie != null && !cookie.isEmpty()) c.setRequestProperty("Cookie", cookie);
             int code = c.getResponseCode();
             if (code != 200) { c.disconnect(); return code; }
             InputStream in = c.getInputStream();
@@ -55,13 +59,18 @@ public final class DashMux {
     }
 
     /** 依次试 urls（备用线路），成功返回 200。 */
-    public static int fetchAny(List<String> urls, File file, String ua, String referer) throws IOException {
+    public static int fetchAny(List<String> urls, File file, String ua, String referer, String cookie) throws IOException {
         int last = -1;
         for (String u : urls) {
-            try { last = fetch(u, file, ua, referer); } catch (IOException e) { last = -1; continue; }
+            try { last = fetch(u, file, ua, referer, cookie); } catch (IOException e) { last = -1; continue; }
             if (last == 200 && file.length() > 0) return 200;
         }
         return last;
+    }
+
+    /** 兼容旧签名（不带 Cookie）。 */
+    public static int fetchAny(List<String> urls, File file, String ua, String referer) throws IOException {
+        return fetchAny(urls, file, ua, referer, null);
     }
 
     /** 把独立的视频轨与音频轨合成一个 mp4。成功返回 true。 */

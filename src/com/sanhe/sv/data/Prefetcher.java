@@ -415,9 +415,9 @@ public final class Prefetcher {
             File af = new File(dir, name + ".a.part");
             try {
                 if (!dir.exists()) dir.mkdirs();
-                int vc = DashMux.fetchAny(hi.videoUrls, vf, com.sanhe.sv.net.BiliApi.UA, com.sanhe.sv.net.BiliApi.REFERER);
+                int vc = DashMux.fetchAny(hi.videoUrls, vf, com.sanhe.sv.net.BiliApi.UA, com.sanhe.sv.net.BiliApi.REFERER, com.sanhe.sv.net.BiliApi.fullCookie());
                 if (vc != 200) return false;
-                int ac = DashMux.fetchAny(hi.audioUrls, af, com.sanhe.sv.net.BiliApi.UA, com.sanhe.sv.net.BiliApi.REFERER);
+                int ac = DashMux.fetchAny(hi.audioUrls, af, com.sanhe.sv.net.BiliApi.UA, com.sanhe.sv.net.BiliApi.REFERER, com.sanhe.sv.net.BiliApi.fullCookie());
                 if (ac != 200) return false;
                 if (!DashMux.mux(vf, af, part)) { try { part.delete(); } catch (Exception ignored) {} return false; }
                 synchronized (lock) {
