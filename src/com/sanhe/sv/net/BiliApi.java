@@ -8,6 +8,7 @@ import org.json.JSONObject;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -206,6 +207,144 @@ public class BiliApi {
                 } catch (Throwable ignored) {}
             }});
         } catch (Throwable ignored) {}
+    }
+
+    // ===== v17.4: 最高清晰度 =====
+    // 游客态：platform=html5 只给到 720P 单文件（accept [64,16]）；
+    // platform=pc + fnval=4048 + fourk=1 + try_look=1 会返回 DASH，
+    // 视频轨可到 1080P（id 80，H.264 codecid=7），音频轨单独一条 AAC。
+    // 这里统一解析出一个「最高清」的结构：单文件流优先（能直接播/直接下），
+    // 没有单文件时才用 DASH 的视频轨 + 音频轨（按清晰度从高到低）。
+    public static final class Hi {
+        public String url = "";          // 可播的单文件 mp4 (progressive)
+        public String quality = "";      // "1080P" / "720P" ...
+        public int height = 0;
+        public final java.util.List<String> videoUrls = new ArrayList<String>(); // DASH 视频轨（最高清在前）
+        public final java.util.List<String> audioUrls = new ArrayList<String>(); // DASH 音频轨（最高码率在前）
+        public boolean dash() { return url == null || url.isEmpty(); }
+    }
+
+
+    /** 把 quality 数字（80/64/32/16）转成可读标签。 */
+    public static String qnLabel(int qn) {
+        switch (qn) {
+            case 127: case 126: case 125: case 120: return "4K";
+            case 116: case 112: return "1080P+";
+            case 80: return "1080P";
+            case 74: return "720P60";
+            case 64: return "720P";
+            case 32: return "480P";
+            case 16: return "360P";
+            default: return qn > 0 ? ("Q" + qn) : "";
+        }
+    }
+
+    /** 高清解析：先问 DASH（能拿到 1080P），再退回 durl 单文件。失败返回 null。 */
+    public static Hi hiQuality(String bvid, long cid) {
+        Hi hi = new Hi();
+        if (bvid == null || bvid.isEmpty() || cid <= 0) return null;
+        try {
+            Map<String, String> h = Http.map("User-Agent", UA, "Referer", REFERER);
+            String ck = fullCookie();
+            if (!ck.isEmpty()) h.put("Cookie", ck);
+            // 1) DASH：拿最高清视频轨 + 最佳音频轨
+            String u = "https://api.bilibili.com/x/player/playurl?bvid=" + bvid + "&cid=" + cid
+                    + "&qn=120&fnval=4048&fnver=0&fourk=1&platform=pc&high_quality=1&try_look=1";
+            Http.Resp r = Http.get(u, h);
+            JSONObject d = new JSONObject(r.body);
+            JSONObject data = d.optInt("code", -1) == 0 ? d.optJSONObject("data") : null;
+            if (data != null) {
+                JSONObject dash = data.optJSONObject("dash");
+                if (dash != null) {
+                    JSONArray vs = dash.optJSONArray("video");
+                    JSONArray as = dash.optJSONArray("audio");
+                    JSONObject bestV = null;
+                    int bestH = -1, bestBw = -1;
+                    if (vs != null) for (int i = 0; i < vs.length(); i++) {
+                        JSONObject v = vs.optJSONObject(i);
+                        if (v == null) continue;
+                        int codecid = v.optInt("codecid", 0);
+                        int hgt = v.optInt("height", 0);
+                        int bw = v.optInt("bandwidth", 0);
+                        // 只要 H.264（Android MediaPlayer 兼容最好），没有 H.264 才退别的编码
+                        if (bestV == null) { bestV = v; bestH = hgt; bestBw = bw; }
+                        else {
+                            boolean better = hgt > bestH || (hgt == bestH && bw > bestBw);
+                            boolean isAvc = codecid == 7, bestAvc = bestV.optInt("codecid", 0) == 7;
+                            if (isAvc && !bestAvc) better = true;
+                            if (better) { bestV = v; bestH = hgt; bestBw = bw; }
+                        }
+                    }
+                    if (bestV != null) {
+                        String bu = bestV.optString("baseUrl", "");
+                        if (bu.isEmpty()) bu = bestV.optString("base_url", "");
+                        if (!bu.isEmpty()) hi.videoUrls.add(bu);
+                        JSONArray bk = bestV.optJSONArray("backupUrl");
+                        if (bk == null) bk = bestV.optJSONArray("backup_url");
+                        if (bk != null) for (int i = 0; i < bk.length(); i++) {
+                            String x = bk.optString(i, "");
+                            if (!x.isEmpty() && !hi.videoUrls.contains(x)) hi.videoUrls.add(x);
+                        }
+                        hi.height = bestH;
+                        hi.quality = qnLabel(bestH);
+                    }
+                    // 音频：取最高码率（id 30280 是高码率）
+                    JSONObject bestA = null;
+                    int bestABw = -1;
+                    if (as != null) for (int i = 0; i < as.length(); i++) {
+                        JSONObject a = as.optJSONObject(i);
+                        if (a == null) continue;
+                        int bw = a.optInt("bandwidth", 0);
+                        if (bestA == null || bw > bestABw) { bestA = a; bestABw = bw; }
+                    }
+                    if (bestA != null) {
+                        String au = bestA.optString("baseUrl", "");
+                        if (au.isEmpty()) au = bestA.optString("base_url", "");
+                        if (!au.isEmpty()) hi.audioUrls.add(au);
+                        JSONArray abk = bestA.optJSONArray("backupUrl");
+                        if (abk == null) abk = bestA.optJSONArray("backup_url");
+                        if (abk != null) for (int i = 0; i < abk.length(); i++) {
+                            String x = abk.optString(i, "");
+                            if (!x.isEmpty() && !hi.audioUrls.contains(x)) hi.audioUrls.add(x);
+                        }
+                    }
+                }
+            }
+            // 2) 单文件流（durl）：能直接播放 / 直接下载，清晰度上限通常 720P
+            String u2 = "https://api.bilibili.com/x/player/playurl?bvid=" + bvid + "&cid=" + cid
+                    + "&qn=120&fnval=1&fnver=0&fourk=1&platform=pc&high_quality=1&try_look=1";
+            Http.Resp r2 = Http.get(u2, h);
+            JSONObject d2 = new JSONObject(r2.body);
+            JSONObject data2 = d2.optInt("code", -1) == 0 ? d2.optJSONObject("data") : null;
+            JSONArray du = data2 == null ? null : data2.optJSONArray("durl");
+            if (du != null && du.length() > 0) {
+                JSONObject o = du.optJSONObject(0);
+                String main = o == null ? "" : o.optString("url", "");
+                if (!main.isEmpty()) {
+                    hi.url = main;
+                    int q = data2.optInt("quality", 0);
+                    String lab = qnLabel(q);
+                    if (lab.isEmpty() || lab.equals("Q" + q)) lab = "高清";
+                    // 单文件与 DASH 谁清晰度高就用谁做标签
+                    if (hi.height > 0) hi.quality = hi.quality;   // DASH 的更高
+                    else hi.quality = lab;
+                    // 记住备用线路
+                    JSONArray bk = o.optJSONArray("backup_url");
+                    if (bk != null && bk.length() > 0) {
+                        StringBuilder sb = new StringBuilder();
+                        for (int k = 0; k < bk.length(); k++) {
+                            String b = bk.optString(k, "");
+                            if (b == null || b.isEmpty()) continue;
+                            if (sb.length() > 0) sb.append("\n");
+                            sb.append(b);
+                        }
+                        if (sb.length() > 0) BACKUPS.put(bvid + ":" + cid, sb.toString());
+                    }
+                }
+            }
+            if (hi.url.isEmpty() && hi.videoUrls.isEmpty()) return null;
+            return hi;
+        } catch (Throwable t) { return null; }
     }
 
     /** Progressive mp4 (single durl, H.264/AAC, up to 720p). Returns null when unavailable. */

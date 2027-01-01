@@ -306,6 +306,8 @@ public final class Prefetcher {
         final String name = fileName(it);
         final File part = new File(dir, name + ".part");
         final File out = new File(dir, name);
+        // v17.4: B站走 DASH 最高清（1080P 视频轨 + 音频轨合成一个 mp4），合成成功再做本地缓存
+        if ("bv".equals(it.platform) && fetchBiliDash(it, name, out, part, myGen, tStart)) return true;
         // v3.5: never download from an expired link — refresh it on this worker thread first
         if (MediaUrls.isStale(it)) {
             if (!UrlRefresh.fresh(it)) return false;
@@ -384,6 +386,44 @@ public final class Prefetcher {
         part.delete();
         LocalStream.markFailed(dir, name);
         return false;
+    }
+
+    /** v17.4: 合成 B站 DASH 1080P 到缓存文件。成功（或已处理）返回 true。 */
+    private boolean fetchBiliDash(Item it, String name, File out, File part, int myGen, long tStart) {
+        try {
+            long cid = 0;
+            try { cid = Long.parseLong(it.extra == null ? "" : it.extra.trim()); } catch (Throwable ignored) {}
+            if (cid <= 0) cid = com.sanhe.sv.net.BiliApi.cidOf(it.id);
+            if (cid <= 0) return false;
+            com.sanhe.sv.net.BiliApi.Hi hi = com.sanhe.sv.net.BiliApi.hiQuality(it.id, cid);
+            if (hi == null || hi.videoUrls.isEmpty() || hi.audioUrls.isEmpty()) return false;
+            File vf = new File(dir, name + ".v.part");
+            File af = new File(dir, name + ".a.part");
+            try {
+                if (!dir.exists()) dir.mkdirs();
+                int vc = DashMux.fetchAny(hi.videoUrls, vf, com.sanhe.sv.net.BiliApi.UA, com.sanhe.sv.net.BiliApi.REFERER);
+                if (vc != 200) return false;
+                int ac = DashMux.fetchAny(hi.audioUrls, af, com.sanhe.sv.net.BiliApi.UA, com.sanhe.sv.net.BiliApi.REFERER);
+                if (ac != 200) return false;
+                if (!DashMux.mux(vf, af, part)) { try { part.delete(); } catch (Exception ignored) {} return false; }
+                synchronized (lock) {
+                    if (!stillWanted(name, myGen)) { part.delete(); return false; }
+                    if (out.exists()) out.delete();
+                    if (!part.renameTo(out)) return false;
+                    LocalStream.markDone(dir, name);
+                }
+                trim();
+                try { com.sanhe.sv.diag.Diag.log("Prefetch", "ready " + it.platform + " key=" + it.key() + " bytes=" + out.length() + " hi=" + hi.quality + " tookMs=" + (android.os.SystemClock.uptimeMillis() - tStart)); } catch (Throwable ignored) {}
+                // 3) 把合成结果记到这个条目上（后续下载直接用这份高清，不再重复拉轨）
+                try { it.quality = hi.quality == null || hi.quality.isEmpty() ? "1080P" : hi.quality; it.lines = ""; } catch (Throwable ignored) {}
+                return true;
+            } finally {
+                try { vf.delete(); } catch (Exception ignored) {}
+                try { af.delete(); } catch (Exception ignored) {}
+            }
+        } catch (Throwable t) {
+            return false;
+        }
     }
 
     /** Safety net: if the cache dir ever grows past the cap, drop the oldest files (never the active download). */

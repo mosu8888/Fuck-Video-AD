@@ -425,7 +425,18 @@ public final class ClipLink {
             if (data == null) return null;
             long cid = data.optLong("cid", 0);
             if (cid <= 0) return null;
+            // v17.4: 剪贴板 B站链接 —— 播放走「带声音的单文件流」（最高 720P），
+            // 下载时由 Downloader 再取 DASH 1080P 合成；quality 记录能拿到的最高档便于展示
             String u = BiliApi.playUrl(bvid, cid);
+            int qHeight = 0;
+            try {
+                BiliApi.Hi hi = BiliApi.hiQuality(bvid, cid);
+                if (hi != null) {
+                    qHeight = hi.height;
+                    if (!hi.dash() && hi.url != null && !hi.url.isEmpty()) u = hi.url;
+                    if (u == null || u.isEmpty()) u = BiliApi.playUrl(bvid, cid);
+                }
+            } catch (Throwable ignored) {}
             if (u == null || u.isEmpty()) return null;
             Item it = new Item();
             it.platform = "bv";
@@ -447,6 +458,7 @@ public final class ClipLink {
             }
             it.extra = String.valueOf(cid);
             it.playUrl = u;
+            if (qHeight > 0) it.quality = BiliApi.qnLabel(qHeight);
             return it;
         } catch (Throwable t) { return null; }
     }

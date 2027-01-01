@@ -41,6 +41,11 @@ public final class UrlRefresh {
                 if (cid <= 0) return false;
                 BiliApi.invalidatePlayUrl(it.id);          // v4.9: force a fresh link, never the expired cached one
                 String u = BiliApi.playUrl(it.id, cid);
+                // v17.4: 刷新用「带声音的单文件流」（DASH 视频轨单放没声音，下载时才用 DASH 合成）
+                try {
+                    BiliApi.Hi hi = BiliApi.hiQuality(it.id, cid);
+                    if (hi != null && !hi.dash() && hi.url != null && !hi.url.isEmpty()) u = hi.url;
+                } catch (Throwable ignored) {}
                 if (u == null || u.isEmpty()) return false;
                 it.extra = String.valueOf(cid);
                 it.playUrl = u;

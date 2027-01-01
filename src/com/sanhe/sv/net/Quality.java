@@ -134,9 +134,10 @@ public final class Quality {
         if (urls.isEmpty() && it.playUrl != null && !it.playUrl.isEmpty()) urls.add(it.playUrl);
         if ("bv".equals(it.platform)) {
             // 主线路 + 每条备用 CDN 各算一条线路（同画质，只换线路）
+            String lab = (it.quality == null || it.quality.isEmpty()) ? "高清" : it.quality;
             for (int i = 0; i < urls.size(); i++) {
                 Line l = newLine(cnNum(i));
-                add(l, it.quality == null || it.quality.isEmpty() ? "高清" : it.quality, urls.get(i));
+                add(l, lab, urls.get(i));
                 if (!l.options.isEmpty()) out.add(l);
             }
             return out;

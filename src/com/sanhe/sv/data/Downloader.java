@@ -15,6 +15,7 @@ import com.sanhe.sv.net.KsApi;
 import com.sanhe.sv.net.MediaUrls;
 
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -191,16 +192,20 @@ public final class Downloader {
     }
 
     public static void download(final Context ctx, final Item it, final Cb cb) {
-        if (it == null || it.playUrl == null || it.playUrl.isEmpty()) { cb.onError("这个视频没有可下载的地址"); return; }
+        if (it == null) { cb.onError("这个视频没有可下载的地址"); return; }
         final String key = it.key();
+        final boolean bv = "bv".equals(it.platform);
+        if (!bv && (it.playUrl == null || it.playUrl.isEmpty())) { cb.onError("这个视频没有可下载的地址"); return; }
         synchronized (Downloader.class) {
             if (!BUSY.add(key)) { cb.onError("这个视频正在下载，请稍候"); return; }
         }
         final Context app = ctx.getApplicationContext();
         final String name = buildName(it);
-        final List<String> urls = MediaUrls.candidates(it);
         new Thread(new Runnable() { @Override public void run() {
             try {
+                // v17.4: B站下载走最高清（DASH 1080P 视频轨 + 音频轨合成一个 mp4，无水印）
+                if (bv && saveBiliBest(app, it, name, cb)) return;
+                final List<String> urls = MediaUrls.candidates(it);
                 if (Build.VERSION.SDK_INT >= 29) saveMediaStore(app, it, urls, name, cb);
                 else saveLegacy(app, it, urls, name, cb);
             } catch (Throwable t) {
@@ -209,6 +214,108 @@ public final class Downloader {
                 synchronized (Downloader.class) { BUSY.remove(key); }
             }
         } }, "dl-" + it.platform).start();
+    }
+
+    // ---------------- v17.4: B站最高清下载（DASH 视频+音频 合成 mp4） ----------------
+
+    /** 尝试用 B站最高清源下载；返回 true 表示已处理（成功走 cb.onDone，失败走 cb.onError）。 */
+    private static boolean saveBiliBest(final Context ctx, final Item it, final String name, final Cb cb) {
+        try {
+            long cid = 0;
+            try { cid = Long.parseLong(it.extra == null ? "" : it.extra.trim()); } catch (Throwable ignored) {}
+            if (cid <= 0) cid = com.sanhe.sv.net.BiliApi.cidOf(it.id);
+            if (cid <= 0) return false;
+            com.sanhe.sv.net.BiliApi.Hi hi = com.sanhe.sv.net.BiliApi.hiQuality(it.id, cid);
+            if (hi == null) return false;
+            // 1) 单文件流只在「没有 DASH 高清」时才直接下（单文件上限 720P）
+            if ((hi.videoUrls.isEmpty() || hi.audioUrls.isEmpty()) && hi.url != null && !hi.url.isEmpty()) {
+                List<String> urls = MediaUrls.candidates(it);
+                if (!urls.contains(hi.url)) urls.add(0, hi.url);
+                if (Build.VERSION.SDK_INT >= 29) saveMediaStore(ctx, it, urls, name, cb);
+                else saveLegacy(ctx, it, urls, name, cb);
+                return true;
+            }
+            // 2) DASH：视频轨 + 音频轨 -> 合成
+            if (hi.videoUrls.isEmpty() || hi.audioUrls.isEmpty()) {
+                if (hi.url != null && !hi.url.isEmpty()) {
+                    List<String> urls = MediaUrls.candidates(it);
+                    if (!urls.contains(hi.url)) urls.add(0, hi.url);
+                    if (Build.VERSION.SDK_INT >= 29) saveMediaStore(ctx, it, urls, name, cb);
+                    else saveLegacy(ctx, it, urls, name, cb);
+                    return true;
+                }
+                return false;
+            }
+            File vf = File.createTempFile("bili_v_", ".mp4", ctx.getCacheDir());
+            File af = File.createTempFile("bili_a_", ".m4a", ctx.getCacheDir());
+            try {
+                int vCode = DashMux.fetchAny(hi.videoUrls, vf, com.sanhe.sv.net.BiliApi.UA, com.sanhe.sv.net.BiliApi.REFERER);
+                if (vCode != 200) { cb.onError("高清视频轨下载失败 HTTP " + vCode); return true; }
+                int aCode = DashMux.fetchAny(hi.audioUrls, af, com.sanhe.sv.net.BiliApi.UA, com.sanhe.sv.net.BiliApi.REFERER);
+                if (aCode != 200) { cb.onError("音频轨下载失败 HTTP " + aCode); return true; }
+                File muxed = new File(ctx.getCacheDir(), "bili_mux_" + System.currentTimeMillis() + ".mp4");
+                boolean ok = DashMux.mux(vf, af, muxed);
+                if (!ok) { cb.onError("音视频合成失败"); return true; }
+                InputStream in = new FileInputStream(muxed);
+                try {
+                    if (Build.VERSION.SDK_INT >= 29) saveMediaStoreStream(ctx, in, name, cb);
+                    else saveLegacyStream(ctx, in, name, cb);
+                } finally { try { in.close(); } catch (Exception ignored) {} try { muxed.delete(); } catch (Exception ignored) {} }
+                return true;
+            } finally {
+                try { vf.delete(); } catch (Exception ignored) {}
+                try { af.delete(); } catch (Exception ignored) {}
+            }
+        } catch (Throwable t) {
+            cb.onError(friendly(t));
+            return true;
+        }
+    }
+
+    private static void saveMediaStoreStream(Context ctx, InputStream in, String name, Cb cb) throws Exception {
+        ContentResolver cr = ctx.getContentResolver();
+        ContentValues v = new ContentValues();
+        v.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
+        v.put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4");
+        v.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+        v.put(MediaStore.MediaColumns.IS_PENDING, 1);
+        Uri uri = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
+        if (uri == null) throw new IOException("无法在下载文件夹里创建文件");
+        try {
+            OutputStream out = cr.openOutputStream(uri);
+            if (out == null) throw new IOException("无法写入下载文件夹");
+            try { copy(in, out); } finally {
+                try { out.close(); } catch (Exception ignored) {}
+            }
+            ContentValues done = new ContentValues();
+            done.put(MediaStore.MediaColumns.IS_PENDING, 0);
+            cr.update(uri, done, null, null);
+        } catch (Exception e) {
+            try { cr.delete(uri, null, null); } catch (Exception ignored) {}
+            throw e;
+        }
+        cb.onDone(name, "手机「下载」文件夹");
+    }
+
+    private static void saveLegacyStream(Context ctx, InputStream in, String name, Cb cb) throws Exception {
+        File dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+        if (!dir.exists() && !dir.mkdirs()) throw new IOException("无法访问下载文件夹");
+        File f = new File(dir, name);
+        if (f.exists()) throw new IOException("同名文件已存在");
+        FileOutputStream out = null;
+        try {
+            out = new FileOutputStream(f);
+            copy(in, out);
+        } catch (Exception e) {
+            try { if (out != null) out.close(); } catch (Exception ignored) {}
+            out = null;
+            f.delete();
+            throw e;
+        } finally {
+            try { if (out != null) out.close(); } catch (Exception ignored) {}
+        }
+        try { MediaScannerConnection.scanFile(ctx, new String[]{f.getAbsolutePath()}, new String[]{"video/mp4"}, null); } catch (Exception ignored) {}
+        cb.onDone(name, "手机「下载」文件夹");
     }
 
     static String friendly(Throwable t) {
