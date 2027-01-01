@@ -118,6 +118,14 @@ public class MainActivity extends Activity implements FeedPage.Host {
         super.onCreate(b);
         com.sanhe.sv.diag.Diag.log("Main", "MainActivity.onCreate");
         com.sanhe.sv.diag.Diag.boot("MainActivity.onCreate");
+        // v17.1: 启动就把版本和生效的源列表写进日志，出包与源码对不上时一眼能看出
+        try {
+            String ver = "";
+            try { ver = getPackageManager().getPackageInfo(getPackageName(), 0).versionName
+                    + "/" + getPackageManager().getPackageInfo(getPackageName(), 0).versionCode; } catch (Throwable ignored) {}
+            com.sanhe.sv.diag.Diag.log("Main", "boot ver=" + ver + " sources=" + java.util.Arrays.toString(PLATFORMS)
+                    + " labels=" + java.util.Arrays.toString(LABELS) + " order=" + java.util.Arrays.toString(ORDER));
+        } catch (Throwable ignored) {}
         store = Store.get(this);
         // starts upright like before; a landscape clip may unlock sensor rotation later (see Orientation)
         setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
