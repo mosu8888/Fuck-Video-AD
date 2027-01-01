@@ -1,5 +1,6 @@
 package com.sanhe.sv.net;
 
+import com.sanhe.sv.diag.Diag;
 import com.sanhe.sv.model.Item;
 
 import org.json.JSONArray;
@@ -33,7 +34,8 @@ public final class ClipLink {
     private static final Pattern P_KS_ID = Pattern.compile("kuaishou\\.com/(?:short-video|fw/photo)/([A-Za-z0-9_\\-]{6,})");
     private static final Pattern P_KS_SHORT = Pattern.compile("https?://(?:v\\.kuaishou\\.com|v\\.m\\.chenzhongtech\\.com)/[A-Za-z0-9_\\-]+");
     // v16.5: 小红书分享链接。短链 xhslink.com/xxx，或长链 discovery/item/<id> / explore/<id>
-    private static final Pattern P_XHS_ID = Pattern.compile("xiaohongshu\\.com/(?:discovery/item|explore)/([0-9a-f]{24})");
+    // v16.6: 长链必须连 query 一起捕获（xsec_token 在 query 里）；之前 f.url 只有 host+path，token 丢了。
+    private static final Pattern P_XHS_ID = Pattern.compile("https?://(?:www\\.)?xiaohongshu\\.com/(?:discovery/item|explore)/([0-9a-f]{24})[^\\s]*");
     private static final Pattern P_XHS_SHORT = Pattern.compile("https?://xhslink\\.com/[A-Za-z0-9_\\-/]+");
 
     /** Finds the first supported video link in a piece of text; null when there is none. */
@@ -68,8 +70,27 @@ public final class ClipLink {
         if (f == null || f.platform == null || f.platform.isEmpty()) return null;
         try {
             String id = f.id == null ? "" : f.id;
+            String fullUrl = f.url == null ? "" : f.url;
+            if ("xhs".equals(f.platform)) {
+                // v16.6: 小红书必须用 Android UA 展开。桌面 UA 会被 302 到 /login，
+                // 而 login 的 redirectPath 里 id/token 是 percent 编码，detect 认不出来 → 之前一直 null。
+                if (id.isEmpty() || xhsToken(fullUrl).isEmpty()) {
+                    String fin = expand(fullUrl, 5, UA_XHS_ANDROID);
+                    Found g = detect(fin);
+                    if (g != null && "xhs".equals(g.platform)) {
+                        if (g.id != null && !g.id.isEmpty()) id = g.id;
+                        if (fin != null && !fin.isEmpty()) fullUrl = fin;
+                    }
+                }
+                if (id.isEmpty()) {
+                    Diag.log("Clip", "xhs resolve failed: no note id, url=" + clipUrl(fullUrl));
+                    return null;
+                }
+                Diag.log("Clip", "xhs expand -> idLen=" + id.length() + " hasToken=" + !xhsToken(fullUrl).isEmpty());
+                return resolveXhs(fullUrl, id);
+            }
             if (id.isEmpty()) {
-                String fin = expand(f.url, 4);
+                String fin = expand(f.url, 4, UA_DESKTOP);
                 Found g = detect(fin);
                 if (g != null && g.platform.equals(f.platform) && g.id != null && !g.id.isEmpty()) id = g.id;
             }
@@ -77,17 +98,31 @@ public final class ClipLink {
             if ("dy".equals(f.platform)) return resolveDy(id);
             if ("ks".equals(f.platform)) return resolveKs(id);
             if ("bv".equals(f.platform)) return resolveBv(id);
-            if ("xhs".equals(f.platform)) return resolveXhs(f.url, id);
         } catch (Throwable ignored) {}
         return null;
     }
 
+    /** From a share url, pulls xsec_token=... (kept as-is, still percent-encoded). */
+    private static String xhsToken(String url) {
+        if (url == null) return "";
+        Matcher mt = Pattern.compile("[?&]xsec_token=([^&#]+)").matcher(url);
+        return mt.find() ? mt.group(1) : "";
+    }
+
+    /** Short loggable form: no token, no query. */
+    private static String clipUrl(String url) {
+        if (url == null) return "";
+        int q = url.indexOf('?');
+        String u = q >= 0 ? url.substring(0, q) : url;
+        return u.length() > 120 ? u.substring(0, 120) : u;
+    }
+
     /** Follows a short link's redirects; returns the final absolute url (or the original when nothing moved). */
-    private static String expand(String url, int hops) {
+    private static String expand(String url, int hops, String ua) {
         String cur = url;
         for (int i = 0; i < hops; i++) {
             try {
-                Http.Resp r = Http.getNoRedirect(cur, Http.map("User-Agent", UA_DESKTOP, "Accept", "text/html,application/xhtml+xml,*/*"));
+                Http.Resp r = Http.getNoRedirect(cur, Http.map("User-Agent", ua, "Accept", "text/html,application/xhtml+xml,*/*"));
                 String next = "";
                 if (r.code >= 300 && r.code < 400) {
                     next = r.headers.get("location");
@@ -121,24 +156,23 @@ public final class ClipLink {
         try {
             if (shareUrl == null || shareUrl.isEmpty()) return null;
             // 分享链接里必须带 xsec_token，它是游客查看单条笔记的凭证
-            String tok = "";
-            Matcher mt = Pattern.compile("[?&]xsec_token=([^&#]+)").matcher(shareUrl);
-            if (mt.find()) tok = mt.group(1);
+            String tok = xhsToken(shareUrl);
             if (tok.isEmpty()) {
-                // 短链或长链里没带，再展开一次拿完整 302 目标
-                String fin = expand(shareUrl, 5);
-                Matcher mt2 = Pattern.compile("[?&]xsec_token=([^&#]+)").matcher(fin);
-                if (mt2.find()) tok = mt2.group(1);
+                // 短链或长链里没带，再展开一次拿完整 302 目标（必须 Android UA，否则被 302 到 /login）
+                String fin = expand(shareUrl, 5, UA_XHS_ANDROID);
+                tok = xhsToken(fin);
             }
+            Diag.log("Clip", "xhs fetch idLen=" + id.length() + " hasToken=" + !tok.isEmpty() + " url=" + clipUrl(shareUrl));
             String url = "https://www.xiaohongshu.com/discovery/item/" + id;
             if (!tok.isEmpty()) url += "?xsec_token=" + tok + "&xsec_source=app_share&type=video";
             Http.Resp r = Http.get(url, Http.map(
                     "User-Agent", UA_XHS_ANDROID,
                     "Accept", "text/html,application/xhtml+xml,*/*"));
+            Diag.log("Clip", "xhs http=" + r.code + " len=" + (r.body == null ? 0 : r.body.length()));
             if (r.code != 200 || r.body == null) return null;
             String body = r.body;
             int at = body.indexOf("__INITIAL_STATE__");
-            if (at < 0) return null;
+            if (at < 0) { Diag.log("Clip", "xhs no __INITIAL_STATE__"); return null; }
             int s = body.indexOf('{', at);
             if (s < 0) return null;
             String json = braceJson(body, s);
@@ -150,12 +184,24 @@ public final class ClipLink {
             // v16.5: 分享页的 state 顶层是 noteData（不是 note），路径 noteData.data.noteData
             JSONObject note = root.optJSONObject("noteData");
             if (note == null) note = root.optJSONObject("note");
-            if (note == null) return null;
+            if (note == null) { Diag.log("Clip", "xhs no noteData key, keys=" + root.length()); return null; }
             JSONObject nd = note.optJSONObject("data");
             if (nd != null) nd = nd.optJSONObject("noteData");
-            if (nd == null) return null;
-            return parseXhsNote(nd, id);
-        } catch (Throwable t) { return null; }
+            if (nd == null) { Diag.log("Clip", "xhs no data.noteData"); return null; }
+            Item it = parseXhsNote(nd, id);
+            if (it == null) {
+                Diag.log("Clip", "xhs note parse empty type=" + nd.optString("type", "?")
+                        + " imgs=" + (nd.optJSONArray("imageList") == null ? 0 : nd.optJSONArray("imageList").length()));
+            } else {
+                Diag.log("Clip", "xhs ok type=" + (it.isImageNote() ? "image" : "video")
+                        + " imgs=" + (it.images == null ? 0 : it.images.size())
+                        + " play=" + (it.playUrl != null && !it.playUrl.isEmpty()));
+            }
+            return it;
+        } catch (Throwable t) {
+            Diag.log("Clip", "xhs resolve threw " + t.getClass().getSimpleName() + ": " + t.getMessage());
+            return null;
+        }
     }
 
     /** Parses one XHS note object (video or image note) into an Item. */
