@@ -166,6 +166,23 @@ public final class TxApi {
         public String fn = "";
     }
 
+
+    /** v17.5: 剥掉腾讯接口的 "QZOutputJson=" 前缀与结尾分号，返回纯 JSON。 */
+    private static String stripQZ(String body) {
+        if (body == null) return "{}";
+        String t = body.trim();
+        if (t.startsWith("QZOutputJson=")) t = t.substring("QZOutputJson=".length());
+        else if (t.startsWith("json=")) t = t.substring(5);
+        t = t.trim();
+        while (t.endsWith(";")) t = t.substring(0, t.length() - 1).trim();
+        if (!t.startsWith("{")) {
+            int i = t.indexOf('{');
+            int k = t.lastIndexOf('}');
+            if (i >= 0 && k > i) t = t.substring(i, k + 1);
+        }
+        return t;
+    }
+
     /** 把 vid 解析成可播 mp4 直链（含 fn + fvkey）。失败返回 null。 */
     public static String resolve(String vid) {
         Play p = resolvePlay(vid);
@@ -178,9 +195,14 @@ public final class TxApi {
         try {
             Http.Resp r = Http.get(INFO + vid, Http.map("User-Agent", UA, "Referer", REFERER));
             if (r.code != 200) return null;
-            JSONObject j = new JSONObject(r.body);
+            // v17.5: 腾讯 getinfo 返回的是 "QZOutputJson={...};" —— 带 JS 变量前缀和结尾分号，
+            // 直接 new JSONObject(body) 会抛异常导致拿不到播放地址（界面表现为「没拿到视频」）。
+            JSONObject j = new JSONObject(stripQZ(r.body));
             JSONArray vi = j.optJSONObject("vl") == null ? null : j.optJSONObject("vl").optJSONArray("vi");
-            if (vi == null || vi.length() == 0) return null;
+            if (vi == null || vi.length() == 0) {
+                try { Diag.dlog("tx", "play", "no vi in getinfo body=" + com.sanhe.sv.diag.Diag.urlForLog(r.body == null ? "" : r.body.substring(0, Math.min(160, r.body.length())))); } catch (Throwable ignored) {}
+                return null;
+            }
             JSONObject v = vi.optJSONObject(0);
             if (v == null) return null;
             String fn = v.optString("fn", "");
@@ -193,6 +215,7 @@ public final class TxApi {
             if (base.isEmpty() || fn.isEmpty() || vkey.isEmpty()) return null;
             Play out = new Play();
             out.url = base + fn + "?vkey=" + vkey;
+            try { Diag.log("Tx", "resolve " + vid + " fn=" + fn + " base=" + (base.length() > 40 ? base.substring(0, 40) + "..." : base)); } catch (Throwable ignored) {}
             out.fn = fn;
             int pv = 0;
             try { pv = j.optInt("preview", 0); } catch (Throwable ignored) {}
