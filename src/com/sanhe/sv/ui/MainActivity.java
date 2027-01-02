@@ -250,7 +250,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
         xgBarIcon = new ImageView(this);
         xgBarIcon.setImageResource(R.drawable.ic_tab_pianku);
         xgBarIcon.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        xgBarIcon.setPadding(dp(3), dp(3), dp(3), dp(3));
+        xgBarIcon.setPadding(0, 0, 0, 0);   // 与清屏按钮一致 0 内边距，同为 46dp 显示避免大小不一致
         xgBarIcon.setContentDescription("片库");
         xgBarIcon.setClickable(true);
         xgBarIcon.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) {

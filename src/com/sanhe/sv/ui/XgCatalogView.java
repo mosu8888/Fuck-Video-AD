@@ -594,8 +594,8 @@ public final class XgCatalogView extends FrameLayout {
                 h.tvSub = new TextView(ctx);
                 h.tvSub.setTextSize(11f);
                 h.tvSub.setTextColor(0xFFFFC93C);
-                h.tvSub.setSingleLine(true);
-                h.tvSub.setEllipsize(TextUtils.TruncateAt.END);
+                h.tvSub.setSingleLine(false);
+                h.tvSub.setEllipsize(null);
                 h.tvSub.setPadding(dp(9), dp(2), dp(9), dp(9));
                 card.addView(h.tvSub, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
 
