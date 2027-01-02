@@ -556,13 +556,16 @@ public class MainActivity extends Activity implements FeedPage.Host {
         int vis = hide ? View.GONE : View.VISIBLE;
         if (clearCell.getVisibility() != vis) clearCell.setVisibility(vis);
         if (xgBarIcon != null) {
+            float bsc = (bottomIcons != null && bottomIcons.getScaleX() > 0.01f) ? bottomIcons.getScaleX() : 1f;
             int tyB = dp(13);
             int cxB = bottomIcons != null && bottomIcons.getWidth() > 0 ? bottomIcons.getWidth() / 2 : cxR;
             if (bottomIcons != null && bottomIcons.getHeight() > 0) {
                 int[] bl = new int[2];
                 bottomIcons.getLocationInWindow(bl);
-                tyB = (tyR + rl[1]) - bl[1];
-                cxB = (cxR + rl[0]) - bl[0];
+                float bcxWin = bl[0] + bottomIcons.getWidth() * bsc / 2f;
+                float bcyWin = bl[1] + bottomIcons.getHeight() * bsc / 2f;
+                tyB = Math.round(((tyR + rl[1]) - bcyWin) / bsc + bottomIcons.getHeight() / 2f);
+                cxB = Math.round(((cxR + rl[0]) - bcxWin) / bsc + bottomIcons.getWidth() / 2f);
             }
             FrameLayout.LayoutParams xlp = (FrameLayout.LayoutParams) xgBarIcon.getLayoutParams();
             int xwL = cxB - dp(60) - dp(23);
@@ -578,6 +581,10 @@ public class MainActivity extends Activity implements FeedPage.Host {
                 xgBarIcon.setTranslationX(0f);
                 xgBarIcon.setTranslationY(0f);
             }
+            // 反向补偿 bottomIcons 的整体缩放：片库图标在屏幕上与清屏同为 46dp 显示
+            float comp = 1f / bsc;
+            if (Math.abs(xgBarIcon.getScaleX() - comp) > 0.001f) xgBarIcon.setScaleX(comp);
+            if (Math.abs(xgBarIcon.getScaleY() - comp) > 0.001f) xgBarIcon.setScaleY(comp);
             if (xgBarIcon.getVisibility() != View.VISIBLE) xgBarIcon.setVisibility(View.VISIBLE);
         }
     }
