@@ -133,16 +133,6 @@ public class VideoReflectionView extends View {
         double fps = winUpdates / secs;
         long capAvg = winUpdates > 0 ? winCapMs / winUpdates : 0;
         long workAvg = winUpdates > 0 ? winWorkMs / winUpdates : 0;
-        try {
-            com.sanhe.sv.diag.Diag.dlog(logPlatform, "refl", "updates/s=" + String.format(java.util.Locale.US, "%.1f", fps)
-                    + " window=" + String.format(java.util.Locale.US, "%.1f", secs) + "s"
-                    + " framesSeen=" + winFrames + " updates=" + winUpdates + " skippedBusy=" + winSkips
-                    + " capAvgMs=" + capAvg + " workAvgMs=" + workAvg
-                    + " lastCapMs=" + lastCapMs + " lastWorkMs=" + lastWorkMs
-                    + " buf=" + capW + "px"
-                    + " topH=" + (gTop == null ? 0 : Math.round(gTop[3] - gTop[1]))
-                    + " botH=" + (gBot == null ? 0 : Math.round(gBot[3] - gBot[1])));
-        } catch (Throwable ignored) {}
         winStart = now; winFrames = 0; winSkips = 0; winUpdates = 0; winCapMs = 0; winWorkMs = 0;
     }
 

@@ -430,7 +430,6 @@ public final class Prefetcher {
                 if (!headOnly && len > 0 && total != len) throw new IOException("length mismatch " + total + "/" + len);
                 if (total <= 0) throw new IOException("empty");
                 if (headOnly) {
-                    try { com.sanhe.sv.diag.Diag.log("Prefetch", "head ready " + it.platform + " key=" + it.key() + " bytes=" + total + " of=" + len + " tookMs=" + (android.os.SystemClock.uptimeMillis() - tStart)); } catch (Throwable ignored) {}
                     return true;
                 }
                 synchronized (lock) {

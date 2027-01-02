@@ -45,6 +45,7 @@ public final class XgCatalogView extends FrameLayout {
         void onPick(Item it);
         void onResumeClip();
         void onSwitchLib();
+        void onExitToFeed();
     }
 
     private static final String[][] CATS = {
@@ -109,6 +110,19 @@ public final class XgCatalogView extends FrameLayout {
         titleRow.setOrientation(LinearLayout.HORIZONTAL);
         titleRow.setGravity(Gravity.CENTER_VERTICAL);
         header.addView(titleRow, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+
+        android.widget.FrameLayout topBackBox = new android.widget.FrameLayout(context);
+        topBackBox.setBackground(pill(0x33FFFFFF, 17));
+        topBackBox.setContentDescription("返回视频流");
+        topBackBox.setClickable(true);
+        topBackBox.setOnClickListener(new OnClickListener() { @Override public void onClick(View v) { if (cb != null) cb.onExitToFeed(); } });
+        android.widget.ImageView topBackIv = new android.widget.ImageView(context);
+        topBackIv.setImageResource(com.sanhe.sv.R.drawable.ic_back_chevron);
+        topBackIv.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
+        topBackBox.addView(topBackIv, new android.widget.FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER));
+        LinearLayout.LayoutParams tbbLp = new LinearLayout.LayoutParams(dp(34), dp(34));
+        tbbLp.rightMargin = dp(8);
+        titleRow.addView(topBackBox, tbbLp);
 
         titleTv = new TextView(context);
         titleTv.setText(source.name);

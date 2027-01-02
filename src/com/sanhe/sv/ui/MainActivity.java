@@ -637,6 +637,11 @@ private void positionClearCell(boolean land, int h) {
         boolean land = w > h;
         positionClearCell(land, h);
         if (isXgTabSelected() && bottomIcons != null) { bottomIcons.setVisibility(View.GONE); }
+        if (!isXgTabSelected() && !land && bottomIcons != null) {
+            bottomIcons.animate().cancel();
+            if (bottomIcons.getVisibility() != View.VISIBLE) bottomIcons.setVisibility(View.VISIBLE);
+            if (bottomIcons.getAlpha() < 0.99f) bottomIcons.setAlpha(1f);
+        }
         if (land == sideways) return;
         sideways = land;
         if (bottomIcons != null) {
@@ -1290,6 +1295,22 @@ private void positionClearCell(boolean land, int h) {
     /** v7.1: 收起动画（向下滑出 + 缩小 + 淡出），结束后移除并清掉背景模糊。
      *  v8.5: resumePlay=true 表示「取消」（点面板外 / 返回键）-> 把面板打开时暂停的视频接着播；false 表示确认切换 -> 丢掉暂停标记。 */
     /** 点底栏星光图标弹出：选择片库接口（星光4K + 巨量/暴风/量子等），点某项跳转到该接口的双列片库列表。 */
+    void exitXgToVideoFeed() {
+        try {
+            if (cur >= 0 && cur < pages.length && pages[cur] != null) {
+                if (pages[cur].isXgLandscapeNow()) pages[cur].exitLandscapeKeepPlaying();
+            }
+        } catch (Throwable ignored) {}
+        int di = dyTabIndex();
+        if (di >= 0 && di != cur) select(di);
+        updateBottomIcons();
+        animateIcons();
+        if (rootView != null) {
+            rootView.postDelayed(new Runnable() { @Override public void run() { updateBottomIcons(); } }, 350L);
+            rootView.postDelayed(new Runnable() { @Override public void run() { updateBottomIcons(); } }, 750L);
+        }
+    }
+
     void showXgLibMenu() {
         if (srcMenuOpen || rootView == null) return;
         final com.sanhe.sv.net.XgApi.Source[] libs = com.sanhe.sv.net.XgApi.SOURCES;
@@ -1448,22 +1469,22 @@ private void positionClearCell(boolean land, int h) {
         } }, 180L);
     }
 
-    @Override public void onBackPressed() {
+@Override public void onBackPressed() {
         if (weatherView != null) { hideWeather(); return; }
         if (srcMenuOpen) { dismissSourceMenu(true); return; }
-        boolean landNow = sideways || (cur >= 0 && cur < pages.length && pages[cur] != null && pages[cur].wantsLandscape());
-        if (landNow) {
-            boolean handled = false;
-            if (isXgTabSelected() && cur >= 0 && cur < pages.length && pages[cur] != null) handled = pages[cur].onHostBackPressed();
-            if (!handled && cur >= 0 && cur < pages.length && pages[cur] != null) pages[cur].exitLandscapeMode();
-            sideways = false;
+        FeedPage cp = (cur >= 0 && pages != null && cur < pages.length) ? pages[cur] : null;
+        boolean winLand = host != null && host.getWidth() > 0 && host.getHeight() > 0 && host.getWidth() > host.getHeight();
+        // 横屏播放时点击返回：切回竖屏继续播放当前影片（不回片库列表、不切视频流）
+        if (cp != null && (winLand || cp.isXgLandscapeNow())) {
+            cp.exitLandscapeKeepPlaying();
             updateBottomIcons();
             return;
         }
         if (isXgTabSelected()) {
-            if (cur >= 0 && cur < pages.length && pages[cur] != null && pages[cur].onHostBackPressed()) return;
+            // 竖屏播放片库时返回 -> 上一级片库列表；已在片库列表再返回 -> 视频流
+            if (cp != null && cp.onHostBackPressed()) return;
             int di = dyTabIndex();
-            if (di >= 0 && di != cur) { select(di); return; }
+            if (di >= 0 && di != cur) { select(di); updateBottomIcons(); return; }
         }
         super.onBackPressed();
     }
@@ -1507,7 +1528,6 @@ private void positionClearCell(boolean land, int h) {
             xgBarIcon.setScaleX(1f); xgBarIcon.setScaleY(1f);
         }
         if (splashGone) { if (bottomIcons != null) bottomIcons.bringToFront(); if (clearCell != null) clearCell.bringToFront(); }
-        try { com.sanhe.sv.diag.Diag.log("Main", "icons fixed: center=dy, left=xg4k, cur=" + cur + " pf=" + PLATFORMS[cur]); } catch (Throwable ignored) {}
         if (tabSpinner != null) { tabSpinner.setTranslationX(0f); tabSpinner.bringToFront(); }
         if (tabPaused != null) { tabPaused.setTranslationX(0f); tabPaused.bringToFront(); }
         positionClearCell(sideways, rootView != null ? rootView.getHeight() : 0);
@@ -1517,7 +1537,11 @@ private void positionClearCell(boolean land, int h) {
             if (tabSpinner != null) tabSpinner.setVisibility(View.GONE);
             if (tabPaused != null) tabPaused.setVisibility(View.GONE);
         } else {
-            if (bottomIcons != null && !sideways && bottomIcons.getVisibility() != View.VISIBLE) bottomIcons.setVisibility(View.VISIBLE);
+            if (bottomIcons != null && !sideways) {
+                bottomIcons.animate().cancel();
+                if (bottomIcons.getVisibility() != View.VISIBLE) bottomIcons.setVisibility(View.VISIBLE);
+                if (bottomIcons.getAlpha() < 0.99f) bottomIcons.setAlpha(1f);
+            }
         }
     }
 

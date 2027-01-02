@@ -549,6 +549,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
                 @Override public void onPick(Item it) { playXgFromCatalog(it); }
                 @Override public void onResumeClip() { resumeXgClip(); }
                 @Override public void onSwitchLib() { if (getContext() instanceof MainActivity) ((MainActivity) getContext()).showXgLibMenu(); }
+                @Override public void onExitToFeed() { if (getContext() instanceof MainActivity) ((MainActivity) getContext()).exitXgToVideoFeed(); }
             });
             xgCatalog.setTopInset(dp(24));
 
@@ -560,7 +561,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             bbg.setColor(0xB31A1A1E);
             bbg.setStroke(Math.max(1, dp(1)), 0x44FFFFFF);
             xgBackBtn.setBackground(bbg);
-            xgBackBtn.setOnClickListener(new OnClickListener() { @Override public void onClick(View v) { returnToCatalog(null); } });
+            xgBackBtn.setOnClickListener(new OnClickListener() { @Override public void onClick(View v) { if (isXgLandscapeNow()) exitLandscapeKeepPlaying(); else returnToCatalog(null); } });
             ImageView backIv = new ImageView(getContext());
             backIv.setImageResource(com.sanhe.sv.R.drawable.ic_back_chevron);
             backIv.setScaleType(ImageView.ScaleType.FIT_CENTER);
@@ -704,24 +705,11 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         cell.setOrientation(LinearLayout.VERTICAL);
         cell.setGravity(Gravity.CENTER_HORIZONTAL);
         cell.setPadding(dp(6), dp(4), dp(6), dp(4));
-        View ic = new View(getContext()) {
-            private final android.graphics.Paint p = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
-            @Override protected void onDraw(android.graphics.Canvas canvas) {
-                super.onDraw(canvas);
-                int w = getWidth(), h = getHeight();
-                if (w <= 0 || h <= 0) return;
-                float rowH = h / 4.2f;
-                float gap = (h - rowH * 3) / 2f;
-                for (int i = 0; i < 3; i++) {
-                    float top = gap + i * (rowH + gap);
-                    p.setColor(Color.WHITE);
-                    float r = rowH * 0.35f;
-                    canvas.drawRoundRect(dp(2), top, dp(2) + rowH * 0.7f, top + rowH, r, r, p);
-                    canvas.drawRoundRect(dp(6) + rowH * 0.4f, top + rowH * 0.28f, w - dp(3), top + rowH * 0.72f, r, r, p);
-                }
-            }
-        };
-        cell.addView(ic, new LinearLayout.LayoutParams(dp(COL_ICON_DP), dp(COL_ICON_DP)));
+        android.widget.ImageView ic = new android.widget.ImageView(getContext());
+        ic.setImageResource(com.sanhe.sv.R.drawable.ic_xg_episode);
+        ic.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
+        ic.setPadding(0, 0, 0, 0);
+        cell.addView(ic, new LinearLayout.LayoutParams(dp(34), dp(34)));
         TextView tv = new TextView(getContext());
         tv.setText("选集");
         tv.setTextColor(Color.WHITE);
@@ -750,7 +738,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         if (xgEpCell == null) return;
         Item it = mgr == null ? null : mgr.current();
         int count = (it != null && "xg4k".equals(it.platform)) ? com.sanhe.sv.net.XgApi.episodeCount(it.key()) : 0;
-        boolean show = isXgFullPlayMode() && count > 1 && !uiHidden && !landscapeNow && visible;
+        boolean show = isXgFullPlayMode() && count > 1 && !uiHidden && visible;
         int want = show ? VISIBLE : GONE;
         if (xgEpCell.getVisibility() != want) xgEpCell.setVisibility(want);
         if (autoCell != null && autoCell.getVisibility() != GONE && "xg4k".equals(platform)) autoCell.setVisibility(GONE);
@@ -1023,6 +1011,16 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
 
     public android.view.View leftBarView() { return leftBar; }
     public android.view.View rightFrameView() { return rightFrame; }
+
+    public boolean isXgLandscapeNow() {
+        if (manualLand || wantsLandscape()) return true;
+        return getWidth() > 0 && getHeight() > 0 && getWidth() > getHeight();
+    }
+
+    public void exitLandscapeKeepPlaying() {
+        exitLandscapeMode();
+        if (isXgFullPlayMode()) { updateXgUi(); updatePauseUi(); }
+    }
 
     public void exitLandscapeMode() {
         manualLand = false;
@@ -2319,6 +2317,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         updateLoadingBadge();
         updatePauseUi();
         updateProgressUi();
+            try { syncXgEpButton(); } catch (Throwable ignored) {}
     }
 
     /** On a landscape screen the five buttons have to fit in ~360dp of height: shrink icons, labels and gaps. */
@@ -3090,7 +3089,6 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         setFeedHold(false);
         boolean mobile = false;
         lastMobile = mobile;
-        try { com.sanhe.sv.diag.Diag.dlog(platform, "net", "gate mobile=" + mobile + " mobileOk=" + mobileOk + " asking=" + mobileAsking + " blocked=" + mobileBlocked + " pausedByGate=" + pausedByGate + " holdAtStart=" + mobileHoldAtStart + " cur=" + (mgr != null && mgr.current() != null)); } catch (Throwable ignored) {}
         if (!mobile) {
             boolean heldStart = mobileHoldAtStart;
             boolean was = mobileBlocked || mobileAsking || pausedByGate;
