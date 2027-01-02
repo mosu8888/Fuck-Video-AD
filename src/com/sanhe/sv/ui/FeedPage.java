@@ -629,6 +629,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         }
         showingKey = null;
         stateBox.setVisibility(GONE);
+        libLog("play start key=" + it.key() + " title=" + (it.title == null ? "" : it.title) + " eps=" + com.sanhe.sv.net.XgApi.episodeCount(it.key()) + " url=" + libU(it.playUrl));
         if (xgCatalog != null) xgCatalog.setContinueVisible(true);
         updateXgUi();
         render();
@@ -666,6 +667,9 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         updateLoadingBadge();
         armWatchdog();
     }
+
+    private void libLog(String s) { try { com.sanhe.sv.diag.Diag.log("Lib", s); } catch (Throwable ignored) {} }
+    private String libU(String u) { try { return com.sanhe.sv.diag.Diag.urlForLog(u); } catch (Throwable t) { return u == null ? "" : u; } }
 
     private boolean isXgFullPlayMode() { return "xg4k".equals(platform) && xgCatalog != null && !xgCatalogShowing; }
 
@@ -854,6 +858,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             main.post(new Runnable() { @Override public void run() {
                 xgPicking = false;
                 if (ok == null || ok.isEmpty()) {
+                    libLog("ep switch FAIL -> keep old ep idx=" + idx + " key=" + cur.key());
                     toast("这一集暂时没测到可用线路，换一集试试");
                     if (!userPaused && isXgFullPlayMode()) { try { video.play(); } catch (Throwable ignored) {} }
                     return;
@@ -869,6 +874,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
                 videoError = false;
                 frameShown = false;
                 updatePauseUi();
+                libLog("ep switch start idx=" + idx + " url=" + libU(ok));
                 // 同一 key 直接走显式换地址播放（不走 render 的 key 相等判断）
                 startUrl(ok);
                 armWatchdog();
@@ -890,7 +896,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         if (xgBackBtn != null) {
             boolean land = getWidth() > getHeight() && getHeight() > 0;
             LayoutParams blp = (LayoutParams) xgBackBtn.getLayoutParams();
-            int wantT = topInset + (land ? dp(6) : dp(2));   // 与头像胶囊同一水平线；横屏略下移避开顶部进度细线
+            int wantT = topInset + (fullPlay ? dp(5) : (land ? dp(6) : dp(2)));   // 与头像胶囊同一水平线，让开状态栏下进度线
             if (blp.leftMargin != baseL || blp.topMargin != wantT || blp.gravity != (Gravity.TOP | Gravity.START)) {
                 blp.gravity = Gravity.TOP | Gravity.START;
                 blp.leftMargin = baseL; blp.topMargin = wantT; blp.rightMargin = 0; blp.bottomMargin = 0;
@@ -901,6 +907,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
 
     public void openXgSource(com.sanhe.sv.net.XgApi.Source src) {
         if (!"xg4k".equals(platform) || xgCatalog == null || src == null) return;
+        libLog("open lib source name=" + src.name + " api=" + src.api);
         returnToCatalog(null);
         xgCatalog.setSource(src);
         updateXgUi();
@@ -908,7 +915,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
 
     /** 横屏专用顶部进度条：紧贴状态栏底部（topMargin = topInset），全宽细线，拖动进度时同步填充。 */
     private void updateLandBar() {
-        boolean active = (landscapeNow || scrubActive) && !liveMode && !isXgCatalogShowing();
+        boolean active = (landscapeNow || scrubActive || ("xg4k".equals(platform) && !isXgCatalogShowing())) && !liveMode && !isXgCatalogShowing();
         if (!active) {
             if (landBar != null) landBar.setVisibility(GONE);
             return;
@@ -1086,7 +1093,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         avp.rightMargin = dp(AVATAR_GAP_DP);
         line.addView(avatar, avp);
         line.addView(name, new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
-        row.addView(line, new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(ISLAND_H_DP - 3)));
+        row.addView(line, new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(ISLAND_H_DP)));   // v17.795+: 头像胶囊恢复满高，下方细进度线移除
         // v3.5: playback progress line inside the capsule, hugging its bottom edge, exactly as wide as the name
         FrameLayout bar = new FrameLayout(c);
         // v4.1: on bright / white frames the old white-on-white line vanished. The track is now a dark
@@ -1111,8 +1118,8 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(dp(40), dp(3f));   // v4.1: a touch thicker (3dp)
         blp.leftMargin = dp(BAR_INSET_DP);     // v4.2: inset from the capsule end (was 5dp -> poked out of the rounded corner)
         blp.bottomMargin = dp(0.5f);
-        bar.setVisibility(INVISIBLE);
-        row.addView(bar, blp);
+        bar.setVisibility(GONE);   // 头像下方短进度线不再挂载显示（保留状态栏下方 landBar）
+        // row.addView(bar, blp);  -- removed
         row.setTag(new Object[] { bar, fill, name });
         return row;
     }
@@ -1301,6 +1308,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             @Override public void onError(final String message) {
                 final String keyAtError = showingKey;
                 lastPlayerError = message == null ? "" : message;   // v4.0: goes into the 10 s timeout report
+                if ("xg4k".equals(platform)) libLog("onError key=" + keyAtError + " msg=" + message + " pos=" + video.getPositionMs() + "ms dur=" + video.getDurationMs() + "ms frame=" + frameShown + " url=" + libU(lastHandedUrl));
                 try { com.sanhe.sv.diag.Diag.dlog(platform, "play", "onError key=" + keyAtError + " msg=" + message + " live=" + liveMode + " visible=" + visible + " frameShown=" + frameShown + " tier=" + urlIdx + "/" + urlCandidates.size()); } catch (Throwable ignored) {}
                 // v3.7: playback errors go to sherror/error_*.txt too (throttled inside Diag)
                 // v4.2: only the page that is actually on screen reports a playback error. A tab that was
@@ -2067,7 +2075,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         peekAuthorRow.setLayoutParams(palp2);
         LayoutParams alp = (LayoutParams) authorRow.getLayoutParams();
         // v2.5: author (avatar + name) sits right below the status bar / cutout, not half a screen lower
-        alp.topMargin = top + dp(2);   // v17.53: 作者头像+名称紧贴状态栏下边缘
+        alp.topMargin = top + (("xg4k".equals(platform) && !isXgCatalogShowing()) ? dp(5) : dp(2));   // 片库播放让开顶部细进度条
         if (hintView != null) {                                   // v4.4: caption hugs the capsule's lower edge
             LayoutParams hlp = (LayoutParams) hintView.getLayoutParams();
             hlp.topMargin = top + dp(2 + ISLAND_H_DP + 5);
@@ -2400,22 +2408,8 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     }
 
     private void updateProgressUi() {
-        if (progressFill == null || progressTrack == null) return;
-        boolean has = mgr != null && mgr.current() != null && !liveMode && frameShown;   // v4.0: only after the first frame is on screen
-        if (landscapeNow || !has) {
-            hideProgressBar();
-            return;
-        }
-        if (!progressShown || progressTrack.getVisibility() != VISIBLE) revealProgressBar(false);
-        syncProgressWidth();
-        int trackW = progressTrack.getWidth();
-        if (trackW <= 0) return;                 // not laid out yet: onSizeChanged posts another update
-        int fill = (int) (trackW * (progressPct / 1000f) + 0.5f);
-        View v = progressFill;
-        if (v.getLayoutParams().width != fill) {
-            v.getLayoutParams().width = fill;
-            v.requestLayout();
-        }
+        if (progressTrack != null) progressTrack.setVisibility(GONE);
+        if (landscapeNow || "xg4k".equals(platform)) updateLandBar();
     }
 
     /** v4.0: hide the progress line at once (new clip bound / left the screen). */
@@ -2442,6 +2436,8 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
 
     /** v4.0: show the progress line — 250 ms fade-in when a clip paints its first frame. */
     private void revealProgressBar(boolean animate) {
+        if (progressTrack != null) progressTrack.setVisibility(GONE);
+        return;
         if (progressTrack == null || landscapeNow || liveMode) return;
         if (mgr == null || mgr.current() == null) return;
         boolean was = progressShown && progressTrack.getVisibility() == VISIBLE;
@@ -2547,6 +2543,12 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             if (!visible || userPaused || blocked()) { loadTimeoutTask = this; main.postDelayed(this, 500); return; }
             if (loadTimeoutLogged) return;
             loadTimeoutLogged = true;
+            if ("xg4k".equals(platform)) {
+                libLog("load-timeout 14s no first frame key=" + key + " lastErr=" + (lastPlayerError.isEmpty() ? "-" : lastPlayerError)
+                        + " pos=" + (video != null ? video.getPositionMs() : 0) + "ms url=" + libU(lastHandedUrl));
+                returnToCatalog("该片线路响应超时，已返回片库");
+                return;
+            }
             final Item ce = mgr == null ? null : mgr.current();
             // v5.0: 10 秒还没出首帧 —— 不再只写日志干等：先换下一个候选线路，不行就强制刷新链接再来一次
             if (ce != null && recoverLoadTimeout(ce)) return;
@@ -2573,6 +2575,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         loadTimeoutTask = r;
         // v5.0: 直播没首帧就主动恢复/换房，视频仍是 10s；v6.2 直播每档 4s，最多再换 2 档 -> 8~12s 内必然有结果
         long tmo = liveMode ? LIVE_LOAD_TIMEOUT_MS : LOAD_TIMEOUT_MS;
+        if ("xg4k".equals(platform)) tmo = 14000L;
         if (!liveMode && key.equals(previewInserted)) tmo = 12000L;   // v17.67: 剪贴板视频多等一会，不轻易放弃
         // v8.3: 还没缓存、远程直连、后面还有备选档位 —— 首档最多等 3.5 s（实测有 720p 网关档直接空转 10 s），
         // 由 recoverLoadTimeout 立刻换下一档；最后一档仍按 10 s 走原来的超时流程。
@@ -3473,6 +3476,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     /** 20 s passed without a first frame (or every tier failed): refresh the link, or move on to the next clip. */
     private void onClipUnplayable(final String key) {
         if (showingKey == null || !key.equals(showingKey) || frameShown) return;
+        if ("xg4k".equals(platform)) libLog("onClipUnplayable key=" + key + " lastErr=" + lastPlayerError + " pos=" + video.getPositionMs() + "ms url=" + libU(lastHandedUrl));
         try { com.sanhe.sv.diag.Diag.dlog(platform, "play", "onClipUnplayable key=" + key + " live=" + liveMode + " lastErr=" + lastPlayerError); } catch (Throwable ignored) {}
         if (tryRefresh(key)) return;                       // v3.5: expired link -> new link, resume at the same spot
         giveUpClip(key);
@@ -3480,7 +3484,10 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
 
     /** No fresh link could be had: drop the clip and glide on to the next one. */
     private void giveUpClip(final String key) {
-        if ("xg4k".equals(platform) && !isXgCatalogShowing()) { returnToCatalog("当前线路播放失败，已返回片库"); return; }
+        if ("xg4k".equals(platform) && !isXgCatalogShowing()) {
+            libLog("giveUp -> catalog key=" + key + " lastErr=" + lastPlayerError + " pos=" + video.getPositionMs() + "ms dur=" + video.getDurationMs() + "ms url=" + libU(lastHandedUrl));
+            returnToCatalog("当前线路播放失败，已返回片库"); return;
+        }
         if (showingKey == null || !key.equals(showingKey)) return;
         try { com.sanhe.sv.diag.Diag.dlog(platform, "play", "giveUpClip key=" + key + " live=" + liveMode + " lastErr=" + lastPlayerError + " -> skip to next"); } catch (Throwable ignored) {}
         resumeMs = 0; lastPosMs = 0;
@@ -4829,13 +4836,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         } catch (Throwable ignored) {}
         if (hintView.getVisibility() != VISIBLE) hintView.setVisibility(VISIBLE);
         layoutHintNow();     // v8.5: 立刻量实际宽高 + 摆好位置，不等下一帧布局（以前 show 当下 w/h=0）
-        try {
-            android.view.ViewGroup pg = (android.view.ViewGroup) hintView.getParent();
-            com.sanhe.sv.diag.Diag.dlog("app", "hint", "show text=\"" + text + "\" vis=" + hintView.getVisibility() + " alpha=" + hintView.getAlpha()
-                    + " w=" + hintView.getWidth() + " h=" + hintView.getHeight() + " top=" + hintView.getTop()
-                    + " z=" + hintView.getZ() + " idx=" + (pg == null ? -1 : pg.indexOfChild(hintView)) + "/" + (pg == null ? -1 : pg.getChildCount())
-                    + " contentVis=" + content.getVisibility() + " feedVis=" + getVisibility());
-        } catch (Throwable ignored) {}
+        // 移除每次拖动进度都打 hint 调试日志的语句（拖动 1 秒会刷几百行，淹没并挤掉真正的错误日志）
     }
 
     /** v8.5: 提示条按当前文案立即测量、写成固定像素宽高、并当场 layout 到顶部居中位置（不依赖下一帧布局）。 */

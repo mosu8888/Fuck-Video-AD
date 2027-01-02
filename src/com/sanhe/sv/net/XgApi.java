@@ -17,7 +17,14 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorCompletionService;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.TimeUnit;
 import java.util.zip.GZIPInputStream;
 
 import org.json.JSONArray;
@@ -66,6 +73,29 @@ public final class XgApi {
     private static final Map<String, List<Episode>> ITEM_EPS = new ConcurrentHashMap<String, List<Episode>>();
     private static final Map<String, Integer> ITEM_EP_IDX = new ConcurrentHashMap<String, Integer>();
 
+    private static final ThreadLocal<String> HTTP_ERR = new ThreadLocal<String>();
+    private static final ThreadLocal<String> LIST_ERR = new ThreadLocal<String>();
+    private static final ExecutorService VERIFY_POOL = Executors.newFixedThreadPool(8, new ThreadFactory() {
+        @Override public Thread newThread(Runnable r) {
+            Thread t = new Thread(r, "xg-verify");
+            t.setDaemon(true);
+            return t;
+        }
+    });
+
+    private static void libLog(String s) {
+        try { Diag.log("Lib", s); } catch (Throwable ignored) {}
+    }
+
+    private static String shortU(String u) {
+        try { return Diag.urlForLog(u); } catch (Throwable t) { return u == null ? "" : u; }
+    }
+
+    private static String cut(String s, int max) {
+        if (s == null) return "";
+        return s.length() <= max ? s : s.substring(0, max) + "..";
+    }
+
     public static final class Episode {
         public final String label;
         public final List<String> urls;
@@ -95,12 +125,21 @@ public final class XgApi {
             try { sb.append("&wd=").append(URLEncoder.encode(keyword.trim(), "UTF-8").replace("+", "%20")); }
             catch (Throwable ignored) {}
         }
-        String body = fetchListJson(sb.toString(), src.nativeList ? 3 : 5, src.nativeList ? 12000L : 26000L);
-        if (body == null) return null;
+        String reqUrl = sb.toString();
+        long bt0 = System.currentTimeMillis();
+        int maxTries = src.nativeList ? 3 : 5;
+        String body = fetchListJson(reqUrl, maxTries, src.nativeList ? 12000L : 26000L);
+        if (body == null) {
+            libLog("browse FAIL src=" + src.name + " pg=" + pg + " kw=" + (keyword == null ? "" : keyword)
+                    + " tries=" + maxTries + " last=" + LIST_ERR.get() + " took=" + (System.currentTimeMillis() - bt0) + "ms url=" + shortU(reqUrl));
+            return null;
+        }
         List<Item> out = new ArrayList<Item>();
+        int rawN = 0, hasPuN = 0;
         try {
             JSONArray arr = new JSONObject(body).optJSONArray("list");
-            if (arr == null) return out;
+            if (arr == null) { libLog("browse empty-json-list src=" + src.name + " pg=" + pg); return out; }
+            rawN = arr.length();
             String prefix = src.nativeList ? "s0_" : (Integer.toHexString(src.api.hashCode()) + "_");
             for (int i = 0; i < arr.length(); i++) {
                 JSONObject o = arr.optJSONObject(i);
@@ -109,6 +148,7 @@ public final class XgApi {
                 if (vid.isEmpty()) vid = o.optString("id", "").trim();
                 String name = o.optString("vod_name", "").trim();
                 String puText = o.optString("vod_play_url", "");
+                if (puText != null && !puText.trim().isEmpty()) hasPuN++;
                 List<Episode> eps = parseEpisodes(puText);
                 if (vid.isEmpty() || name.isEmpty() || eps.isEmpty()) continue;
                 List<String> urls = eps.get(0).urls;
@@ -143,14 +183,17 @@ public final class XgApi {
                 out.add(it);
             }
         } catch (Throwable t) {
-            try { Diag.dlog(PLATFORM, "feed", "browse parse err src=" + src.name + " " + t.getMessage()); } catch (Throwable ignored) {}
+            libLog("browse PARSE-ERR src=" + src.name + " pg=" + pg + " err=" + t.getMessage());
         }
+        libLog("browse ok src=" + src.name + " pg=" + pg + " kw=" + (keyword == null ? "" : keyword)
+                + " raw=" + rawN + " hasUrl=" + hasPuN + " cards=" + out.size() + " took=" + (System.currentTimeMillis() - bt0) + "ms");
         return out;
     }
 
-    /** 点开某部片时调用（后台线程）：返回验证过能拉到视频分片的播放地址，全部不通返回 null。 */
+    /** 点开某部片时调用（后台线程）：并发验多条候选，谁先通过用谁；返回验证过能拉到视频分片的 m3u8。 */
     public static String resolvePlayable(Item it) {
         if (it == null) return null;
+        long t0 = System.currentTimeMillis();
         Set<String> set = new LinkedHashSet<String>();
         if (it.playUrl != null && it.playUrl.startsWith("http") && it.playUrl.toLowerCase().contains(".m3u8")) set.add(it.playUrl.trim());
         if (it.extra != null) for (String line : it.extra.split("\n")) {
@@ -158,11 +201,15 @@ public final class XgApi {
             if (u.startsWith("http") && u.toLowerCase().contains(".m3u8")) set.add(u);
         }
         List<String> urls = new ArrayList<String>(set);
-        long deadline = System.currentTimeMillis() + 20000L;
-        String ok = urls.isEmpty() ? null : resolveInList(urls, false, deadline);
-        if (ok == null && System.currentTimeMillis() < deadline) ok = resolveInList(urls, true, deadline);
+        libLog("pick start key=" + it.key() + " title=" + cut(it.title, 12) + " cands=" + urls.size() + " first=" + (urls.isEmpty() ? "-" : shortU(urls.get(0))));
 
-        // 缓存的候选都不通时，按 vod_id 重新拉一次详情换最新线路再试
+        StringBuilder fail1 = new StringBuilder();
+        String ok = urls.isEmpty() ? null : verifyConcurrent(urls, false, 10000L, fail1);
+        boolean viaAes = false;
+        StringBuilder fail2 = new StringBuilder();
+        if (ok == null && !urls.isEmpty()) { ok = verifyConcurrent(urls, true, 8000L, fail2); if (ok != null) viaAes = true; }
+
+        // 缓存候选全不通时，按 vod_id 重新拉一次详情换最新线路再并发试一次
         if (ok == null) {
             String api = ITEM_API.get(it.key());
             String vid = ITEM_VODID.get(it.key());
@@ -170,58 +217,125 @@ public final class XgApi {
                 try {
                     String u = withSep(api) + "ac=detail&ids=" + URLEncoder.encode(vid, "UTF-8");
                     String body = fetchListJson(u, 2, 10000L);
+                    List<String> fresh = new ArrayList<String>();
                     if (body != null) {
                         JSONArray arr = new JSONObject(body).optJSONArray("list");
                         if (arr != null && arr.length() > 0) {
                             JSONObject o = arr.optJSONObject(0);
                             if (o != null) {
-                                List<String> fresh = extractFirstEpM3u8(o.optString("vod_play_url", ""));
-                                List<String> fUrls = new ArrayList<String>(urls);
-                                for (String fu : fresh) if (!fUrls.contains(fu)) fUrls.add(fu);
-                                if (!fUrls.isEmpty()) {
-                                    StringBuilder ex = new StringBuilder();
-                                    for (int i = 0; i < fUrls.size() && i < 5; i++) { if (i > 0) ex.append('\n'); ex.append(fUrls.get(i)); }
-                                    it.playUrl = fUrls.get(0);
-                                    it.extra = ex.toString();
-                                    long dl2 = System.currentTimeMillis() + 15000L;
-                                    ok = resolveInList(fUrls, false, dl2);
-                                    if (ok == null && System.currentTimeMillis() < dl2) ok = resolveInList(fUrls, true, dl2);
-                                }
+                                List<Episode> feps = parseEpisodes(o.optString("vod_play_url", ""));
+                                if (!feps.isEmpty()) fresh = new ArrayList<String>(feps.get(0).urls);
                             }
                         }
                     }
-                } catch (Throwable ignored) {}
+                    libLog("pick refetch key=" + it.key() + " freshCands=" + fresh.size() + " bodyNull=" + (body == null));
+                    if (!fresh.isEmpty()) {
+                        for (String fu : fresh) if (!urls.contains(fu)) urls.add(fu);
+                        StringBuilder ex = new StringBuilder();
+                        for (int i = 0; i < urls.size() && i < 5; i++) { if (i > 0) ex.append('\n'); ex.append(urls.get(i)); }
+                        StringBuilder fail3 = new StringBuilder();
+                        ok = verifyConcurrent(fresh, false, 9000L, fail3);
+                        if (ok == null) ok = verifyConcurrent(fresh, true, 6000L, fail3);
+                        if (ok == null) { synchronized (fail1) { fail1.append(" | refetch:").append(fail3); } }
+                        else {
+                            if (it.playUrl == null) it.playUrl = ok;
+                        }
+                    }
+                } catch (Throwable t) {
+                    libLog("pick refetch EXC " + t.getMessage());
+                }
             }
         }
 
-        try { Diag.dlog(PLATFORM, "play", "resolvePlayable key=" + it.key() + " ok=" + (ok != null)); } catch (Throwable ignored) {}
+        long took = System.currentTimeMillis() - t0;
+        if (ok != null) {
+            it.playUrl = ok;
+            libLog("pick OK key=" + it.key() + " mode=" + (viaAes ? "AES-128" : "plain") + " took=" + took + "ms url=" + shortU(ok)
+                    + (viaAes ? "" : (fail1.length() > 0 ? " | otherCands: " + cut(fail1.toString(), 120) : "")));
+        } else {
+            libLog("pick FAIL key=" + it.key() + " took=" + took + "ms pass1(plain)=" + cut(fail1.toString(), 180) + " | pass2(aes)=" + cut(fail2.toString(), 180));
+        }
         return ok;
     }
 
-    private static String resolveInList(List<String> urls, boolean allowAes, long deadline) {
-        int tries = 0;
-        for (String u : urls) {
-            if (System.currentTimeMillis() > deadline || tries++ >= 5) break;
-            try {
-                if (deepCheckM3u8(u, allowAes, deadline)) return u;
-            } catch (Throwable ignored) {}
-        }
-        return null;
+    private static final class VRes {
+        final String url; final String why; final int idx;
+        VRes(String url, String why, int idx) { this.url = url; this.why = why; this.idx = idx; }
     }
 
-    /** 深度验流：master -> 第一个 variant -> 第一个视频分片（真实拉到字节才算数）；优先排除 AES-128。 */
-    private static boolean deepCheckM3u8(String masterUrl, boolean allowAes, long deadline) {
-        String[] master = httpGetText(masterUrl, 3500, 4500);
-        if (master == null || !(master[1].contains("#EXTM3U"))) return false;
+    /** 并发对前 6 条候选做深度验流，第一个通过的立即返回并取消其它任务。 */
+    private static String verifyConcurrent(final List<String> urls, final boolean allowAes, long budgetMs, final StringBuilder failSummary) {
+        if (urls == null || urls.isEmpty()) return null;
+        final long deadline = System.currentTimeMillis() + budgetMs;
+        ExecutorCompletionService<VRes> ecs = new ExecutorCompletionService<VRes>(VERIFY_POOL);
+        List<Future<VRes>> fs = new ArrayList<Future<VRes>>();
+        int n = Math.min(urls.size(), 6);
+        for (int i = 0; i < n; i++) {
+            final int idx = i;
+            final String u = urls.get(i);
+            fs.add(ecs.submit(new Callable<VRes>() {
+                @Override public VRes call() {
+                    long s = System.currentTimeMillis();
+                    String why = null;
+                    try { why = checkM3u8Why(u, allowAes); } catch (Throwable t) { why = "EXC:" + t.getClass().getSimpleName(); }
+                    long ms = System.currentTimeMillis() - s;
+                    if (why == null) return new VRes(u, null, idx);
+                    return new VRes(null, "#" + idx + " " + why + "(" + ms + "ms) " + shortHost(u), idx);
+                }
+            }));
+        }
+        String ok = null;
+        int got = 0;
+        try {
+            while (got < n) {
+                long remain = deadline - System.currentTimeMillis();
+                if (remain <= 0) break;
+                Future<VRes> f = ecs.poll(remain, TimeUnit.MILLISECONDS);
+                if (f == null) break;
+                got++;
+                VRes r = null;
+                try { r = f.get(); } catch (Throwable ignored) {}
+                if (r == null) continue;
+                if (r.url != null) { ok = r.url; break; }
+                if (r.why != null) {
+                    synchronized (failSummary) {
+                        if (failSummary.length() < 600) {
+                            if (failSummary.length() > 0) failSummary.append("; ");
+                            failSummary.append(r.why);
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            for (Future<VRes> f : fs) if (!f.isDone()) f.cancel(true);
+        }
+        return ok;
+    }
+
+    private static String shortHost(String u) {
+        try {
+            URL url = new URL(u);
+            String h = url.getHost();
+            return h == null ? cut(u, 24) : h;
+        } catch (Throwable t) { return cut(u, 24); }
+    }
+
+    /** 深度验流（返回 null = 通过；失败返回具体原因字符串）。 */
+    private static String checkM3u8Why(String masterUrl, boolean allowAes) {
+        String[] master = httpGetText(masterUrl, 3500, 4200);
+        if (master == null) return "master:" + HTTP_ERR.get();
+        if (!master[1].contains("#EXTM3U")) return "master:notM3U8(" + master[1].length() + "B)";
         String playUrl = masterUrl;
         String playText = master[1];
 
         if (playText.contains("#EXT-X-STREAM-INF")) {
             String variantRel = firstMediaLine(playText);
-            if (variantRel == null) return false;
+            if (variantRel == null) return "var:noLine";
             String variantUrl = resolveUrl(playUrl, variantRel);
-            String[] variant = httpGetText(variantUrl, 3500, 4500);
-            if (variant == null || !variant[1].contains("#EXTM3U")) return false;
+            String[] variant = httpGetText(variantUrl, 3500, 4200);
+            if (variant == null) return "var:" + HTTP_ERR.get();
+            if (!variant[1].contains("#EXTM3U")) return "var:notM3U8";
             playUrl = variantUrl;
             playText = variant[1];
         }
@@ -241,23 +355,24 @@ public final class XgApi {
                 }
             }
         }
-        if (aes && !allowAes) return false;
+        if (aes && !allowAes) return "aes(skipPass1)";
 
         String segRel = firstMediaLine(playText);
-        if (segRel == null) return false;
-        if (System.currentTimeMillis() > deadline) return false;
+        if (segRel == null) return "seg:none";
 
         if (aes && keyUri != null) {
             String kurl = resolveUrl(playUrl, keyUri);
             byte[] kb = httpGetBytes(kurl, 3000, 3500, false, 64);
-            if (kb == null || kb.length < 16) return false;
+            if (kb == null) return "key:" + HTTP_ERR.get();
+            if (kb.length < 16) return "key:short(" + kb.length + ")";
         }
 
         String segUrl = resolveUrl(playUrl, segRel);
         byte[] sb = httpGetBytes(segUrl, 3200, 4000, true, 2048);
-        if (sb == null || sb.length < 16) return false;
-        if (sb[0] == '<') return false;
-        return true;
+        if (sb == null) return "seg:" + HTTP_ERR.get();
+        if (sb.length < 16) return "seg:short(" + sb.length + ")";
+        if (sb[0] == '<') return "seg:html";
+        return null;
     }
 
     private static String firstMediaLine(String playlist) {
@@ -286,6 +401,7 @@ public final class XgApi {
         try {
             c = open(url, connMs, readMs, false);
             int code = c.getResponseCode();
+            HTTP_ERR.set("http=" + code);
             if (code < 200 || code >= 300) return null;
             InputStream is = c.getInputStream();
             ByteArrayOutputStream bo = new ByteArrayOutputStream();
@@ -295,18 +411,23 @@ public final class XgApi {
             c.disconnect();
             return new String[]{String.valueOf(code), new String(bo.toByteArray(), StandardCharsets.UTF_8)};
         } catch (Throwable t) {
+            String sn = t.getClass().getSimpleName();
+            if (t instanceof java.net.SocketTimeoutException) sn = "timeout";
+            else if (t instanceof java.net.ConnectException) sn = "connRefused";
+            else if (t instanceof java.net.UnknownHostException) sn = "dns";
+            HTTP_ERR.set(sn);
             return null;
         } finally {
             if (c != null) try { c.disconnect(); } catch (Throwable ignored) {}
         }
     }
 
-    /** 拉小量字节立即 disconnect（不先 close 输入流，避免把剩余大分片排空）。 */
     private static byte[] httpGetBytes(String url, int connMs, int readMs, boolean range, int maxBytes) {
         HttpURLConnection c = null;
         try {
             c = open(url, connMs, readMs, range);
             int code = c.getResponseCode();
+            HTTP_ERR.set("http=" + code);
             if (code < 200 || code >= 300) return null;
             InputStream is = c.getInputStream();
             ByteArrayOutputStream bo = new ByteArrayOutputStream();
@@ -319,6 +440,11 @@ public final class XgApi {
             c.disconnect();
             return bo.toByteArray();
         } catch (Throwable t) {
+            String sn = t.getClass().getSimpleName();
+            if (t instanceof java.net.SocketTimeoutException) sn = "timeout";
+            else if (t instanceof java.net.ConnectException) sn = "connRefused";
+            else if (t instanceof java.net.UnknownHostException) sn = "dns";
+            HTTP_ERR.set(sn);
             return null;
         } finally {
             if (c != null) try { c.disconnect(); } catch (Throwable ignored) {}
@@ -329,23 +455,22 @@ public final class XgApi {
         HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
         c.setRequestMethod("GET");
         boolean mob = NetState.mobile();
-        c.setConnectTimeout(mob ? Math.min(connMs, 4500) : connMs);
-        c.setReadTimeout(mob ? Math.min(readMs, 5000) : readMs);
+        c.setConnectTimeout(mob ? Math.min(connMs, 4000) : connMs);
+        c.setReadTimeout(mob ? Math.min(readMs, 4500) : readMs);
         c.setUseCaches(false);
         c.setInstanceFollowRedirects(true);
-        c.setRequestProperty("User-Agent", UA);   // 不带 Referer
+        c.setRequestProperty("User-Agent", UA);
         c.setRequestProperty("Connection", "close");
         c.setRequestProperty("Accept-Encoding", "identity");
         if (range) c.setRequestProperty("Range", "bytes=0-1023");
         return c;
     }
 
-    /** 列表/详情请求：Connection: close、Content-Length 截断检测、gzip 兼容、JSON 完整性校验、多次重试。 */
     private static String fetchListJson(String url, int maxTries, long budgetMs) {
         boolean mob = NetState.mobile();
         long t0 = System.currentTimeMillis();
         for (int attempt = 0; attempt < maxTries; attempt++) {
-            if (attempt > 0 && System.currentTimeMillis() - t0 > budgetMs) return null;
+            if (attempt > 0 && System.currentTimeMillis() - t0 > budgetMs) { LIST_ERR.set("budget exceed after " + attempt + " tries"); return null; }
             HttpURLConnection c = null;
             try {
                 c = (HttpURLConnection) new URL(url).openConnection();
@@ -372,14 +497,25 @@ public final class XgApi {
                     while ((n = is.read(buf)) != -1) bo.write(buf, 0, n);
                     byte[] data = bo.toByteArray();
                     c.disconnect();
-                    if (len > 0 && data.length < len) continue;   // Content-Length 不够 = 截断，直接重试
+                    if (len > 0 && data.length < len) {
+                        LIST_ERR.set("truncated " + data.length + "/" + len + "B");
+                        continue;
+                    }
                     String text = new String(data, StandardCharsets.UTF_8).trim();
                     if (text.startsWith("{")) {
                         JSONObject j = new JSONObject(text);
-                        if (j.optJSONArray("list") != null) return text;
+                        if (j.optJSONArray("list") != null) { LIST_ERR.set(""); return text; }
+                        LIST_ERR.set("no list field");
+                    } else {
+                        LIST_ERR.set("not JSON len=" + data.length);
                     }
+                } else {
+                    LIST_ERR.set("HTTP " + code);
                 }
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                String sn = t.getClass().getSimpleName();
+                if (t instanceof java.net.SocketTimeoutException) sn = "timeout";
+                LIST_ERR.set(sn + (t.getMessage() != null ? ":" + cut(t.getMessage(), 40) : ""));
             } finally {
                 if (c != null) try { c.disconnect(); } catch (Throwable ignored) {}
             }
@@ -452,23 +588,27 @@ public final class XgApi {
         return out;
     }
 
-    /** 切到指定第 idx 集播放（后台线程验流该集候选，通了返回该集 m3u8 地址）。 */
+    /** 切到指定第 idx 集播放（后台并发验流该集候选，通了返回该集 m3u8 地址）。 */
     public static String resolveEpisode(Item it, int idx) {
         if (it == null) return null;
         List<Episode> eps = ITEM_EPS.get(it.key());
-        if (eps == null || idx < 0 || idx >= eps.size()) return null;
-        List<String> urls = new ArrayList<String>(eps.get(idx).urls);
-        long deadline = System.currentTimeMillis() + 18000L;
-        String ok = resolveInList(urls, false, deadline);
-        if (ok == null && System.currentTimeMillis() < deadline) ok = resolveInList(urls, true, deadline);
-        try { Diag.dlog(PLATFORM, "play", "resolveEpisode key=" + it.key() + " ep=" + idx + " ok=" + (ok != null)); } catch (Throwable ignored) {}
+        if (eps == null || idx < 0 || idx >= eps.size()) { libLog("ep resolve BAD idx=" + idx + " key=" + (it == null ? "-" : it.key())); return null; }
+        long t0 = System.currentTimeMillis();
+        Episode e = eps.get(idx);
+        List<String> urls = new ArrayList<String>(e.urls);
+        libLog("ep start key=" + it.key() + " idx=" + idx + " label=" + e.label + " cands=" + urls.size());
+        StringBuilder fail = new StringBuilder();
+        String ok = verifyConcurrent(urls, false, 10000L, fail);
+        if (ok == null) ok = verifyConcurrent(urls, true, 7000L, fail);
         if (ok != null) {
             ITEM_EP_IDX.put(it.key(), idx);
-            Episode e = eps.get(idx);
             StringBuilder ex = new StringBuilder();
             for (int i = 0; i < e.urls.size() && i < 5; i++) { if (i > 0) ex.append('\n'); ex.append(e.urls.get(i)); }
             it.playUrl = ok;
             it.extra = ex.toString();
+            libLog("ep OK idx=" + idx + " took=" + (System.currentTimeMillis() - t0) + "ms url=" + shortU(ok));
+        } else {
+            libLog("ep FAIL idx=" + idx + " took=" + (System.currentTimeMillis() - t0) + "ms reason: " + cut(fail.toString(), 320));
         }
         return ok;
     }
