@@ -471,8 +471,9 @@ public final class XgCatalogView extends FrameLayout {
                 h.tvTitle = new TextView(ctx);
                 h.tvTitle.setTextSize(13.5f);
                 h.tvTitle.setTextColor(0xFFF2F4F8);
-                h.tvTitle.setSingleLine(true);
-                h.tvTitle.setEllipsize(TextUtils.TruncateAt.END);
+                h.tvTitle.setSingleLine(false);
+                h.tvTitle.setEllipsize(null);
+                h.tvTitle.setLineSpacing(dp(2), 1.0f);   // 长片名自动换行完整显示，不打省略号
                 h.tvTitle.setTypeface(null, android.graphics.Typeface.BOLD);
                 h.tvTitle.setPadding(dp(9), dp(7), dp(9), 0);
                 card.addView(h.tvTitle, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));

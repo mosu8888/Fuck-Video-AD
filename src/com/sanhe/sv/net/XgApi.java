@@ -65,7 +65,10 @@ public final class XgApi {
             new Source("光速", "https://api.guangsuapi.com/api.php/provide/vod/", false),
             new Source("360", "https://360zy.com/api.php/provide/vod/", false),
             new Source("天涯", "https://tyyszy.com/api.php/provide/vod", false),
-            new Source("电影天堂", "https://api.dyttcj.com/api.php/provide/vod", false)
+            new Source("电影天堂", "https://api.dyttcj.com/api.php/provide/vod", false),
+            new Source("尤酷", "https://api.ukuapi88.com/api.php/provide/vod/", false),
+            new Source("最大", "https://api.zuidapi.com/api.php/provide/vod/", false),
+            new Source("百度", "https://api.apibdzy.com/api.php/provide/vod", false)
     };
 
     private static final Map<String, String> ITEM_API = new ConcurrentHashMap<String, String>();

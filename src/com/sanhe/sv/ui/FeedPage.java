@@ -252,9 +252,11 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     private FrameLayout landBar;
     private View landBarFill;
     private LinearLayout xgEpCell;
+    private FrameLayout xgResumeBtn;
     private android.app.Dialog xgEpDlg;
     private boolean xgCatalogShowing = true;
     private volatile boolean xgPicking = false;
+    private boolean xgTimeoutExtended = false;
     private int lastPosMs = 0;                                 // last playback position reported by the ticker
     private int skipGuard = 0;
     private final HashMap<String, Integer> resumeByKey = new HashMap<>();   // v5.0: 剪贴板插入后，回到上一条时接着上次的进度
@@ -568,6 +570,24 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             addView(xgBackBtn, blp);
             xgBackBtn.setVisibility(GONE);
 
+            xgResumeBtn = new FrameLayout(getContext());
+            xgResumeBtn.setClickable(true);
+            xgResumeBtn.setContentDescription("继续播放");
+            GradientDrawable rbg = new GradientDrawable();
+            rbg.setShape(GradientDrawable.OVAL);
+            rbg.setColor(0xB81A1A1E);
+            rbg.setStroke(Math.max(1, dp(1.5f)), 0x99FFFFFF);
+            xgResumeBtn.setBackground(rbg);
+            xgResumeBtn.setOnClickListener(new OnClickListener() { @Override public void onClick(View v) { resumeXgClip(); } });
+            ImageView playIv = new ImageView(getContext());
+            playIv.setImageResource(com.sanhe.sv.R.drawable.ic_play_white);
+            playIv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            playIv.setPadding(dp(3), 0, 0, 0);
+            xgResumeBtn.addView(playIv, new FrameLayout.LayoutParams(dp(32), dp(32), Gravity.CENTER));
+            LayoutParams xrl = new LayoutParams(dp(64), dp(64), Gravity.CENTER);
+            addView(xgResumeBtn, xrl);
+            xgResumeBtn.setVisibility(GONE);
+
             addView(xgCatalog, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
             xgCatalog.bringToFront();
             xgCatalog.onPageShown();
@@ -591,6 +611,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         syncXgBackBtnPos();
         if (isXgCatalogShowing() && host != null) { host.onLoadingState(false); host.onPausedState(false); }
         syncXgEpButton();
+        syncXgResumeBtn();
         updateLandBar();
     }
 
@@ -643,6 +664,8 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         if (msg != null && !msg.isEmpty()) toast(msg);
         xgCatalogShowing = true;
         userPaused = true;
+        if (manualLand) { manualLand = false; syncRotateLabel(); }
+        if (host != null) host.onOrientationHint(false);   // 横屏播放点返回 -> 恢复竖屏展示片库列表
         cancelLoadTimeout();
         cancelWatchdog();
         cancelReadyRace();
@@ -711,6 +734,14 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         cell.setOnClickListener(new OnClickListener() { @Override public void onClick(View v) { showXgEpisodeDialog(); } });
         cell.setVisibility(GONE);
         return cell;
+    }
+
+    private void syncXgResumeBtn() {
+        if (xgResumeBtn == null) return;
+        boolean show = isXgFullPlayMode() && userPaused && !uiHidden && visible;
+        int want = show ? VISIBLE : GONE;
+        if (xgResumeBtn.getVisibility() != want) xgResumeBtn.setVisibility(want);
+        if (show) xgResumeBtn.bringToFront();
     }
 
     private void syncXgEpButton() {
@@ -2410,6 +2441,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     private void updateProgressUi() {
         if (progressTrack != null) progressTrack.setVisibility(GONE);
         if (landscapeNow || "xg4k".equals(platform)) updateLandBar();
+        syncXgResumeBtn();
     }
 
     /** v4.0: hide the progress line at once (new clip bound / left the screen). */
@@ -2513,6 +2545,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     private void armLoadTimeout() {
         cancelLoadTimeout();
         loadTimeoutLogged = false;
+        xgTimeoutExtended = false;
         loadStartedAt = SystemClock.uptimeMillis();
         if (showingKey == null) return;
         final String key = showingKey;
@@ -2524,9 +2557,19 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             if (loadTimeoutLogged) return;
             loadTimeoutLogged = true;
             if ("xg4k".equals(platform)) {
-                libLog("load-timeout 14s no first frame key=" + key + " lastErr=" + (lastPlayerError.isEmpty() ? "-" : lastPlayerError)
+                // 仍在加载/缓冲且未报错时先再等 10 秒，不弹假超时；达到上限再彻底 stop 退回片库，杜绝退后台后迟播
+                if (!xgTimeoutExtended && video != null && (video.isPreparing() || buffering || !video.hasPlayer())) {
+                    xgTimeoutExtended = true;
+                    loadTimeoutLogged = false;
+                    loadTimeoutTask = this;
+                    libLog("timeout extend +10s (still loading) key=" + key + " preparing=" + video.isPreparing() + " buffering=" + buffering + " url=" + libU(lastHandedUrl));
+                    main.postDelayed(this, 10000L);
+                    return;
+                }
+                libLog("load-timeout giveup -> catalog key=" + key + " lastErr=" + (lastPlayerError.isEmpty() ? "-" : lastPlayerError)
                         + " pos=" + (video != null ? video.getPositionMs() : 0) + "ms url=" + libU(lastHandedUrl));
-                returnToCatalog("该片线路响应超时，已返回片库");
+                if (video != null) video.stop();
+                returnToCatalog("该片线路加载超时，已返回片库");
                 return;
             }
             final Item ce = mgr == null ? null : mgr.current();
@@ -2555,7 +2598,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         loadTimeoutTask = r;
         // v5.0: 直播没首帧就主动恢复/换房，视频仍是 10s；v6.2 直播每档 4s，最多再换 2 档 -> 8~12s 内必然有结果
         long tmo = liveMode ? LIVE_LOAD_TIMEOUT_MS : LOAD_TIMEOUT_MS;
-        if ("xg4k".equals(platform)) tmo = 14000L;
+        if ("xg4k".equals(platform)) tmo = xgTimeoutExtended ? 10000L : 20000L;
         if (!liveMode && key.equals(previewInserted)) tmo = 12000L;   // v17.67: 剪贴板视频多等一会，不轻易放弃
         // v8.3: 还没缓存、远程直连、后面还有备选档位 —— 首档最多等 3.5 s（实测有 720p 网关档直接空转 10 s），
         // 由 recoverLoadTimeout 立刻换下一档；最后一档仍按 10 s 走原来的超时流程。
@@ -3362,7 +3405,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     private void armWatchdog() {
         cancelWatchdog();
         if (showingKey == null) return;
-        long wait = liveMode ? LIVE_WATCHDOG_MS : WATCHDOG_MS;
+        long wait = liveMode ? LIVE_WATCHDOG_MS : ("xg4k".equals(platform) ? 32000L : WATCHDOG_MS);
         watchdogDeadline = SystemClock.uptimeMillis() + wait;
         scheduleWatchdog();
     }
@@ -3466,6 +3509,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     private void giveUpClip(final String key) {
         if ("xg4k".equals(platform) && !isXgCatalogShowing()) {
             libLog("giveUp -> catalog key=" + key + " lastErr=" + lastPlayerError + " pos=" + video.getPositionMs() + "ms dur=" + video.getDurationMs() + "ms url=" + libU(lastHandedUrl));
+            if (video != null) video.stop();
             returnToCatalog("当前线路播放失败，已返回片库"); return;
         }
         if (showingKey == null || !key.equals(showingKey)) return;
@@ -4989,9 +5033,11 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
      * (author / search / dialog) also use the bottom-centre spot.
      */
     private void updatePauseUi() {
-        if (isXgCatalogShowing()) {
+        syncXgResumeBtn();
+        if (isXgCatalogShowing() || isXgFullPlayMode()) {
             if (host != null) host.onPausedState(false);
-            if (playOverlay != null) playOverlay.setVisibility(GONE);
+            playBadgeShown = false;
+            if (playOverlay != null) { hidePlayBadgeNow(); playOverlay.setVisibility(GONE); }
             return;
         }
         boolean paused = userPaused && mgr != null && mgr.current() != null;
@@ -5014,10 +5060,10 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             if (playBadgeShown) { playBadgeShown = false; animatePlayBadgeOut(); }
             else hidePlayBadgeNow();
         }
+            syncXgResumeBtn();
     }
 
-    // ---------------- v8.5: 暂停/播放按钮的动效 ----------------
-    /** 暂停：徽标从 0.55 倍弹到 1 倍（带一点过冲回弹）并淡入。 */
+
     private void animatePlayBadgeIn() {
         if (playOverlay == null) return;
         try {

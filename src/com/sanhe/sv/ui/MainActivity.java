@@ -32,7 +32,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
     private static final String[] PLATFORMS = com.sanhe.sv.auth.Cookies.SHOW_XHS
             ? new String[]{"dy", "ks", "bv", "xhs", "tx", "wb", "xg4k"} : new String[]{"dy", "ks", "bv", "tx", "wb", "xg4k"};   // v16.9: 加入腾讯视频源（第5个），小红书第4个
     private static final String[] LABELS = com.sanhe.sv.auth.Cookies.SHOW_XHS
-            ? new String[]{"小抖", "小快", "小B", "小红", "小腾", "小博", "星光"} : new String[]{"小抖", "小快", "小B", "小腾", "小博", "星光"};
+            ? new String[]{"小抖", "小快", "小B", "小红", "小腾", "小博", "片库"} : new String[]{"小抖", "小快", "小B", "小腾", "小博", "片库"};
     private static final int TAB_COUNT = PLATFORMS.length;
     // v6.3: 底部图标行的显示顺序（只影响图标排列，不影响 PLATFORMS 下标 / 默认 tab / 各平台逻辑）
     // 用户要求：把「抖音」图标和「B站」图标的位置对调，其余图标不动 -> 显示顺序 bv, ks, dy, wb, x(, xhs)
@@ -251,7 +251,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
         xgBarIcon.setImageResource(R.drawable.ic_tab_xg4k);
         xgBarIcon.setScaleType(ImageView.ScaleType.FIT_CENTER);
         xgBarIcon.setPadding(dp(3), dp(3), dp(3), dp(3));
-        xgBarIcon.setContentDescription("星光4K");
+        xgBarIcon.setContentDescription("片库");
         xgBarIcon.setClickable(true);
         xgBarIcon.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) {
             try { com.sanhe.sv.diag.Diag.log("Main", "xgBarIcon -> showXgLibMenu"); } catch (Throwable ignored) {}
@@ -340,9 +340,8 @@ public class MainActivity extends Activity implements FeedPage.Host {
         clearCell.setContentDescription("清屏");
         clearCell.setClickable(true);
         clearCell.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { toggleClearScreen(); } });
-        clearCell.addView(clearBtn, new LinearLayout.LayoutParams(dp(44), dp(44)));
-        FrameLayout.LayoutParams xlp = new FrameLayout.LayoutParams(dp(48), dp(48), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-        xlp.leftMargin = dp(78); xlp.bottomMargin = dp(22);   // 中心距底与底栏抖音/星光图标对齐，无文字
+        clearCell.addView(clearBtn, new LinearLayout.LayoutParams(dp(46), dp(46)));
+        FrameLayout.LayoutParams xlp = new FrameLayout.LayoutParams(dp(46), dp(46), Gravity.TOP | Gravity.START);   // 具体坐标由 alignBottomIconsRow 精确对齐抖音图标
         root.addView(clearCell, xlp);
         syncClearBtnIcon();
         if (getSharedPreferences("ui", MODE_PRIVATE).getBoolean("clear_screen", false)) {
@@ -509,33 +508,60 @@ public class MainActivity extends Activity implements FeedPage.Host {
     /** 横屏时清屏按钮放在最左侧、横竖屏切换按钮（rotateBtn，高 42dp 垂直居中、左距 14dp）正下方；竖屏保持原位。 */
     private boolean isXgTabSelected() { return cur >= 0 && cur < PLATFORMS.length && "xg4k".equals(PLATFORMS[cur]); }
 
+    /** 底栏三图标严格对齐：片库在抖音左 60dp、抖音居中、清屏在抖音右 60dp，同一水平线；横屏清屏在横竖屏钮下方。 */
     private void positionClearCell(boolean land, int h) {
         if (clearCell == null || rootView == null) return;
-        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) clearCell.getLayoutParams();
+        boolean hide = isXgTabSelected();
         if (land) {
+            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) clearCell.getLayoutParams();
             int wantLeft = leftInset + dp(14);
             int baseH = h > 0 ? h : rootView.getHeight();
             int wantTop = Math.round(baseH * 0.5f) + dp(21) + dp(10);
-            if (lp.gravity != (Gravity.TOP | Gravity.START) || lp.leftMargin != wantLeft || lp.topMargin != wantTop || lp.bottomMargin != 0) {
+            if (lp.gravity != (Gravity.TOP | Gravity.START) || lp.width != dp(46) || lp.height != dp(46) || lp.leftMargin != wantLeft || lp.topMargin != wantTop) {
                 lp.gravity = Gravity.TOP | Gravity.START;
-                lp.leftMargin = wantLeft;
-                lp.topMargin = wantTop;
-                lp.bottomMargin = 0;
-                lp.rightMargin = 0;
+                lp.width = dp(46); lp.height = dp(46);
+                lp.leftMargin = wantLeft; lp.topMargin = wantTop; lp.bottomMargin = 0; lp.rightMargin = 0;
                 clearCell.setLayoutParams(lp);
             }
-        } else {
-            int wantML = dp(78), wantMB = dp(22);
-            if (lp.gravity != (Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL) || lp.leftMargin != wantML || lp.bottomMargin != wantMB) {
-                lp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
-                lp.leftMargin = wantML;
-                lp.topMargin = 0;
-                lp.bottomMargin = wantMB;
-                clearCell.setLayoutParams(lp);
-            }
+            if (clearCell.getVisibility() != (hide ? View.GONE : View.VISIBLE)) clearCell.setVisibility(hide ? View.GONE : View.VISIBLE);
+            return;
         }
-        boolean wantVis = !isXgTabSelected();
-        if (clearCell.getVisibility() != (wantVis ? View.VISIBLE : View.GONE)) clearCell.setVisibility(wantVis ? View.VISIBLE : View.GONE);
+        // 竖屏：以抖音图标实测位置为准对齐（布局未完成时用屏幕中心估算）
+        ImageView dyView = iconViews != null ? iconViews[dyTabIndex()] : null;
+        FrameLayout.LayoutParams clp = (FrameLayout.LayoutParams) clearCell.getLayoutParams();
+        FrameLayout.LayoutParams xlp = (xgBarIcon != null) ? (FrameLayout.LayoutParams) xgBarIcon.getLayoutParams() : null;
+        int centerX = Math.round(rootView.getWidth() * 0.5f);
+        int topY = Math.round(rootView.getHeight() - bottomInset - dp(8) - dp(36) - dp(23));
+        if (dyView != null && dyView.getWidth() > 0) {
+            int[] dloc = new int[2];
+            int[] rloc = new int[2];
+            dyView.getLocationInWindow(dloc);
+            rootView.getLocationInWindow(rloc);
+            centerX = dloc[0] + dyView.getWidth() / 2 - rloc[0];
+            topY = dloc[1] - rloc[1] + (dyView.getHeight() - dp(46)) / 2;
+        }
+        int wantClearLeft = centerX + dp(60) - dp(23);
+        int wantXgLeft = centerX - dp(60) - dp(23);
+        if (clp.gravity != (Gravity.TOP | Gravity.START) || clp.width != dp(46) || clp.height != dp(46) || clp.leftMargin != wantClearLeft || clp.topMargin != topY) {
+            clp.gravity = Gravity.TOP | Gravity.START;
+            clp.width = dp(46); clp.height = dp(46);
+            clp.leftMargin = wantClearLeft; clp.topMargin = topY; clp.bottomMargin = 0; clp.rightMargin = 0;
+            clearCell.setLayoutParams(clp);
+        }
+        if (xlp != null && xgBarIcon != null) {
+            boolean needXg = xlp.gravity != (Gravity.TOP | Gravity.START) || xlp.width != dp(46) || xlp.height != dp(46)
+                    || xlp.leftMargin != wantXgLeft || xlp.topMargin != topY || xgBarIcon.getTranslationX() != 0f;
+            if (needXg) {
+                xlp.gravity = Gravity.TOP | Gravity.START;
+                xlp.width = dp(46); xlp.height = dp(46);
+                xlp.leftMargin = wantXgLeft; xlp.topMargin = topY; xlp.bottomMargin = 0; xlp.rightMargin = 0;
+                xgBarIcon.setLayoutParams(xlp);
+                xgBarIcon.setTranslationX(0f);
+            }
+            if (xgBarIcon.getVisibility() != View.VISIBLE) xgBarIcon.setVisibility(View.VISIBLE);
+        }
+        int wantVis = hide ? View.GONE : View.VISIBLE;
+        if (clearCell.getVisibility() != wantVis) clearCell.setVisibility(wantVis);
     }
 
     private void updateBottomIcons() {
@@ -1237,9 +1263,9 @@ public class MainActivity extends Activity implements FeedPage.Host {
             box.setOrientation(LinearLayout.VERTICAL);
             box.setGravity(Gravity.CENTER);
             GradientDrawable bg = new GradientDrawable();
-            bg.setColor(k == 0 ? 0x33FFC93C : 0x14FFFFFF);
+            bg.setColor(0x14FFFFFF);
             bg.setCornerRadius(dp(13));
-            bg.setStroke(Math.max(1, dp(1)), k == 0 ? 0x99FFC93C : 0x55FFFFFF);
+            bg.setStroke(Math.max(1, dp(1)), 0x55FFFFFF);
             box.setBackground(bg);
             box.setClickable(true);
             box.setContentDescription(libs[k].name);
@@ -1248,7 +1274,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
             tv.setText(libs[k].name);
             tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
             tv.setSingleLine(true);
-            tv.setTextColor(k == 0 ? 0xFFFFC93C : 0xFFFFFFFF);
+            tv.setTextColor(0xFFFFFFFF);
             tv.setGravity(Gravity.CENTER);
             box.addView(tv, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
@@ -1351,16 +1377,16 @@ public class MainActivity extends Activity implements FeedPage.Host {
                 iv.setScaleX(1f); iv.setScaleY(1f);
             }
         }
-        if (xgBarIcon != null) {
+        if (xgBarIcon != null && !sideways) {
             xgBarIcon.setVisibility(View.VISIBLE);
             xgBarIcon.setAlpha(1f);
             xgBarIcon.setScaleX(1f); xgBarIcon.setScaleY(1f);
-            xgBarIcon.setTranslationX(-dp(60));   // 固定在抖音图标左侧 60dp
         }
         if (splashGone) { if (bottomIcons != null) bottomIcons.bringToFront(); if (clearCell != null) clearCell.bringToFront(); }
         try { com.sanhe.sv.diag.Diag.log("Main", "icons fixed: center=dy, left=xg4k, cur=" + cur + " pf=" + PLATFORMS[cur]); } catch (Throwable ignored) {}
         if (tabSpinner != null) { tabSpinner.setTranslationX(0f); tabSpinner.bringToFront(); }
         if (tabPaused != null) { tabPaused.setTranslationX(0f); tabPaused.bringToFront(); }
+        positionClearCell(sideways, rootView != null ? rootView.getHeight() : 0);
         if (isXgTabSelected()) {
             if (bottomIcons != null) bottomIcons.setVisibility(View.GONE);
             if (clearCell != null) clearCell.setVisibility(View.GONE);
