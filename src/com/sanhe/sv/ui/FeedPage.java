@@ -667,6 +667,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         userPaused = true;
         if (manualLand) { manualLand = false; syncRotateLabel(); }
         if (host != null) host.onOrientationHint(false);   // 横屏播放点返回 -> 恢复竖屏展示片库列表
+        landscapeNow = false; notifyOrientation();
         cancelLoadTimeout();
         cancelWatchdog();
         cancelReadyRace();
@@ -1019,6 +1020,18 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     }
 
     private void refreshResumeWindow() { refreshPrefetch(); }
+
+    public android.view.View leftBarView() { return leftBar; }
+    public android.view.View rightFrameView() { return rightFrame; }
+
+    public void exitLandscapeMode() {
+        manualLand = false;
+        landscapeNow = false;
+        try { syncRotateLabel(); } catch (Throwable ignored) {}
+        if (host != null) host.onOrientationHint(false);
+        notifyOrientation();
+        applyLayout();
+    }
 
     public boolean onHostBackPressed() {
         if ("xg4k".equals(platform) && xgCatalog != null && !xgCatalogShowing) {
@@ -1657,7 +1670,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         autoCell = (LinearLayout) autoIcon.getParent();
         if ("xg4k".equals(platform)) {
             xgEpCell = makeXgEpisodeCell();
-            leftBar.addView(xgEpCell, 0);
+            likeBar.addView(xgEpCell, 0);
         }
         if (liveTab) {
             // v5.5: 清晰度「切换」按钮 = 左列最上面一格，紧贴在 看直播/看视频 正上方；图标（原切换双箭头）+ 文字「切换」
@@ -4966,7 +4979,8 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     }
 
     private boolean canBoost() {
-        return !liveMode && !landscapeNow && video != null && mgr != null && mgr.current() != null
+        // 横屏全屏同样支持长按 2.5x 倍速，松手恢复 1x
+        return !liveMode && video != null && mgr != null && mgr.current() != null
                 && frameShown && !userPaused && !blocked() && !zooming;
     }
 

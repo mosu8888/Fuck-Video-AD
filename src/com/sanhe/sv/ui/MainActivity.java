@@ -258,9 +258,10 @@ public class MainActivity extends Activity implements FeedPage.Host {
             try { com.sanhe.sv.diag.Diag.log("Main", "xgBarIcon -> showXgLibMenu"); } catch (Throwable ignored) {}
             showXgLibMenu();
         }});
-        FrameLayout.LayoutParams xglp = new FrameLayout.LayoutParams(dp(ICON_DP), dp(72), Gravity.CENTER);
-        bottomIcons.addView(xgBarIcon, xglp);
-        xgBarIcon.setTranslationX(-dp(60));
+        FrameLayout.LayoutParams xglp = new FrameLayout.LayoutParams(dp(46), dp(46), Gravity.TOP | Gravity.START);
+        root.addView(xgBarIcon, xglp);
+        xgBarIcon.setTranslationX(0f);
+        xgBarIcon.setVisibility(View.GONE);
         // three slots wide, centred along the bottom edge; the playback progress bar sits right underneath (inside FeedPage)
         // v6.9: 条宽固定 224dp：中间 = 当前源图标，左侧 = 「视频源」按钮（点开菜单选 B站/快手/小红书/微博/X）
         FrameLayout.LayoutParams bilp = new FrameLayout.LayoutParams(dp(BAR_W_DP), dp(BAR_H_DP), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
@@ -510,94 +511,119 @@ public class MainActivity extends Activity implements FeedPage.Host {
     private boolean isXgTabSelected() { return cur >= 0 && cur < PLATFORMS.length && "xg4k".equals(PLATFORMS[cur]); }
 
     /** 底栏三图标严格对齐：片库在抖音左 60dp、抖音居中、清屏在抖音右 60dp，同一水平线；横屏清屏在横竖屏钮下方。 */
-    private void positionClearCell(boolean land, int h) {
+    /** 底栏三图标严格对齐：片库与清屏都放在 root 容器（不受 bottomIcons 缩放影响），以抖音实测中心为基准左右等距、同大同水平线。 */
+private void positionClearCell(boolean land, int h) {
         if (clearCell == null || rootView == null) return;
         boolean hide = isXgTabSelected();
+        int sz = dp(46);
         if (land) {
+            if (xgBarIcon != null && xgBarIcon.getVisibility() != View.GONE) xgBarIcon.setVisibility(View.GONE);
             FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) clearCell.getLayoutParams();
-            int wl = leftInset + dp(14);
-            int bh = h > 0 ? h : rootView.getHeight();
-            int wt = Math.round(bh * 0.5f) + dp(21) + dp(10);
-            if (lp.gravity != (Gravity.TOP | Gravity.START) || lp.width != dp(46) || lp.height != dp(46) || lp.leftMargin != wl || lp.topMargin != wt) {
+            int wantLeft = leftInset + dp(14);
+            int baseH = h > 0 ? h : rootView.getHeight();
+            int wantTop = Math.round(baseH * 0.5f) + dp(21) + dp(10);
+            if (lp.gravity != (Gravity.TOP | Gravity.START) || lp.width != sz || lp.height != sz || lp.leftMargin != wantLeft || lp.topMargin != wantTop) {
                 lp.gravity = Gravity.TOP | Gravity.START;
-                lp.width = dp(46);
-                lp.height = dp(46);
-                lp.leftMargin = wl;
-                lp.topMargin = wt;
-                lp.bottomMargin = 0;
-                lp.rightMargin = 0;
+                lp.width = sz; lp.height = sz;
+                lp.leftMargin = wantLeft; lp.topMargin = wantTop; lp.bottomMargin = 0; lp.rightMargin = 0;
                 clearCell.setLayoutParams(lp);
             }
-            if (clearCell.getVisibility() != (hide ? View.GONE : View.VISIBLE)) clearCell.setVisibility(hide ? View.GONE : View.VISIBLE);
+            clearCell.setPadding(0, 0, 0, 0);
+            clearCell.setTranslationX(0f);
+            clearCell.setTranslationY(0f);
+            if (clearBtn != null) {
+                clearBtn.setPadding(0, 0, 0, 0);
+                clearBtn.setScaleX(1f);
+                clearBtn.setScaleY(1f);
+                clearBtn.setLayoutParams(new LinearLayout.LayoutParams(sz, sz));
+            }
+            int cv = hide ? View.GONE : View.VISIBLE;
+            if (clearCell.getVisibility() != cv) clearCell.setVisibility(cv);
             return;
         }
+
         ImageView dv = iconViews != null ? iconViews[dyTabIndex()] : null;
         int[] rl = new int[2];
         rootView.getLocationInWindow(rl);
-        int cxR = rootView.getWidth() > 0 ? rootView.getWidth() / 2 : rootView.getResources().getDisplayMetrics().widthPixels / 2;
-        int tyR = rootView.getHeight() > 0 ? (rootView.getHeight() - bottomInset - dp(8) - dp(36) - dp(23)) : (rootView.getResources().getDisplayMetrics().heightPixels - dp(130));
+        float bsc = (bottomIcons != null && bottomIcons.getScaleX() > 0.01f) ? bottomIcons.getScaleX() : 1f;
+        int rootW = rootView.getWidth() > 0 ? rootView.getWidth() : rootView.getResources().getDisplayMetrics().widthPixels;
+        int rootHt = rootView.getHeight() > 0 ? rootView.getHeight() : rootView.getResources().getDisplayMetrics().heightPixels;
+        float dcx = rootW / 2f;
+        float dcy = rootHt - bottomInset - dp(44);
+        float iconPx = dp(46) * bsc;
         if (dv != null && dv.getWidth() > 0 && dv.getHeight() > 0) {
             int[] dl = new int[2];
             dv.getLocationInWindow(dl);
-            cxR = dl[0] - rl[0] + dv.getWidth() / 2;
-            tyR = dl[1] - rl[1] + (dv.getHeight() - dp(46)) / 2;
+            dcx = (dl[0] - rl[0]) + (dv.getWidth() * bsc) / 2f;
+            dcy = (dl[1] - rl[1]) + (dv.getHeight() * bsc) / 2f;
+            iconPx = dv.getHeight() * bsc;
         }
-        // v1.43: 三图标同大同水平线，以抖音为准：清屏尺寸=46*底栏缩放，中心距左右同为64dp
-        float bsc0 = (bottomIcons != null && bottomIcons.getScaleX() > 0.01f) ? bottomIcons.getScaleX() : 1f;
-        int iconPx = Math.round(dp(46) * bsc0);
-        int cyR = tyR + dp(23);
-        // v1.46: 四段间距相等：左列边框->片库=片库->抖音=抖音->清屏=清屏->右列边框
-        int leftEdge = leftInset + dp(68);
-        int rightEdge = rootView.getWidth() - rightInset - dp(68);
-        int gapPx = Math.max(dp(6), (rightEdge - leftEdge - iconPx * 3) / 4);
-        int distPx = cxR - (leftEdge + gapPx + iconPx / 2);
+        sz = Math.max(dp(28), Math.round(iconPx));
+
+        // 读取左右列圆角框在 root 内的真实边缘，按对称四段等间距排布
+        float leftEdge = leftInset + dp(68);
+        float rightEdge = rootW - rightInset - dp(68);
+        try {
+            if (cur >= 0 && pages != null && cur < pages.length && pages[cur] != null) {
+                android.view.View lv = pages[cur].leftBarView();
+                android.view.View rv = pages[cur].rightFrameView();
+                if (lv != null && lv.getWidth() > 0) {
+                    int[] a = new int[2];
+                    lv.getLocationInWindow(a);
+                    leftEdge = (a[0] - rl[0]) + lv.getWidth();
+                }
+                if (rv != null && rv.getWidth() > 0) {
+                    int[] b = new int[2];
+                    rv.getLocationInWindow(b);
+                    rightEdge = b[0] - rl[0];
+                }
+            }
+        } catch (Throwable ignored) {}
+
+        float availHalf = Math.min(dcx - leftEdge, rightEdge - dcx);
+        float g = (Math.max(availHalf, 0f) - 1.5f * sz) / 2f;
+        if (g < dp(8)) g = dp(8);
+
+        if (xgBarIcon != null) {
+            FrameLayout.LayoutParams xlp = (FrameLayout.LayoutParams) xgBarIcon.getLayoutParams();
+            int xl = Math.round(dcx - 1.5f * sz - g);
+            int xt = Math.round(dcy - sz / 2f);
+            if (xlp.gravity != (Gravity.TOP | Gravity.START) || xlp.width != sz || xlp.height != sz || xlp.leftMargin != xl || xlp.topMargin != xt) {
+                xlp.gravity = Gravity.TOP | Gravity.START;
+                xlp.width = sz; xlp.height = sz;
+                xlp.leftMargin = xl; xlp.topMargin = xt; xlp.bottomMargin = 0; xlp.rightMargin = 0;
+                xgBarIcon.setLayoutParams(xlp);
+            }
+            xgBarIcon.setTranslationX(0f);
+            xgBarIcon.setTranslationY(0f);
+            xgBarIcon.setScaleX(1f);
+            xgBarIcon.setScaleY(1f);
+            int xv = hide ? View.GONE : View.VISIBLE;
+            if (xgBarIcon.getVisibility() != xv) xgBarIcon.setVisibility(xv);
+        }
+
         FrameLayout.LayoutParams clp = (FrameLayout.LayoutParams) clearCell.getLayoutParams();
-        int cwL = cxR + distPx - iconPx / 2;
-        int cwT = cyR - iconPx / 2;
-        if (clp.gravity != (Gravity.TOP | Gravity.START) || clp.width != iconPx || clp.height != iconPx || clp.leftMargin != cwL || clp.topMargin != cwT) {
+        int cl = Math.round(dcx + 0.5f * sz + g);
+        int ct = Math.round(dcy - sz / 2f);
+        if (clp.gravity != (Gravity.TOP | Gravity.START) || clp.width != sz || clp.height != sz || clp.leftMargin != cl || clp.topMargin != ct) {
             clp.gravity = Gravity.TOP | Gravity.START;
-            clp.width = iconPx;
-            clp.height = iconPx;
-            clp.leftMargin = cwL;
-            clp.topMargin = cwT;
-            clp.bottomMargin = 0;
-            clp.rightMargin = 0;
+            clp.width = sz; clp.height = sz;
+            clp.leftMargin = cl; clp.topMargin = ct; clp.bottomMargin = 0; clp.rightMargin = 0;
             clearCell.setLayoutParams(clp);
-            if (clearBtn != null) clearBtn.setLayoutParams(new LinearLayout.LayoutParams(iconPx, iconPx));
+        }
+        clearCell.setTranslationX(0f);
+        clearCell.setTranslationY(0f);
+        clearCell.setPadding(0, 0, 0, 0);
+        if (clearBtn != null) {
+            clearBtn.setPadding(0, 0, 0, 0);
+            clearBtn.setScaleX(1f);
+            clearBtn.setScaleY(1f);
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(sz, sz);
+            blp.gravity = Gravity.CENTER;
+            clearBtn.setLayoutParams(blp);
         }
         int vis = hide ? View.GONE : View.VISIBLE;
         if (clearCell.getVisibility() != vis) clearCell.setVisibility(vis);
-        if (xgBarIcon != null) {
-            float bsc = (bottomIcons != null && bottomIcons.getScaleX() > 0.01f) ? bottomIcons.getScaleX() : 1f;
-            int tyB = dp(13);
-            int cxB = bottomIcons != null && bottomIcons.getWidth() > 0 ? bottomIcons.getWidth() / 2 : cxR;
-            if (bottomIcons != null && bottomIcons.getHeight() > 0) {
-                int[] bl = new int[2];
-                bottomIcons.getLocationInWindow(bl);
-                float bcxWin = bl[0] + bottomIcons.getWidth() * bsc / 2f;
-                float bcyWin = bl[1] + bottomIcons.getHeight() * bsc / 2f;
-                tyB = Math.round(((tyR + rl[1]) - bcyWin) / bsc + bottomIcons.getHeight() / 2f);
-                cxB = Math.round(((cxR + rl[0]) - bcxWin) / bsc + bottomIcons.getWidth() / 2f);
-            }
-            FrameLayout.LayoutParams xlp = (FrameLayout.LayoutParams) xgBarIcon.getLayoutParams();
-            int xwL = Math.round(cxB - distPx / bsc - dp(23));   // v1.46: 与清屏同中心距，四段间距相等
-            if (xlp.gravity != (Gravity.TOP | Gravity.START) || xlp.width != dp(46) || xlp.height != dp(46) || xlp.leftMargin != xwL || xlp.topMargin != tyB || xgBarIcon.getTranslationX() != 0f || xgBarIcon.getTranslationY() != 0f) {
-                xlp.gravity = Gravity.TOP | Gravity.START;
-                xlp.width = dp(46);
-                xlp.height = dp(46);
-                xlp.leftMargin = xwL;
-                xlp.topMargin = tyB;
-                xlp.bottomMargin = 0;
-                xlp.rightMargin = 0;
-                xgBarIcon.setLayoutParams(xlp);
-                xgBarIcon.setTranslationX(0f);
-                xgBarIcon.setTranslationY(0f);
-            }
-            // v1.43: 片库不做反向补偿，与抖音同受底栏缩放，三图标同大
-            if (Math.abs(xgBarIcon.getScaleX() - 1f) > 0.001f) xgBarIcon.setScaleX(1f);
-            if (Math.abs(xgBarIcon.getScaleY() - 1f) > 0.001f) xgBarIcon.setScaleY(1f);
-            if (xgBarIcon.getVisibility() != View.VISIBLE) xgBarIcon.setVisibility(View.VISIBLE);
-        }
     }
 
     private void updateBottomIcons() {
@@ -1425,10 +1451,19 @@ public class MainActivity extends Activity implements FeedPage.Host {
     @Override public void onBackPressed() {
         if (weatherView != null) { hideWeather(); return; }
         if (srcMenuOpen) { dismissSourceMenu(true); return; }
+        boolean landNow = sideways || (cur >= 0 && cur < pages.length && pages[cur] != null && pages[cur].wantsLandscape());
+        if (landNow) {
+            boolean handled = false;
+            if (isXgTabSelected() && cur >= 0 && cur < pages.length && pages[cur] != null) handled = pages[cur].onHostBackPressed();
+            if (!handled && cur >= 0 && cur < pages.length && pages[cur] != null) pages[cur].exitLandscapeMode();
+            sideways = false;
+            updateBottomIcons();
+            return;
+        }
         if (isXgTabSelected()) {
-            if (cur >= 0 && cur < pages.length && pages[cur] != null && pages[cur].onHostBackPressed()) return;   // 播放中 -> 回片库
+            if (cur >= 0 && cur < pages.length && pages[cur] != null && pages[cur].onHostBackPressed()) return;
             int di = dyTabIndex();
-            if (di >= 0 && di != cur) { select(di); return; }   // 片库页 -> 切回抖音源（不直接退出 App）
+            if (di >= 0 && di != cur) { select(di); return; }
         }
         super.onBackPressed();
     }

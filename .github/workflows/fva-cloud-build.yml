@@ -1,0 +1,70 @@
+name: FVA Cloud Build
+on:
+  push:
+    branches:
+      - "fva-cloud-build-*"
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Install Android SDK packages and ECJ
+        run: |
+          set -e
+          SDK="$HOME/android-sdk"
+          mkdir -p "$SDK/cmdline-tools"
+          curl -fL --retry 3 "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip" -o "$RUNNER_TEMP/cmdtools.zip"
+          unzip -q "$RUNNER_TEMP/cmdtools.zip" -d "$SDK/cmdline-tools"
+          mv "$SDK/cmdline-tools/cmdline-tools" "$SDK/cmdline-tools/latest"
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK" --licenses >/dev/null
+          "$SDK/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK" "platforms;android-34" "build-tools;34.0.0"
+          mkdir -p build-work
+          curl -fL --retry 3 "https://repo1.maven.org/maven2/org/eclipse/jdt/ecj/3.37.0/ecj-3.37.0.jar" -o build-work/ecj.jar
+      - name: Compile and sign APK in cloud
+        env:
+          KS_B64: ${{ secrets.FVA_KS_B64 }}
+          KS_STORE_PASS: ${{ secrets.FVA_KS_STORE_PASS }}
+          KS_KEY_PASS: ${{ secrets.FVA_KS_KEY_PASS }}
+        run: |
+          set -e
+          export ANDROID_HOME="$HOME/android-sdk"
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          BT="$ANDROID_HOME/build-tools/34.0.0"
+          AJ="$ANDROID_HOME/platforms/android-34/android.jar"
+          mkdir -p build-work/gen build-work/classes build-work/dex out
+          "$BT/aapt2" compile --dir res -o build-work/res.zip
+          "$BT/aapt2" link -I "$AJ" --manifest AndroidManifest.xml -o build-work/base.apk --java build-work/gen build-work/res.zip --min-sdk-version 24 --target-sdk-version 34 --auto-add-overlay
+          java -jar build-work/ecj.jar -8 -encoding UTF-8 -nowarn -bootclasspath "$AJ" -d build-work/classes $(find src build-work/gen -name '*.java')
+          "$BT/d8" --release --min-api 24 --lib "$AJ" --output build-work/dex $(find build-work/classes -name '*.class')
+          cp build-work/base.apk build-work/unsigned.apk
+          (cd build-work/dex && zip -q -j ../unsigned.apk classes.dex)
+          "$BT/zipalign" -f -p 4 build-work/unsigned.apk build-work/aligned.apk
+          KEYSTORE="$RUNNER_TEMP/shanghua.keystore"
+          printf '%s' "$KS_B64" | base64 -d > "$KEYSTORE"
+          KS_ALIAS=$(keytool -J-Duser.language=en -J-Duser.country=US -list -v -keystore "$KEYSTORE" -storepass "$KS_STORE_PASS" -storetype PKCS12 | sed -n 's/^Alias name: //p' | head -n 1 | tr -d '[:space:]')
+          test -n "$KS_ALIAS"
+          echo "Signing alias: $KS_ALIAS"
+          "$BT/apksigner" sign --ks "$KEYSTORE" --ks-key-alias "$KS_ALIAS" --ks-pass env:KS_STORE_PASS --key-pass env:KS_KEY_PASS --v1-signing-enabled true --v2-signing-enabled true --out build-work/final.apk build-work/aligned.apk
+          "$BT/apksigner" verify --verbose --print-certs build-work/final.apk
+          BADGING=$("$BT/aapt2" dump badging build-work/final.apk | head -n 1)
+          echo "$BADGING"
+          VER=$(printf '%s' "$BADGING" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p")
+          VER_NODOT=$(printf '%s' "$VER" | tr -d '.')
+          NAME="$(TZ=Asia/Shanghai date +%Y%m%d%H%M)v${VER_NODOT}.apk"
+          cp build-work/final.apk "out/$NAME"
+          sha256sum "out/$NAME"
+          ls -lh "out/$NAME"
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fva-cloud-apk
+          path: out/*.apk
+          retention-days: 1
+          if-no-files-found: error
