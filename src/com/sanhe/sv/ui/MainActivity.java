@@ -92,7 +92,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
     private FrameLayout host;
     private ImageView searchBtn;
     private TextView wbCatBtn;
-    private IconView clearBtn;
+    private ImageView clearBtn;
     private LinearLayout clearCell;
     private ImageView xgBarIcon;                 // 底栏左侧固定的星光图标（与右侧当前源图标并排）
     private boolean clearScreen = false;   // v12.1: 微博分类按钮（左上角）
@@ -332,27 +332,22 @@ public class MainActivity extends Activity implements FeedPage.Host {
         wbCatBtn.setVisibility(View.GONE);
 
         // v13.5: 清屏按钮在当前源图标右侧，点后只留源图标和清扫图标，其余淡出
-        clearBtn = new IconView(this, IconView.CLEAR);
+        clearBtn = new ImageView(this);
+        clearBtn.setScaleType(ImageView.ScaleType.FIT_CENTER);
         clearCell = new LinearLayout(this);
         clearCell.setOrientation(LinearLayout.VERTICAL);
-        clearCell.setGravity(Gravity.CENTER_HORIZONTAL);
+        clearCell.setGravity(Gravity.CENTER);
         clearCell.setContentDescription("清屏");
         clearCell.setClickable(true);
         clearCell.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { toggleClearScreen(); } });
-        clearCell.addView(clearBtn, new LinearLayout.LayoutParams(dp(40), dp(40)));
-        TextView clearLabel = new TextView(this);
-        clearLabel.setText("清屏");
-        clearLabel.setTextColor(0xFFFFFFFF);
-        clearLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
-        clearLabel.setGravity(Gravity.CENTER);
-        clearLabel.setShadowLayer(dp(2f), 0f, dp(1), 0xF0000000);
-        clearCell.addView(clearLabel);
-        FrameLayout.LayoutParams xlp = new FrameLayout.LayoutParams(dp(48), FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-        xlp.leftMargin = dp(78); xlp.bottomMargin = dp(34);   // 双图标并排后向右让开，避免擦到右侧图标
+        clearCell.addView(clearBtn, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        FrameLayout.LayoutParams xlp = new FrameLayout.LayoutParams(dp(48), dp(48), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        xlp.leftMargin = dp(78); xlp.bottomMargin = dp(22);   // 中心距底与底栏抖音/星光图标对齐，无文字
         root.addView(clearCell, xlp);
+        syncClearBtnIcon();
         if (getSharedPreferences("ui", MODE_PRIVATE).getBoolean("clear_screen", false)) {
             clearScreen = true;
-            if (clearBtn != null) clearBtn.setActive(true);
+            if (clearBtn != null) syncClearBtnIcon();
             // 页面建好后应用清屏（post 等 ensurePage）
             root.post(new Runnable() { @Override public void run() {
                 if (pages[cur] != null) pages[cur].setUiHidden(true);
@@ -512,6 +507,8 @@ public class MainActivity extends Activity implements FeedPage.Host {
 
     /** v2.5: landscape hides the bottom strip (platform icons); portrait shows it again. */
     /** 横屏时清屏按钮放在最左侧、横竖屏切换按钮（rotateBtn，高 42dp 垂直居中、左距 14dp）正下方；竖屏保持原位。 */
+    private boolean isXgTabSelected() { return cur >= 0 && cur < PLATFORMS.length && "xg4k".equals(PLATFORMS[cur]); }
+
     private void positionClearCell(boolean land, int h) {
         if (clearCell == null || rootView == null) return;
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) clearCell.getLayoutParams();
@@ -528,7 +525,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
                 clearCell.setLayoutParams(lp);
             }
         } else {
-            int wantML = dp(78), wantMB = dp(34);
+            int wantML = dp(78), wantMB = dp(22);
             if (lp.gravity != (Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL) || lp.leftMargin != wantML || lp.bottomMargin != wantMB) {
                 lp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
                 lp.leftMargin = wantML;
@@ -537,7 +534,8 @@ public class MainActivity extends Activity implements FeedPage.Host {
                 clearCell.setLayoutParams(lp);
             }
         }
-        if (clearCell.getVisibility() != View.VISIBLE) clearCell.setVisibility(View.VISIBLE);
+        boolean wantVis = !isXgTabSelected();
+        if (clearCell.getVisibility() != (wantVis ? View.VISIBLE : View.GONE)) clearCell.setVisibility(wantVis ? View.VISIBLE : View.GONE);
     }
 
     private void updateBottomIcons() {
@@ -550,6 +548,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
         }
         boolean land = w > h;
         positionClearCell(land, h);
+        if (isXgTabSelected() && bottomIcons != null) { bottomIcons.setVisibility(View.GONE); }
         if (land == sideways) return;
         sideways = land;
         if (bottomIcons != null) {
@@ -560,9 +559,11 @@ public class MainActivity extends Activity implements FeedPage.Host {
                     if (sideways && bottomIcons != null) bottomIcons.setVisibility(View.GONE);
                 } }).start();
             } else {
-                bottomIcons.setVisibility(View.VISIBLE);
-                bottomIcons.setAlpha(0f);
-                bottomIcons.animate().alpha(1f).setDuration(300).start();
+                if (!isXgTabSelected()) {
+                    bottomIcons.setVisibility(View.VISIBLE);
+                    bottomIcons.setAlpha(0f);
+                    bottomIcons.animate().alpha(1f).setDuration(300).start();
+                }
             }
         }
         updateSearchVisibility();
@@ -613,12 +614,13 @@ public class MainActivity extends Activity implements FeedPage.Host {
     @Override public boolean showsLoadingInIconBar() { return true; }
 
     @Override public void onLoadingState(boolean loading) {
-        boolean show = loading && splashGone;   // 启动页显示及滑出期间不显示加载圈，放在启动页下一层级
+        boolean show = loading && splashGone && !isXgTabSelected();   // 启动页显示及滑出期间不显示加载圈，放在启动页下一层级
         if (tabSpinner != null) { tabSpinner.setVisibility(show ? View.VISIBLE : View.GONE); if (show) tabSpinner.bringToFront(); }
     }
 
     @Override public void onPausedState(boolean paused) {
-        if (tabPaused != null) { tabPaused.setVisibility(paused ? View.VISIBLE : View.GONE); if (paused) tabPaused.bringToFront(); }
+        boolean want = paused && !isXgTabSelected();
+        if (tabPaused != null) { tabPaused.setVisibility(want ? View.VISIBLE : View.GONE); if (want) tabPaused.bringToFront(); }
     }
 
     /** v3.0: small round badge drawn on the bottom selected icon while the clip is paused. */
@@ -674,6 +676,10 @@ public class MainActivity extends Activity implements FeedPage.Host {
         } }, "xhs-debug").start();
     }
 
+    private void syncClearBtnIcon() {
+        if (clearBtn != null) clearBtn.setImageResource(clearScreen ? R.drawable.ic_clear_active : R.drawable.ic_clear_normal);
+    }
+
     private void toggleClearScreen() {
         clearScreen = !clearScreen;
         getSharedPreferences("ui", MODE_PRIVATE).edit().putBoolean("clear_screen", clearScreen).apply();
@@ -694,7 +700,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
                 v.animate().alpha(1f).setDuration(350L).start();
             }
         }
-        if (clearBtn != null) clearBtn.setActive(clearScreen);
+        syncClearBtnIcon();
     }
     private void showWbCategoryMenu() {
         final String[][] cats = com.sanhe.sv.net.WeiboApi.CATEGORIES;
@@ -1175,7 +1181,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
     /** v7.1: 收起动画（向下滑出 + 缩小 + 淡出），结束后移除并清掉背景模糊。
      *  v8.5: resumePlay=true 表示「取消」（点面板外 / 返回键）-> 把面板打开时暂停的视频接着播；false 表示确认切换 -> 丢掉暂停标记。 */
     /** 点底栏星光图标弹出：选择片库接口（星光4K + 巨量/暴风/量子等），点某项跳转到该接口的双列片库列表。 */
-    private void showXgLibMenu() {
+    void showXgLibMenu() {
         if (srcMenuOpen || rootView == null) return;
         final com.sanhe.sv.net.XgApi.Source[] libs = com.sanhe.sv.net.XgApi.SOURCES;
         final boolean blurOk = android.os.Build.VERSION.SDK_INT >= 31;
@@ -1304,7 +1310,11 @@ public class MainActivity extends Activity implements FeedPage.Host {
 
     @Override public void onBackPressed() {
         if (srcMenuOpen) { dismissSourceMenu(true); return; }
-        if (cur >= 0 && cur < pages.length && pages[cur] != null && pages[cur].onHostBackPressed()) return;
+        if (isXgTabSelected()) {
+            if (cur >= 0 && cur < pages.length && pages[cur] != null && pages[cur].onHostBackPressed()) return;   // 播放中 -> 回片库
+            int di = dyTabIndex();
+            if (di >= 0 && di != cur) { select(di); return; }   // 片库页 -> 切回抖音源（不直接退出 App）
+        }
         super.onBackPressed();
     }
 
@@ -1351,6 +1361,14 @@ public class MainActivity extends Activity implements FeedPage.Host {
         try { com.sanhe.sv.diag.Diag.log("Main", "icons fixed: center=dy, left=xg4k, cur=" + cur + " pf=" + PLATFORMS[cur]); } catch (Throwable ignored) {}
         if (tabSpinner != null) { tabSpinner.setTranslationX(0f); tabSpinner.bringToFront(); }
         if (tabPaused != null) { tabPaused.setTranslationX(0f); tabPaused.bringToFront(); }
+        if (isXgTabSelected()) {
+            if (bottomIcons != null) bottomIcons.setVisibility(View.GONE);
+            if (clearCell != null) clearCell.setVisibility(View.GONE);
+            if (tabSpinner != null) tabSpinner.setVisibility(View.GONE);
+            if (tabPaused != null) tabPaused.setVisibility(View.GONE);
+        } else {
+            if (bottomIcons != null && !sideways && bottomIcons.getVisibility() != View.VISIBLE) bottomIcons.setVisibility(View.VISIBLE);
+        }
     }
 
     private void applyIconFrame(float t, float[] fromTx, float[] fromA, float[] fromS, float[] fromR,

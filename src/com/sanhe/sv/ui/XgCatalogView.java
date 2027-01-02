@@ -44,6 +44,7 @@ public final class XgCatalogView extends FrameLayout {
     public interface Callback {
         void onPick(Item it);
         void onResumeClip();
+        void onSwitchLib();
     }
 
     private static final String[][] CATS = {
@@ -107,13 +108,17 @@ public final class XgCatalogView extends FrameLayout {
         titleTv.setTypeface(null, android.graphics.Typeface.BOLD);
         titleRow.addView(titleTv, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView hintTv = new TextView(context);
-        hintTv.setText("点封面播放 · 上滑浏览");
-        hintTv.setTextSize(11f);
-        hintTv.setTextColor(0xFF8E97AC);
-        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
-        hlp.rightMargin = dp(6);
-        titleRow.addView(hintTv, hlp);
+        TextView switchBtn = new TextView(context);
+        switchBtn.setText("换接口");
+        switchBtn.setTextSize(11.5f);
+        switchBtn.setTextColor(0xFFFFC93C);
+        switchBtn.setGravity(Gravity.CENTER);
+        switchBtn.setPadding(dp(9), dp(5), dp(9), dp(5));
+        switchBtn.setBackground(pill(0x26FFC93C, 13));
+        switchBtn.setOnClickListener(new OnClickListener() { @Override public void onClick(View v) { if (cb != null) cb.onSwitchLib(); } });
+        LinearLayout.LayoutParams swlp = new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+        swlp.rightMargin = dp(6);
+        titleRow.addView(switchBtn, swlp);
 
         continueBtn = new TextView(context);
         continueBtn.setText("继续播放");

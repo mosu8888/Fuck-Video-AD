@@ -248,9 +248,11 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     private boolean refreshing = false;                        // a link refresh for showingKey is in flight
     private int resumeMs = 0;                                  // position the next setSource should start from
     private com.sanhe.sv.ui.XgCatalogView xgCatalog;
-    private TextView xgBackBtn;
+    private FrameLayout xgBackBtn;
     private FrameLayout landBar;
     private View landBarFill;
+    private LinearLayout xgEpCell;
+    private android.app.Dialog xgEpDlg;
     private boolean xgCatalogShowing = true;
     private volatile boolean xgPicking = false;
     private int lastPosMs = 0;                                 // last playback position reported by the ticker
@@ -544,23 +546,25 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             xgCatalog = new com.sanhe.sv.ui.XgCatalogView(getContext(), new com.sanhe.sv.ui.XgCatalogView.Callback() {
                 @Override public void onPick(Item it) { playXgFromCatalog(it); }
                 @Override public void onResumeClip() { resumeXgClip(); }
+                @Override public void onSwitchLib() { if (getContext() instanceof MainActivity) ((MainActivity) getContext()).showXgLibMenu(); }
             });
             xgCatalog.setTopInset(dp(24));
 
-            xgBackBtn = new TextView(getContext());
-            xgBackBtn.setText("‹ 返回片库");
-            xgBackBtn.setTextSize(13f);
-            xgBackBtn.setTextColor(0xFFFFFFFF);
-            xgBackBtn.setGravity(Gravity.CENTER);
-            xgBackBtn.setPadding(dp(11), dp(7), dp(11), dp(7));
+            xgBackBtn = new FrameLayout(getContext());
+            xgBackBtn.setClickable(true);
+            xgBackBtn.setContentDescription("返回片库");
             GradientDrawable bbg = new GradientDrawable();
-            bbg.setColor(0xAA1B2232);
-            bbg.setCornerRadius(dp(16));
+            bbg.setShape(GradientDrawable.OVAL);
+            bbg.setColor(0xB31A1A1E);
             bbg.setStroke(Math.max(1, dp(1)), 0x44FFFFFF);
             xgBackBtn.setBackground(bbg);
             xgBackBtn.setOnClickListener(new OnClickListener() { @Override public void onClick(View v) { returnToCatalog(null); } });
-            LayoutParams blp = new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.END);
-            blp.topMargin = dp(8); blp.rightMargin = dp(12);
+            ImageView backIv = new ImageView(getContext());
+            backIv.setImageResource(com.sanhe.sv.R.drawable.ic_back_chevron);
+            backIv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            xgBackBtn.addView(backIv, new FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER));
+            LayoutParams blp = new LayoutParams(dp(ISLAND_H_DP), dp(ISLAND_H_DP), Gravity.TOP | Gravity.START);
+            blp.topMargin = dp(34); blp.leftMargin = dp(8);
             addView(xgBackBtn, blp);
             xgBackBtn.setVisibility(GONE);
 
@@ -580,11 +584,13 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             if (isXgCatalogShowing()) xgCatalog.bringToFront();
         }
         if (xgBackBtn != null) {
-            boolean showBack = !isXgCatalogShowing() && !uiHidden && visible;
+            boolean showBack = "xg4k".equals(platform) && xgCatalog != null && !xgCatalogShowing && !uiHidden && visible;
             xgBackBtn.setVisibility(showBack ? VISIBLE : GONE);
             if (showBack) xgBackBtn.bringToFront();
         }
+        syncXgBackBtnPos();
         if (isXgCatalogShowing() && host != null) { host.onLoadingState(false); host.onPausedState(false); }
+        syncXgEpButton();
         updateLandBar();
     }
 
@@ -659,6 +665,238 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         try { video.play(); } catch (Throwable ignored) {}
         updateLoadingBadge();
         armWatchdog();
+    }
+
+    private boolean isXgFullPlayMode() { return "xg4k".equals(platform) && xgCatalog != null && !xgCatalogShowing; }
+
+    /** 选集按钮：尺寸、文字、间距与 addCell 完全一致，放在左列 autoCell 原位置。 */
+    private LinearLayout makeXgEpisodeCell() {
+        LinearLayout cell = new LinearLayout(getContext());
+        cell.setOrientation(LinearLayout.VERTICAL);
+        cell.setGravity(Gravity.CENTER_HORIZONTAL);
+        cell.setPadding(dp(6), dp(4), dp(6), dp(4));
+        View ic = new View(getContext()) {
+            private final android.graphics.Paint p = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+            @Override protected void onDraw(android.graphics.Canvas canvas) {
+                super.onDraw(canvas);
+                int w = getWidth(), h = getHeight();
+                if (w <= 0 || h <= 0) return;
+                float rowH = h / 4.2f;
+                float gap = (h - rowH * 3) / 2f;
+                for (int i = 0; i < 3; i++) {
+                    float top = gap + i * (rowH + gap);
+                    p.setColor(Color.WHITE);
+                    float r = rowH * 0.35f;
+                    canvas.drawRoundRect(dp(2), top, dp(2) + rowH * 0.7f, top + rowH, r, r, p);
+                    canvas.drawRoundRect(dp(6) + rowH * 0.4f, top + rowH * 0.28f, w - dp(3), top + rowH * 0.72f, r, r, p);
+                }
+            }
+        };
+        cell.addView(ic, new LinearLayout.LayoutParams(dp(COL_ICON_DP), dp(COL_ICON_DP)));
+        TextView tv = new TextView(getContext());
+        tv.setText("选集");
+        tv.setTextColor(Color.WHITE);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, COL_LABEL_SP);
+        tv.setGravity(Gravity.CENTER);
+        tv.setShadowLayer(dp(2.8f), 0f, dp(1), 0xE6000000);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+        tlp.topMargin = dp(1);
+        cell.addView(tv, tlp);
+        cell.setClickable(true);
+        cell.setContentDescription("选集");
+        cell.setOnClickListener(new OnClickListener() { @Override public void onClick(View v) { showXgEpisodeDialog(); } });
+        cell.setVisibility(GONE);
+        return cell;
+    }
+
+    private void syncXgEpButton() {
+        if (xgEpCell == null) return;
+        Item it = mgr == null ? null : mgr.current();
+        int count = (it != null && "xg4k".equals(it.platform)) ? com.sanhe.sv.net.XgApi.episodeCount(it.key()) : 0;
+        boolean show = isXgFullPlayMode() && count > 1 && !uiHidden && !landscapeNow && visible;
+        int want = show ? VISIBLE : GONE;
+        if (xgEpCell.getVisibility() != want) xgEpCell.setVisibility(want);
+        if (autoCell != null && autoCell.getVisibility() != GONE && "xg4k".equals(platform)) autoCell.setVisibility(GONE);
+    }
+
+    /** 选集弹窗：样式对齐切换源弹窗（深色圆角面板 + 4 列带边框格子 + 当前集金色高亮，底部升起）。 */
+    private void showXgEpisodeDialog() {
+        final Item cur = mgr == null ? null : mgr.current();
+        if (cur == null) return;
+        final java.util.List<com.sanhe.sv.net.XgApi.Episode> eps = com.sanhe.sv.net.XgApi.getEpisodes(cur.key());
+        if (eps == null || eps.isEmpty()) { toast("这部片没有分集信息"); return; }
+        if (xgEpDlg != null && xgEpDlg.isShowing()) { xgEpDlg.dismiss(); return; }
+
+        final boolean wasPlaying = !userPaused && video.isPlaying();
+        try { video.pause(); } catch (Throwable ignored) {}
+        final int curIdx = Math.max(0, Math.min(eps.size() - 1, com.sanhe.sv.net.XgApi.getCurrentEpIndex(cur.key())));
+
+        final android.app.Dialog dlg = new android.app.Dialog(getContext());
+        dlg.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
+        dlg.setCanceledOnTouchOutside(true);
+
+        FrameLayout outer = new FrameLayout(getContext());
+        outer.setPadding(dp(10), dp(10), dp(10), bottomInset + dp(64));
+
+        LinearLayout panel = new LinearLayout(getContext());
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(dp(12), dp(12), dp(12), dp(12));
+        GradientDrawable pbg = new GradientDrawable();
+        pbg.setColor(0xF0191E2A);
+        pbg.setCornerRadius(dp(22));
+        pbg.setStroke(Math.max(1, dp(1)), 0x33FFFFFF);
+        panel.setBackground(pbg);
+
+        LinearLayout head = new LinearLayout(getContext());
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title = new TextView(getContext());
+        title.setText("选集（共 " + eps.size() + " 集）");
+        title.setTextColor(0xFFFFFFFF);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+        title.setTypeface(null, android.graphics.Typeface.BOLD);
+        head.addView(title, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView closeTv = new TextView(getContext());
+        closeTv.setText("取消");
+        closeTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        closeTv.setTextColor(0xCCFFFFFF);
+        closeTv.setGravity(Gravity.CENTER);
+        closeTv.setPadding(dp(10), dp(4), dp(10), dp(4));
+        closeTv.setOnClickListener(new OnClickListener() { @Override public void onClick(View v) { dlg.dismiss(); } });
+        head.addView(closeTv, new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+        hlp.bottomMargin = dp(10);
+        panel.addView(head, hlp);
+
+        android.widget.ScrollView sv = new android.widget.ScrollView(getContext());
+        sv.setVerticalScrollBarEnabled(false);
+        LinearLayout grid = new LinearLayout(getContext());
+        grid.setOrientation(LinearLayout.VERTICAL);
+        int gap = dp(7);
+        int screenW = getResources().getDisplayMetrics().widthPixels;
+        int cellW = (int) Math.min(dp(82), (screenW - dp(68) - gap * 3) / 4);
+        int cellH = dp(40);
+
+        for (int i = 0; i < eps.size(); i++) {
+            if (i % 4 == 0) {
+                LinearLayout row = new LinearLayout(getContext());
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER);
+                LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+                if (i > 0) rlp.topMargin = gap;
+                grid.addView(row, rlp);
+            }
+            final int idx = i;
+            LinearLayout box = new LinearLayout(getContext());
+            box.setGravity(Gravity.CENTER);
+            boolean sel = i == curIdx;
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(sel ? 0x33FFC93C : 0x14FFFFFF);
+            bg.setCornerRadius(dp(11));
+            bg.setStroke(Math.max(1, dp(1)), sel ? 0xFFFFC93C : 0x44FFFFFF);
+            box.setBackground(bg);
+            box.setClickable(true);
+            TextView tv = new TextView(getContext());
+            String lbl = eps.get(i).label;
+            tv.setText(lbl);
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, lbl.length() > 6 ? 11.5f : 13f);
+            tv.setSingleLine(true);
+            tv.setTextColor(sel ? 0xFFFFC93C : 0xFFFFFFFF);
+            tv.setGravity(Gravity.CENTER);
+            box.addView(tv, new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
+            box.setOnClickListener(new OnClickListener() { @Override public void onClick(View v) {
+                dlg.dismiss();
+                playXgEpisode(idx);
+            } });
+            LinearLayout row = (LinearLayout) grid.getChildAt(grid.getChildCount() - 1);
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(cellW, cellH);
+            if (i % 4 != 0) blp.leftMargin = gap;
+            row.addView(box, blp);
+        }
+        sv.addView(grid, new android.widget.FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+        int maxH = Math.min(dp(380), (int) (getResources().getDisplayMetrics().heightPixels * 0.52f));
+        panel.addView(sv, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, maxH));
+        outer.addView(panel, new FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.BOTTOM));
+
+        dlg.setContentView(outer);
+        dlg.setOnDismissListener(new android.content.DialogInterface.OnDismissListener() {
+            @Override public void onDismiss(android.content.DialogInterface dialog) {
+                xgEpDlg = null;
+                // 取消弹窗时如果之前在播，接着原位置播
+                if (isXgFullPlayMode() && wasPlaying && showingKey != null && !userPaused) {
+                    try { video.play(); } catch (Throwable ignored) {}
+                }
+            }
+        });
+        xgEpDlg = dlg;
+        dlg.show();
+        if (dlg.getWindow() != null) {
+            dlg.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(0x00000000));
+            dlg.getWindow().setLayout(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
+            dlg.getWindow().setGravity(Gravity.BOTTOM);
+        }
+    }
+
+    /** 点击某一集后切换该集播放（后台先验通该集 m3u8 再交给播放器）。 */
+    private void playXgEpisode(final int idx) {
+        if (xgPicking) return;
+        final Item cur = mgr == null ? null : mgr.current();
+        if (cur == null) return;
+        xgPicking = true;
+        resumeMs = 0; lastPosMs = 0;
+        if (video != null) video.setStartPositionMs(0);
+        frameShown = false; buffering = false;
+        updateLoadingBadge();
+        toast("正在切换到第 " + (idx + 1) + " 集…");
+        new Thread(new Runnable() { @Override public void run() {
+            final String ok = com.sanhe.sv.net.XgApi.resolveEpisode(cur, idx);
+            main.post(new Runnable() { @Override public void run() {
+                xgPicking = false;
+                if (ok == null || ok.isEmpty()) {
+                    toast("这一集暂时没测到可用线路，换一集试试");
+                    if (!userPaused && isXgFullPlayMode()) { try { video.play(); } catch (Throwable ignored) {} }
+                    return;
+                }
+                cur.playUrl = ok;
+                urlIdx = 0;
+                urlCandidates = com.sanhe.sv.net.MediaUrls.playOrder(cur);
+                urlLabels = new ArrayList<>();
+                badKeys.remove(cur.key());
+                try { urlRetries.remove(cur.key()); } catch (Throwable ignored) {}
+                lastPlayerError = "";
+                userPaused = false;
+                videoError = false;
+                frameShown = false;
+                updatePauseUi();
+                // 同一 key 直接走显式换地址播放（不走 render 的 key 相等判断）
+                startUrl(ok);
+                armWatchdog();
+                updateLoadingBadge();
+            } });
+        } }, "xg-ep-switch").start();
+    }
+
+    private void syncXgBackBtnPos() {
+        if (!"xg4k".equals(platform)) return;
+        boolean fullPlay = xgCatalog != null && !xgCatalogShowing;
+        int baseL = leftInset + dp(8);
+        // 播放页给返回按钮让位：博主头像胶囊右移 44dp（按钮 34dp + 间隔 10dp）；回片库恢复原位
+        if (authorRow != null) {
+            LayoutParams alp = (LayoutParams) authorRow.getLayoutParams();
+            int wantAl = baseL + (fullPlay ? dp(44) : 0);
+            if (alp.leftMargin != wantAl) { alp.leftMargin = wantAl; authorRow.setLayoutParams(alp); }
+        }
+        if (xgBackBtn != null) {
+            boolean land = getWidth() > getHeight() && getHeight() > 0;
+            LayoutParams blp = (LayoutParams) xgBackBtn.getLayoutParams();
+            int wantT = topInset + (land ? dp(6) : dp(2));   // 与头像胶囊同一水平线；横屏略下移避开顶部进度细线
+            if (blp.leftMargin != baseL || blp.topMargin != wantT || blp.gravity != (Gravity.TOP | Gravity.START)) {
+                blp.gravity = Gravity.TOP | Gravity.START;
+                blp.leftMargin = baseL; blp.topMargin = wantT; blp.rightMargin = 0; blp.bottomMargin = 0;
+                xgBackBtn.setLayoutParams(blp);
+            }
+        }
     }
 
     public void openXgSource(com.sanhe.sv.net.XgApi.Source src) {
@@ -1340,6 +1578,10 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         autoIcon = addCell(leftBar, IconView.AUTOUP, "自动滑", new OnClickListener() { @Override public void onClick(View v) { toggleAutoSwipe(); } });
         autoIcon.setActive(autoSwipe);
         autoCell = (LinearLayout) autoIcon.getParent();
+        if ("xg4k".equals(platform)) {
+            xgEpCell = makeXgEpisodeCell();
+            leftBar.addView(xgEpCell, 0);
+        }
         if (liveTab) {
             // v5.5: 清晰度「切换」按钮 = 左列最上面一格，紧贴在 看直播/看视频 正上方；图标（原切换双箭头）+ 文字「切换」
             // 的尺寸 / 颜色 / 阴影和 看直播/看视频 那格完全一样（同一个 addCell 规格），同宽同框；只有直播多档清晰度时才显示。
@@ -1832,8 +2074,9 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             hintView.setLayoutParams(hlp);
             if (land) clearHintState();
         }
-        alp.leftMargin = left + dp(8); alp.rightMargin = right + dp(20);
+        alp.leftMargin = left + dp(8) + (("xg4k".equals(platform) && !isXgCatalogShowing()) ? dp(44) : 0); alp.rightMargin = right + dp(20);
         authorRow.setLayoutParams(alp);
+        syncXgBackBtnPos();
 
         // v3.5: the left / right button columns are lifted so their rounded frames end 14dp ABOVE the bottom
         // bar frame (they never cross it any more). bottomReserve = distance from the bottom inset to the
@@ -2623,7 +2866,8 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
 
     /** Live-room chrome: no comment / download cells, no progress bar, no prefetch. */
     private void applyLiveChrome() {
-        if (autoCell != null) autoCell.setVisibility(liveMode ? GONE : VISIBLE);
+        if (autoCell != null) autoCell.setVisibility((liveMode || "xg4k".equals(platform)) ? GONE : VISIBLE);
+        syncXgEpButton();
         if (commentCellL != null) commentCellL.setVisibility(liveMode ? GONE : VISIBLE);
         if (downloadCellL != null) downloadCellL.setVisibility(liveMode ? GONE : VISIBLE);
         updateProgressUi();

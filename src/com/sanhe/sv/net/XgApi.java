@@ -63,6 +63,19 @@ public final class XgApi {
 
     private static final Map<String, String> ITEM_API = new ConcurrentHashMap<String, String>();
     private static final Map<String, String> ITEM_VODID = new ConcurrentHashMap<String, String>();
+    private static final Map<String, List<Episode>> ITEM_EPS = new ConcurrentHashMap<String, List<Episode>>();
+    private static final Map<String, Integer> ITEM_EP_IDX = new ConcurrentHashMap<String, Integer>();
+
+    public static final class Episode {
+        public final String label;
+        public final List<String> urls;
+        public Episode(String label, List<String> urls) { this.label = label; this.urls = urls; }
+    }
+
+    public static int episodeCount(String key) { List<Episode> e = ITEM_EPS.get(key); return e == null ? 0 : e.size(); }
+    public static List<Episode> getEpisodes(String key) { return ITEM_EPS.get(key); }
+    public static int getCurrentEpIndex(String key) { Integer i = ITEM_EP_IDX.get(key); return i == null ? 0 : i; }
+    public static void setCurrentEpIndex(String key, int idx) { ITEM_EP_IDX.put(key, idx); }
 
     /** 默认星光4K列表（兼容调用）。 */
     public List<Item> browse(int pg, int typeId, String keyword) {
@@ -95,8 +108,10 @@ public final class XgApi {
                 String vid = o.optString("vod_id", "").trim();
                 if (vid.isEmpty()) vid = o.optString("id", "").trim();
                 String name = o.optString("vod_name", "").trim();
-                List<String> urls = extractFirstEpM3u8(o.optString("vod_play_url", ""));
-                if (vid.isEmpty() || name.isEmpty() || urls.isEmpty()) continue;
+                String puText = o.optString("vod_play_url", "");
+                List<Episode> eps = parseEpisodes(puText);
+                if (vid.isEmpty() || name.isEmpty() || eps.isEmpty()) continue;
+                List<String> urls = eps.get(0).urls;
 
                 String tname = o.optString("type_name", "").trim();
                 String remarks = o.optString("vod_remarks", "").trim();
@@ -107,7 +122,7 @@ public final class XgApi {
                 it.id = prefix + vid;
                 it.title = name;
                 it.badge = sub;
-                it.author = "星光4K · " + src.name;
+                it.author = "片库 " + src.name;
                 it.authorId = "";
                 it.coverUrl = coverOf(o.optString("vod_pic", ""), src.api);
                 it.playUrl = urls.get(0);
@@ -123,6 +138,8 @@ public final class XgApi {
                 if (ITEM_VODID.size() > 6000) ITEM_VODID.clear();
                 ITEM_API.put(it.key(), src.api);
                 ITEM_VODID.put(it.key(), vid);
+                ITEM_EPS.put(it.key(), eps);
+                ITEM_EP_IDX.put(it.key(), 0);
                 out.add(it);
             }
         } catch (Throwable t) {
@@ -376,6 +393,86 @@ public final class XgApi {
     }
 
     /** 从 vod_play_url 各线路的第 1 集里提取 m3u8 候选（避免拿第 N 集当正片播）。 */
+    /** 解析 vod_play_url 全部剧集：取集数最多的线路为主序列，合并其它线路同集号的 m3u8 作为兜底。 */
+    private static List<Episode> parseEpisodes(String pu) {
+        List<List<Episode>> lines = new ArrayList<List<Episode>>();
+        if (pu != null && !pu.isEmpty()) {
+            for (String group : pu.split("\\$\\$\\$")) {
+                int dollar = group.indexOf('$');
+                String rest = dollar >= 0 ? group.substring(dollar + 1) : group;
+                String[] raw = rest.split("#");
+                List<Episode> lineEps = new ArrayList<Episode>();
+                for (int i = 0; i < raw.length; i++) {
+                    String seg = raw[i].trim();
+                    if (seg.isEmpty()) continue;
+                    int d = seg.indexOf('$');
+                    String lbl = d > 0 ? seg.substring(0, d).trim() : "";
+                    String uPart = d >= 0 ? seg.substring(d + 1) : seg;
+                    List<String> u = extractSegM3u8(uPart);
+                    if (u.isEmpty()) continue;
+                    if (lbl.isEmpty()) lbl = "第" + (i + 1) + "集";
+                    lineEps.add(new Episode(lbl, new ArrayList<String>(u)));
+                }
+                if (!lineEps.isEmpty()) lines.add(lineEps);
+            }
+        }
+        if (lines.isEmpty()) return new ArrayList<Episode>();
+        List<Episode> best = lines.get(0);
+        for (List<Episode> l : lines) if (l.size() > best.size()) best = l;
+        List<Episode> out = new ArrayList<Episode>();
+        for (int i = 0; i < best.size(); i++) {
+            Episode base = best.get(i);
+            Set<String> all = new LinkedHashSet<String>(base.urls);
+            for (List<Episode> l : lines) {
+                if (l == best || i >= l.size()) continue;
+                for (String u : l.get(i).urls) all.add(u);
+            }
+            String lbl = base.label;
+            if (out.size() != i || lbl.length() > 12) lbl = "第" + (i + 1) + "集";
+            out.add(new Episode(lbl, new ArrayList<String>(all)));
+        }
+        return out;
+    }
+
+    private static List<String> extractSegM3u8(String part) {
+        List<String> direct = new ArrayList<String>();
+        List<String> derived = new ArrayList<String>();
+        for (String u : httpTokens(part)) {
+            String low = u.toLowerCase();
+            if (low.contains(".m3u8")) {
+                if (!direct.contains(u)) direct.add(u);
+            } else if (low.contains("/play/") && !low.contains(".html")) {
+                String clean = u.split("\\?")[0].replaceAll("/+$", "");
+                String cand = clean + "/index.m3u8";
+                if (!direct.contains(cand) && !derived.contains(cand)) derived.add(cand);
+            }
+        }
+        List<String> out = new ArrayList<String>(direct);
+        out.addAll(derived);
+        return out;
+    }
+
+    /** 切到指定第 idx 集播放（后台线程验流该集候选，通了返回该集 m3u8 地址）。 */
+    public static String resolveEpisode(Item it, int idx) {
+        if (it == null) return null;
+        List<Episode> eps = ITEM_EPS.get(it.key());
+        if (eps == null || idx < 0 || idx >= eps.size()) return null;
+        List<String> urls = new ArrayList<String>(eps.get(idx).urls);
+        long deadline = System.currentTimeMillis() + 18000L;
+        String ok = resolveInList(urls, false, deadline);
+        if (ok == null && System.currentTimeMillis() < deadline) ok = resolveInList(urls, true, deadline);
+        try { Diag.dlog(PLATFORM, "play", "resolveEpisode key=" + it.key() + " ep=" + idx + " ok=" + (ok != null)); } catch (Throwable ignored) {}
+        if (ok != null) {
+            ITEM_EP_IDX.put(it.key(), idx);
+            Episode e = eps.get(idx);
+            StringBuilder ex = new StringBuilder();
+            for (int i = 0; i < e.urls.size() && i < 5; i++) { if (i > 0) ex.append('\n'); ex.append(e.urls.get(i)); }
+            it.playUrl = ok;
+            it.extra = ex.toString();
+        }
+        return ok;
+    }
+
     private static List<String> extractFirstEpM3u8(String pu) {
         List<String> direct = new ArrayList<String>();
         List<String> derived = new ArrayList<String>();
