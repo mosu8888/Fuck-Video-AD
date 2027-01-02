@@ -69,8 +69,8 @@ public final class XgCatalogView extends FrameLayout {
     private TextView checkingTv;
     private EditText searchInput;
     private GridView grid;
-    private android.widget.ScrollView catScroll;
-    private LinearLayout catRowsBox;
+    private android.widget.ScrollView cardScroll;
+    private LinearLayout cardRowsBox;
     private final List<TextView> catChips = new ArrayList<TextView>();
 
     private static final class CachedPage {
@@ -224,15 +224,15 @@ public final class XgCatalogView extends FrameLayout {
             loadMore();
         } });
 
-        catScroll = new CatScrollView(context);
-        catScroll.setVerticalScrollBarEnabled(false);
-        catScroll.setPadding(dp(12), dp(6), dp(12), dp(90));
-        catScroll.setClipToPadding(false);
-        catRowsBox = new LinearLayout(context);
-        catRowsBox.setOrientation(LinearLayout.VERTICAL);
-        catScroll.addView(catRowsBox, new android.widget.ScrollView.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+        cardScroll = new CatScrollView(context);
+        cardScroll.setVerticalScrollBarEnabled(false);
+        cardScroll.setPadding(dp(12), dp(6), dp(12), dp(90));
+        cardScroll.setClipToPadding(false);
+        cardRowsBox = new LinearLayout(context);
+        cardRowsBox.setOrientation(LinearLayout.VERTICAL);
+        cardScroll.addView(cardRowsBox, new android.widget.ScrollView.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
         adapter = new CatAdapter();
-        root.addView(catScroll, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f));
+        root.addView(cardScroll, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f));
 
         checkingTv = new TextView(context);
         checkingTv.setText("正在检测可用线路…");
@@ -391,7 +391,7 @@ public final class XgCatalogView extends FrameLayout {
             synchronized (PAGE_CACHE) { PAGE_CACHE.put(cacheK, new CachedPage(new ArrayList<Item>(items), System.currentTimeMillis())); }
             adapter.notifyDataSetChanged();
             updateStatus(false);
-            if (catRowsBox.getChildCount() > 0) catScroll.scrollTo(0, 0);
+            if (cardRowsBox.getChildCount() > 0) cardScroll.scrollTo(0, 0);
         } else if (batch == null && hadCache && !items.isEmpty()) {
             statusTv.setText(source.name + " · 显示缓存列表（后台刷新未成功，保留旧数据）");
         } else {
@@ -495,15 +495,15 @@ public final class XgCatalogView extends FrameLayout {
     }
 
     private void rebuildCardRows() {
-        if (catRowsBox == null || adapter == null) return;
-        catRowsBox.removeAllViews();
+        if (cardRowsBox == null || adapter == null) return;
+        cardRowsBox.removeAllViews();
         int n = items.size();
         for (int i = 0; i < n; i += 2) {
             final int posL = i;
             LinearLayout row = new LinearLayout(ctx);
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setGravity(Gravity.TOP);
-            View vLeft = adapter.getView(i, null, catRowsBox);
+            View vLeft = adapter.getView(i, null, cardRowsBox);
             vLeft.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View v) { if (cb != null && posL < items.size()) cb.onPick(items.get(posL)); }
             });
@@ -513,7 +513,7 @@ public final class XgCatalogView extends FrameLayout {
             lpR.leftMargin = dp(10);
             if (i + 1 < n) {
                 final int posR = i + 1;
-                View vRight = adapter.getView(i + 1, null, catRowsBox);
+                View vRight = adapter.getView(i + 1, null, cardRowsBox);
                 vRight.setOnClickListener(new View.OnClickListener() {
                     @Override public void onClick(View ev) { if (cb != null && posR < items.size()) cb.onPick(items.get(posR)); }
                 });
@@ -523,7 +523,7 @@ public final class XgCatalogView extends FrameLayout {
             }
             LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
             if (i > 0) rowLp.topMargin = dp(12);
-            catRowsBox.addView(row, rowLp);
+            cardRowsBox.addView(row, rowLp);
         }
     }
 
