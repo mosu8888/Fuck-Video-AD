@@ -54,6 +54,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
     private FrameLayout bottomIcons;
     private LinearLayout xhsDebug;   // v9.7: 小红书调试按钮行       // v6.9: 底栏 = 当前源一个居中图标 + 左侧「视频源」菜单按钮
     private TextView srcBtn;               // v6.9: 「视频源」按钮
+    private WeatherView weatherView;   // v1.32: 天气全屏覆盖层
     private FrameLayout srcOverlay;        // v7.1: 视频源小面板（直接叠在 rootView 上，不弹整屏 Dialog）
     private View srcPanel;
     private View srcScrim;
@@ -1174,6 +1175,27 @@ public class MainActivity extends Activity implements FeedPage.Host {
         pbg.setStroke(Math.max(1, dp(1)), 0x33FFFFFF);
         panel.setBackground(pbg);
         final int cell = 46, iconSz = 38, gap = 5;   // v8.5: 全部 6 个源都进文件夹，格子略收紧（6*46+5*5+16=317dp，360dp 窄屏也放得下）
+        // v1.32: 天气入口放文件夹第一个格子（B站上面/前面）
+        {
+            FrameLayout wbox = new FrameLayout(this);
+            GradientDrawable wbg = new GradientDrawable();
+            wbg.setColor(0x14FFFFFF);
+            wbg.setCornerRadius(dp(14));
+            wbg.setStroke(Math.max(1, dp(1.2f)), 0x99FFFFFF);
+            wbox.setBackground(wbg);
+            wbox.setClickable(true);
+            wbox.setContentDescription("天气");
+            TextView wicon = new TextView(this);
+            wicon.setText("⛅");
+            wicon.setTextSize(24);
+            wicon.setGravity(Gravity.CENTER);
+            wbox.addView(wicon, new FrameLayout.LayoutParams(dp(iconSz), dp(iconSz), Gravity.CENTER));
+            wbox.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) {
+                dismissSourceMenu(false);   // 天气层自己管暂停/恢复，不走菜单恢复
+                showWeather();
+            } });
+            panel.addView(wbox, new LinearLayout.LayoutParams(dp(cell), dp(cell)));
+        }
         for (int k = 0; k < menuPf.length; k++) {
             final int kk = k;
             boolean curOn = menuPf[k].equals(PLATFORMS[cur]);
@@ -1201,7 +1223,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
                 }
             } });
             LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(dp(cell), dp(cell));
-            if (k > 0) blp.leftMargin = dp(gap);
+            blp.leftMargin = dp(gap);   // v1.32: 前面有天气格，每格都留间隔
             panel.addView(box, blp);
         }
         FrameLayout.LayoutParams plp = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
@@ -1341,6 +1363,35 @@ public class MainActivity extends Activity implements FeedPage.Host {
                 .setInterpolator(new android.view.animation.DecelerateInterpolator(1.8f)).start();
     }
 
+    /** v1.32: 打开天气全屏层（暂停当前视频，关闭时恢复）。 */
+    private void showWeather() {
+        if (weatherView != null || rootView == null) return;
+        FeedPage cp = pages[cur];
+        if (cp != null) cp.pauseForSourceMenu();
+        weatherView = new WeatherView(this, new WeatherView.OnClose() {
+            @Override public void onClose() { hideWeather(); }
+        });
+        rootView.addView(weatherView, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        weatherView.setAlpha(0f);
+        weatherView.animate().alpha(1f).setDuration(200L).start();
+        try { com.sanhe.sv.diag.Diag.log("Main", "weather open"); } catch (Throwable ignored) {}
+    }
+
+    private void hideWeather() {
+        if (weatherView == null) return;
+        final WeatherView wv = weatherView;
+        weatherView = null;
+        wv.destroy();
+        wv.animate().alpha(0f).setDuration(170L).withEndAction(new Runnable() {
+            @Override public void run() {
+                try { rootView.removeView(wv); } catch (Throwable ignored) {}
+            }
+        }).start();
+        FeedPage cp = pages[cur];
+        if (cp != null) cp.resumeAfterSourceMenu();
+    }
+
     private void dismissSourceMenu(boolean resumePlay) {
         if (!srcMenuOpen) return;
         srcMenuOpen = false;
@@ -1362,6 +1413,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
     }
 
     @Override public void onBackPressed() {
+        if (weatherView != null) { hideWeather(); return; }
         if (srcMenuOpen) { dismissSourceMenu(true); return; }
         if (isXgTabSelected()) {
             if (cur >= 0 && cur < pages.length && pages[cur] != null && pages[cur].onHostBackPressed()) return;   // 播放中 -> 回片库
