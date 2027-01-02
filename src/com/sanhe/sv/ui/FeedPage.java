@@ -4078,7 +4078,8 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             setTitleText(ti);
             setLiveCaptions(it);
         } else {
-            refreshXgTitleEp(it);
+            if ("xg4k".equals(it.platform)) refreshXgTitleEp(it);
+            else setTitleText(ti);   // v1.48: 非片库也要设标题（此前 refreshXgTitleEp 直接返回导致标题消失）
             setLiveCaptions(null);
         }
         likeIcon.setActive(store.isLiked(it.key()));

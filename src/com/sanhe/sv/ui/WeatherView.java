@@ -50,6 +50,7 @@ public class WeatherView extends FrameLayout {
     private LinearLayout col;
     private TextView statusTv;
     private boolean closed = false;
+    private static android.graphics.Bitmap dialBaseBmp;
 
     // 默认深圳宝安（无定位权限/定位失败时）
     private double lat = 22.55, lon = 113.88;
@@ -69,7 +70,12 @@ public class WeatherView extends FrameLayout {
         col = new LinearLayout(act);
         col.setOrientation(LinearLayout.VERTICAL);
         int pad = dp(18);
-        col.setPadding(pad, dp(6), pad, dp(28));
+        int statusH = dp(24);
+        try {
+            int rid = act.getResources().getIdentifier("status_bar_height", "dimen", "android");
+            if (rid > 0) statusH = act.getResources().getDimensionPixelSize(rid);
+        } catch (Throwable ignored) {}
+        col.setPadding(pad, statusH + dp(6), pad, dp(28));   // v1.34: 地区显示在状态栏下方
         sv.addView(col, new ScrollView.LayoutParams(
                 ScrollView.LayoutParams.MATCH_PARENT, ScrollView.LayoutParams.WRAP_CONTENT));
         addView(sv, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
@@ -80,6 +86,18 @@ public class WeatherView extends FrameLayout {
         col.addView(statusTv);
 
         locate();
+        // v1.42: 先用缓存秒开，再后台刷新
+        try {
+            android.content.SharedPreferences sp = act.getSharedPreferences("weather_cache", Context.MODE_PRIVATE);
+            String cf = sp.getString("forecast", null);
+            if (cf != null) {
+                String ca = sp.getString("aqi", null);
+                final JSONObject fc0 = new JSONObject(cf);
+                final JSONObject aq0 = ca != null ? new JSONObject(ca) : null;
+                cityLabel = sp.getString("city", cityLabel);
+                ui.post(new Runnable() { @Override public void run() { if (!closed) render(fc0, aq0); } });
+            }
+        } catch (Throwable ignored) {}
         fetch();
     }
 
@@ -146,10 +164,20 @@ public class WeatherView extends FrameLayout {
                         + "&timezone=auto&forecast_days=7";
                 String aUrl = "https://air-quality-api.open-meteo.com/v1/air-quality?latitude=" + lat + "&longitude=" + lon
                         + "&current=us_aqi,pm2_5";
+                final JSONObject[] aqBox = new JSONObject[1];
+                Thread aqThread = new Thread(new Runnable() { @Override public void run() {
+                    try { aqBox[0] = getJson(aUrl); } catch (Throwable ignored) {}
+                } });
+                aqThread.start();
                 final JSONObject fc = getJson(fUrl);
-                JSONObject aq = null;
-                try { aq = getJson(aUrl); } catch (Throwable ignored) {}
-                final JSONObject aqF = aq;
+                try { aqThread.join(6000); } catch (Throwable ignored) {}
+                final JSONObject aqF = aqBox[0];
+                try {
+                    act.getSharedPreferences("weather_cache", Context.MODE_PRIVATE).edit()
+                            .putString("forecast", fc.toString())
+                            .putString("aqi", aqF != null ? aqF.toString() : null)
+                            .putString("city", cityLabel).apply();
+                } catch (Throwable ignored) {}
                 ui.post(new Runnable() { @Override public void run() {
                     if (!closed) render(fc, aqF);
                 } });
@@ -208,24 +236,62 @@ public class WeatherView extends FrameLayout {
 
             // 头部：更新时间左上 / 地区居中紧贴状态栏 / 关闭右上
             FrameLayout head = new FrameLayout(act);
-            TextView updTv = tv(upd + " 更新", 13, 0xFF9FB2C8, false);
-            head.addView(updTv, new FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.START | Gravity.CENTER_VERTICAL));
-            TextView city = tv(cityLabel, 21, Color.WHITE, true);
-            city.setTag("city");
-            head.addView(city, new FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
-            TextView close = tv("✕", 20, 0xFFB9C6D6, false);
-            close.setPadding(dp(12), dp(6), dp(2), dp(6));
-            close.setOnClickListener(new OnClickListener() {
+            // v1.34: 左上角返回按钮（回视频流），更新时间在返回右侧短暂显示后消失，右侧无关闭按钮
+            LinearLayout leftBox = new LinearLayout(act);
+            leftBox.setOrientation(LinearLayout.VERTICAL);   // v1.35: 更新文字在返回键下方
+            // v1.36: 返回箭头纯 Canvas 画，精确居中于边框
+            View back = new View(act) {
+                @Override protected void onDraw(Canvas cv) {
+                    Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+                    paint.setColor(Color.WHITE);
+                    paint.setStyle(Paint.Style.STROKE);
+                    paint.setStrokeWidth(dp(2.5f));
+                    paint.setStrokeCap(Paint.Cap.ROUND);
+                    paint.setStrokeJoin(Paint.Join.ROUND);
+                    float cx = getWidth() / 2f, cy = getHeight() / 2f;
+                    android.graphics.Path path = new android.graphics.Path();
+                    path.moveTo(cx + dp(5), cy - dp(9));
+                    path.lineTo(cx - dp(5), cy);
+                    path.lineTo(cx + dp(5), cy + dp(9));
+                    cv.drawPath(path, paint);
+                }
+            };
+            GradientDrawable backBg = new GradientDrawable();
+            backBg.setColor(0x1AFFFFFF);
+            backBg.setCornerRadius(dp(14));
+            backBg.setStroke(Math.max(1, dp(1)), 0x4DFFFFFF);
+            back.setBackground(backBg);
+            back.setContentDescription("返回");
+            back.setClickable(true);
+            back.setOnClickListener(new OnClickListener() {
                 @Override public void onClick(View v) { if (onClose != null) onClose.onClose(); }
             });
-            head.addView(close, new FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.END | Gravity.CENTER_VERTICAL));
+            leftBox.addView(back, new LinearLayout.LayoutParams(dp(42), dp(42)));
+            final TextView updTv = tv(upd + " 更新", 12, 0xFF9FB2C8, false);
+            LinearLayout.LayoutParams ulp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            ulp.topMargin = dp(5);
+            leftBox.addView(updTv, ulp);
+            head.addView(leftBox, new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.START | Gravity.TOP));
+            updTv.postDelayed(new Runnable() { @Override public void run() {
+                updTv.animate().alpha(0f).setDuration(600L).start();
+            } }, 2500L);
+            TextView city = tv(cityLabel, 21, Color.WHITE, true);
+            city.setTag("city");
+            city.setIncludeFontPadding(false);
+            city.setGravity(Gravity.CENTER_VERTICAL);
+            FrameLayout.LayoutParams cityLp = new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT, dp(42), Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+            // v1.39: 地区与返回键同高42dp、文字垂直居中，水平中心严格对齐
+            head.addView(city, cityLp);
             col.addView(head, lp(0, 2));
 
             // 大温度：数字本身中心对齐，° 挂在右上角不参与居中
             FrameLayout bigBox = new FrameLayout(act);
+            bigBox.setPadding(0, dp(4), 0, 0);   // v1.35: 给°留顶部空间防截断
+            bigBox.setClipChildren(false);
+            bigBox.setClipToPadding(false);
             TextView big = tv(String.valueOf(Math.round(temp)), 96, Color.WHITE, false);
             big.setIncludeFontPadding(false);
             FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(
@@ -235,9 +301,9 @@ public class WeatherView extends FrameLayout {
             deg.setIncludeFontPadding(false);
             FrameLayout.LayoutParams dlp = new FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
-            dlp.leftMargin = dp(58); dlp.bottomMargin = dp(52);
+            dlp.leftMargin = dp(58); dlp.bottomMargin = dp(38);
             bigBox.addView(deg, dlp);
-            col.addView(bigBox, lp(14, 0));
+            LinearLayout.LayoutParams bigLp = lp(0, 0); bigLp.topMargin = -dp(16); col.addView(bigBox, bigLp);   // v1.42: 温度紧贴地区
 
             TextView cond = tv(codeText(code) + " · 体感 " + Math.round(feels) + "°", 17, 0xFFE6EDF5, false);
             cond.setGravity(Gravity.CENTER);
@@ -253,8 +319,9 @@ public class WeatherView extends FrameLayout {
             pills.addView(pill("▼ 最低 " + Math.round(dMin.getDouble(0)) + "°", 0xFF4DA3FF));
             col.addView(pills, lp(14, 0));
 
-            // 未来2小时降雨
-            col.addView(rainCard(fc, curTime), lp(20, 0));
+            // 未来2小时降雨（v1.34: 不下雨不显示）
+            View rain = rainCard(fc, curTime);
+            if (rain != null) col.addView(rain, lp(20, 0));
 
             // 24小时表盘
             col.addView(dialCard(hourly, curTime, code, temp), lp(14, 0));
@@ -263,18 +330,15 @@ public class WeatherView extends FrameLayout {
             col.addView(dailyCard(dTime, dCode, dMin, dMax), lp(14, 0));
 
             // 六宫格
-            String aqiTxt = "--";
+            int aqiVal = -1;
             if (aq != null) {
                 JSONObject ac = aq.optJSONObject("current");
-                if (ac != null && !ac.isNull("us_aqi")) {
-                    int aqi = (int) Math.round(ac.optDouble("us_aqi", 0));
-                    aqiTxt = aqi + " " + aqiLevel(aqi);
-                }
+                if (ac != null && !ac.isNull("us_aqi")) aqiVal = (int) Math.round(ac.optDouble("us_aqi", 0));
             }
             double uvMax = uv != null && uv.length() > 0 && !uv.isNull(0) ? uv.getDouble(0) : -1;
             String sr = sunrise != null && sunrise.length() > 0 ? timeOf(sunrise.getString(0)) : "--";
             String ss = sunset != null && sunset.length() > 0 ? timeOf(sunset.getString(0)) : "--";
-            col.addView(gridCard(aqiTxt, hum, windDir, windSpd, uvMax, sr, ss), lp(14, 0));
+            col.addView(gridCard(aqiVal, hum, windDir, windSpd, uvMax, sr, ss), lp(14, 0));
 
             TextView src = tv("数据来源 Open-Meteo", 11, 0xFF6E8098, false);
             src.setGravity(Gravity.CENTER);
@@ -336,6 +400,7 @@ public class WeatherView extends FrameLayout {
                 }
             }
         } catch (Throwable ignored) {}
+        if ("未来2小时无雨".equals(verdict)) return null;   // v1.34: 无雨整卡隐藏
         c.addView(cardHead("未来 2 小时降雨", verdict));
         final String startLabel = "现在";
         final Calendar cal = Calendar.getInstance();
@@ -361,7 +426,8 @@ public class WeatherView extends FrameLayout {
                     c2.add(Calendar.HOUR_OF_DAY, k);
                     String s = String.format(Locale.CHINA, "%02d:00", c2.get(Calendar.HOUR_OF_DAY));
                     float tw = paint.measureText(s);
-                    cv.drawText(s, w * k / 2f - tw / 2, getHeight() - dp(4), paint);
+                    float tx = Math.min(w * k / 2f - tw / 2, w - tw);
+                    cv.drawText(s, tx, getHeight() - dp(4), paint);
                 }
             }
         };
@@ -391,58 +457,193 @@ public class WeatherView extends FrameLayout {
         }
         final Calendar now = Calendar.getInstance();
         final float nowH = now.get(Calendar.HOUR_OF_DAY) + now.get(Calendar.MINUTE) / 60f;
+        final int fCurCode = curCode;
+        final double fCurTemp = curTemp;
         View dial = new View(act) {
+            @Override protected void onMeasure(int wSpec, int hSpec) {
+                int w = MeasureSpec.getSize(wSpec);
+                int size = Math.min(w, dp(360));
+                setMeasuredDimension(w, size);
+            }
             @Override protected void onDraw(Canvas cv) {
                 super.onDraw(cv);
                 float cx = getWidth() / 2f, cy = getHeight() / 2f;
-                float rOut = Math.min(cx, cy) - dp(6);
+                float rOut = Math.min(cx, cy) - dp(4);
                 Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-                paint.setColor(0xFF16263A);
-                cv.drawCircle(cx, cy, rOut, paint);
-                paint.setColor(0xFF1E3249);
-                cv.drawCircle(cx, cy, rOut * 0.68f, paint);
-                // 指针指向当前时间
-                double ang = Math.toRadians(nowH / 24f * 360f - 90f);
-                paint.setColor(0xFFBFE0FF);
-                paint.setStrokeWidth(dp(3));
-                paint.setStrokeCap(Paint.Cap.ROUND);
-                cv.drawLine(cx, cy, cx + (float) Math.cos(ang) * rOut * 0.82f,
-                        cy + (float) Math.sin(ang) * rOut * 0.82f, paint);
+
+                // v1.45: 豆包切片素材——拉丝钢表圈底图（layout_manifest 坐标排版动态元素）
+                try {
+                    if (dialBaseBmp == null) {
+                        byte[] raw = android.util.Base64.decode(WeatherDialBase.b64(), android.util.Base64.DEFAULT);
+                        dialBaseBmp = android.graphics.BitmapFactory.decodeByteArray(raw, 0, raw.length);
+                    }
+                    android.graphics.Bitmap base = dialBaseBmp;
+                    if (base != null) {
+                        cv.save();
+                        android.graphics.Path bc = new android.graphics.Path();
+                        bc.addCircle(cx, cy, rOut, android.graphics.Path.Direction.CW);
+                        cv.clipPath(bc);
+                        cv.drawBitmap(base, null, new RectF(cx - rOut, cy - rOut, cx + rOut, cy + rOut), paint);
+                        cv.restore();
+                    }
+                } catch (Throwable ignored) {}
+                paint.setAlpha(255);
+
+                float rFace = rOut * 0.892f;   // 与素材表圈内缘对齐，覆盖烘焙元素
+                // 表盘面：深蓝放射纹
+                paint.setShader(new android.graphics.RadialGradient(cx, cy - rFace * 0.3f, rFace * 1.3f,
+                        new int[]{0xFF2C4468, 0xFF1D3252, 0xFF12233C},
+                        new float[]{0f, 0.6f, 1f}, Shader.TileMode.CLAMP));
+                cv.drawCircle(cx, cy, rFace, paint);
+                paint.setShader(null);
+                cv.save();
+                android.graphics.Path clip = new android.graphics.Path();
+                clip.addCircle(cx, cy, rFace, android.graphics.Path.Direction.CW);
+                cv.clipPath(clip);
+                paint.setColor(0x0AFFFFFF);
+                for (int i = 0; i < 120; i += 2) {
+                    double a1 = Math.toRadians(i * 3f), a2 = Math.toRadians(i * 3f + 1.5f);
+                    android.graphics.Path wedge = new android.graphics.Path();
+                    wedge.moveTo(cx, cy);
+                    wedge.lineTo(cx + (float) Math.cos(a1) * rFace, cy + (float) Math.sin(a1) * rFace);
+                    wedge.lineTo(cx + (float) Math.cos(a2) * rFace, cy + (float) Math.sin(a2) * rFace);
+                    wedge.close();
+                    cv.drawPath(wedge, paint);
+                }
+                cv.restore();
+                // 表盘内缘阴影（表圈压住表盘的深度）
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeWidth(dp(7));
+                paint.setColor(0x40000000);
+                cv.drawCircle(cx, cy, rFace - dp(3), paint);
+                paint.setStrokeWidth(dp(1.4f));
+                paint.setColor(0x59FFFFFF);
+                cv.drawCircle(cx, cy, rFace - dp(7), paint);
                 paint.setStyle(Paint.Style.FILL);
-                cv.drawCircle(cx, cy, dp(7), paint);
-                // 每2小时：图标+温度在外圈，小时数在内圈，全部正向
+
+                // 分钟刻度圈
+                paint.setStrokeCap(Paint.Cap.ROUND);
+                for (int m = 0; m < 60; m++) {
+                    double a = Math.toRadians(m / 60f * 360f - 90f);
+                    boolean hour = m % 5 == 0;
+                    paint.setColor(hour ? 0xD9FFFFFF : 0x66FFFFFF);
+                    paint.setStrokeWidth(dp(hour ? 1.8f : 1.1f));
+                    float r1 = rFace * (hour ? 0.945f : 0.962f), r2 = rFace * 0.985f;
+                    cv.drawLine(cx + (float) Math.cos(a) * r1, cy + (float) Math.sin(a) * r1,
+                            cx + (float) Math.cos(a) * r2, cy + (float) Math.sin(a) * r2, paint);
+                }
+
+                // 偶数小时：外圈数字（竖向）+ 金属天气图标 + 温度
                 for (int h = 0; h < 24; h += 2) {
                     double a = Math.toRadians(h / 24f * 360f - 90f);
-                    float ix = cx + (float) Math.cos(a) * rOut * 0.86f;
-                    float iy = cy + (float) Math.sin(a) * rOut * 0.86f;
-                    drawWxIcon(cv, ix, iy - dp(8), dp(13), hCode[h]);
-                    paint.setColor(Color.WHITE);
-                    paint.setTextSize(dp(13));
+                    float hx = cx + (float) Math.cos(a) * rOut * 0.866f;
+                    float hy = cy + (float) Math.sin(a) * rOut * 0.866f;
+                    paint.setColor(0x40000000);
+                    paint.setTextSize(dp(16));
+                    paint.setTypeface(Typeface.DEFAULT_BOLD);
                     paint.setTextAlign(Paint.Align.CENTER);
-                    cv.drawText(hTemp[h] + "°", ix, iy + dp(18), paint);
-                    float hx = cx + (float) Math.cos(a) * rOut * 0.60f;
-                    float hy = cy + (float) Math.sin(a) * rOut * 0.60f;
-                    paint.setColor(0xFF9FB2C8);
-                    paint.setTextSize(dp(13));
-                    cv.drawText(String.valueOf(h), hx, hy + dp(5), paint);
+                    cv.drawText(String.valueOf(h), hx, hy + dp(6.5f), paint);
+                    paint.setColor(0xFFF2F6FB);
+                    cv.drawText(String.valueOf(h), hx, hy + dp(5.5f), paint);
+                    float ix = cx + (float) Math.cos(a) * rOut * 0.723f;
+                    float iy = cy + (float) Math.sin(a) * rOut * 0.723f;
+                    drawMetalWx(cv, ix, iy, dp(11), hCode[h]);
+                    paint.setColor(0xFFE8EEF6);
+                    paint.setTextSize(dp(11.5f));
+                    paint.setTypeface(Typeface.DEFAULT);
+                    float tx = cx + (float) Math.cos(a) * (rOut * 0.723f - dp(25));
+                    float ty = cy + (float) Math.sin(a) * (rOut * 0.723f - dp(25));
+                    cv.drawText(hTemp[h] + "°C", tx, ty + dp(4), paint);
                 }
                 paint.setTextAlign(Paint.Align.LEFT);
+
+                // ===== 中心盘：双抛光圆环 + 凹陷盘面 =====
+                float rCenter = rFace * 0.545f;
+                paint.setColor(0xFF0B1728);
+                cv.drawCircle(cx, cy, rCenter + dp(9), paint);
+                paint.setShader(new android.graphics.RadialGradient(cx, cy - rCenter * 0.35f, rCenter * 1.25f,
+                        new int[]{0xFF2A4162, 0xFF1B2F4C, 0xFF12233C},
+                        new float[]{0f, 0.65f, 1f}, Shader.TileMode.CLAMP));
+                cv.drawCircle(cx, cy, rCenter, paint);
+                paint.setShader(null);
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeWidth(dp(2.6f));
+                paint.setShader(new android.graphics.LinearGradient(cx - rCenter, cy - rCenter, cx + rCenter, cy + rCenter,
+                        new int[]{0xFFE8EDF3, 0xFF8A939E, 0xFFD3DAE2, 0xFF6E7780}, null, Shader.TileMode.CLAMP));
+                cv.drawCircle(cx, cy, rCenter + dp(4), paint);
+                paint.setStrokeWidth(dp(1.6f));
+                cv.drawCircle(cx, cy, rCenter + dp(8.5f), paint);
+                paint.setShader(null);
+                paint.setStyle(Paint.Style.FILL);
+
+                // 中心大金属云 + 金太阳（当前天气）
+                drawMetalWx(cv, cx, cy - dp(18), dp(38), fCurCode);
+                // 当前温度
+                paint.setColor(0x40000000);
+                paint.setTextSize(dp(30));
+                paint.setTypeface(Typeface.DEFAULT_BOLD);
+                paint.setTextAlign(Paint.Align.CENTER);
+                cv.drawText(Math.round(fCurTemp) + "°C", cx, cy + rCenter * 0.72f + dp(1.5f), paint);
+                paint.setColor(0xFFF2F6FB);
+                cv.drawText(Math.round(fCurTemp) + "°C", cx, cy + rCenter * 0.72f, paint);
+                paint.setTextAlign(Paint.Align.LEFT);
+                paint.setTypeface(Typeface.DEFAULT);
+
+                // 蓝色长指针指向当前时间
+                cv.save();
+                cv.translate(cx, cy);
+                cv.rotate(nowH / 24f * 360f);
+                android.graphics.Path needle = new android.graphics.Path();
+                needle.moveTo(-dp(4.5f), dp(14));
+                needle.lineTo(0, -rFace * 0.80f);
+                needle.lineTo(dp(4.5f), dp(14));
+                needle.close();
+                paint.setColor(0x59000000);
+                cv.save();
+                cv.translate(dp(2.5f), dp(3.5f));
+                cv.drawPath(needle, paint);
+                cv.restore();
+                paint.setShader(new android.graphics.LinearGradient(-dp(5), 0, dp(5), 0,
+                        new int[]{0xFF0B3D91, 0xFF2E7DE0, 0xFF0A2E6E}, null, Shader.TileMode.CLAMP));
+                cv.drawPath(needle, paint);
+                paint.setShader(null);
+                cv.restore();
+
+                // 中心轴盖：钢圈 + 蓝宝石
+                paint.setShader(new android.graphics.LinearGradient(cx - dp(13), cy - dp(13), cx + dp(13), cy + dp(13),
+                        new int[]{0xFFE8EDF3, 0xFF8A939E, 0xFFD3DAE2}, null, Shader.TileMode.CLAMP));
+                cv.drawCircle(cx, cy, dp(13), paint);
+                paint.setShader(null);
+                paint.setShader(new android.graphics.RadialGradient(cx - dp(3), cy - dp(3), dp(11),
+                        new int[]{0xFF4DA3FF, 0xFF0B4FA8, 0xFF062F66}, null, Shader.TileMode.CLAMP));
+                cv.drawCircle(cx, cy, dp(8.5f), paint);
+                paint.setShader(null);
+                paint.setColor(0xCCFFFFFF);
+                cv.drawCircle(cx - dp(3), cy - dp(3.5f), dp(2.2f), paint);
+
+                // 表镜反光
+                cv.save();
+                android.graphics.Path clip2 = new android.graphics.Path();
+                clip2.addCircle(cx, cy, rFace, android.graphics.Path.Direction.CW);
+                cv.clipPath(clip2);
+                paint.setShader(new android.graphics.LinearGradient(cx - rFace, cy - rFace, cx + rFace * 0.35f, cy + rFace * 0.35f,
+                        new int[]{0x26FFFFFF, 0x08FFFFFF, 0x00FFFFFF},
+                        new float[]{0f, 0.45f, 0.68f}, Shader.TileMode.CLAMP));
+                cv.drawRect(cx - rFace, cy - rFace, cx + rFace, cy + rFace, paint);
+                paint.setShader(null);
+                cv.restore();
             }
         };
-        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(dp(320), dp(320));
-        dlp.gravity = Gravity.CENTER_HORIZONTAL;
+        // v1.34: 表盘按卡片可用宽度自适应正方形，两侧图标不截断
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         dlp.topMargin = dp(8);
         c.addView(dial, dlp);
-        TextView foot = tv("现在 " + String.format(Locale.CHINA, "%02d:%02d", now.get(Calendar.HOUR_OF_DAY), now.get(Calendar.MINUTE))
-                + " · " + codeText(curCode) + " " + Math.round(curTemp) + "°", 14, 0xFF9FB2C8, false);
-        foot.setGravity(Gravity.CENTER);
-        c.addView(foot, lp(8, 0));
-        return c;
+        return c;   // v1.35: 去掉表盘下方时间天气文字
     }
 
     private View dailyCard(JSONArray dTime, JSONArray dCode, JSONArray dMin, JSONArray dMax) throws Exception {
-        LinearLayout c = card();
-        c.addView(cardHead("未来几天天气", null));
+        LinearLayout c = card();   // v1.34: 去掉「未来几天天气」标题
         double lo = Double.MAX_VALUE, hi = -Double.MAX_VALUE;
         int n = Math.min(5, dTime.length());
         for (int i = 0; i < n; i++) {
@@ -508,10 +709,10 @@ public class WeatherView extends FrameLayout {
         return c;
     }
 
-    private View gridCard(String aqi, int hum, double windDir, double windSpd, double uvMax, String sr, String ss) {
+    private View gridCard(final int aqi, int hum, double windDir, double windSpd, double uvMax, String sr, String ss) {
         LinearLayout c = card();
         String[][] cells = {
-                {aqi, "空气质量"},
+                {(aqi >= 0 ? String.valueOf(aqi) : "--"), "空气质量"},
                 {(hum >= 0 ? hum + "%" : "--"), "湿度"},
                 {windText(windDir) + " " + beaufort(windSpd) + "级", "风力"},
                 {uvText(uvMax), "紫外线"},
@@ -528,6 +729,33 @@ public class WeatherView extends FrameLayout {
                 cell.setPadding(0, dp(8), 0, dp(8));
                 TextView v = tv(cells[r * 3 + i][0], 20, Color.WHITE, true);
                 v.setGravity(Gravity.CENTER);
+                if (r == 0 && i == 0 && aqi >= 0) {
+                    // v1.34: 空气质量等级用彩色圆点图标表示，不用文字
+                    final int dotColor = aqi <= 50 ? 0xFF00E400 : aqi <= 100 ? 0xFFFFFF00
+                            : aqi <= 150 ? 0xFFFF7E00 : aqi <= 200 ? 0xFFFF0000
+                            : aqi <= 300 ? 0xFF8F3F97 : 0xFF7E0023;
+                    View dot = new View(act) {
+                        @Override protected void onDraw(Canvas cv) {
+                            Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+                            paint.setColor(dotColor);
+                            cv.drawCircle(getWidth() / 2f, getHeight() / 2f, dp(6.5f), paint);
+                        }
+                    };
+                    LinearLayout valRow = new LinearLayout(act);
+                    valRow.setOrientation(LinearLayout.HORIZONTAL);
+                    valRow.setGravity(Gravity.CENTER_VERTICAL | Gravity.CENTER_HORIZONTAL);
+                    LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(18), dp(18));
+                    dotLp.rightMargin = dp(6);
+                    dotLp.topMargin = dp(2);   // v1.36: 圆点下移与数字水平中心对齐
+                    valRow.addView(dot, dotLp);
+                    valRow.addView(v);
+                    cell.addView(valRow);
+                    TextView l0 = tv(cells[0][1], 13, 0xFF9FB2C8, false);
+                    l0.setGravity(Gravity.CENTER);
+                    cell.addView(l0, lp(4, 0));
+                    row.addView(cell, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+                    continue;
+                }
                 TextView l = tv(cells[r * 3 + i][1], 13, 0xFF9FB2C8, false);
                 l.setGravity(Gravity.CENTER);
                 cell.addView(v);
@@ -571,6 +799,90 @@ public class WeatherView extends FrameLayout {
 
     private int dp(float v) {
         return (int) (v * act.getResources().getDisplayMetrics().density + 0.5f);
+    }
+
+
+    /** v1.44: 拟物金属天气图标：银云渐变+投影、金太阳、蓝雨滴、雪花。r 半径 */
+    private void drawMetalWx(Canvas cv, float cx, float cy, float r, int code) {
+        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        boolean sun = code == 0 || code == 1;
+        boolean partly = code == 2;
+        boolean rain = (code >= 51 && code <= 67) || (code >= 80 && code <= 82) || code >= 95;
+        boolean snow = (code >= 71 && code <= 77) || code == 85 || code == 86;
+        if (sun || partly) {
+            float sx = partly ? cx + r * 0.38f : cx;
+            float sy = partly ? cy - r * 0.42f : cy;
+            float sr = partly ? r * 0.52f : r * 0.62f;
+            paint.setColor(0xFFD9930D);
+            paint.setStrokeWidth(Math.max(dp(1.6f), r * 0.11f));
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            for (int i = 0; i < 8; i++) {
+                double a = Math.toRadians(i * 45);
+                if (partly && i >= 2 && i <= 4) continue;
+                cv.drawLine(sx + (float) Math.cos(a) * sr * 1.28f, sy + (float) Math.sin(a) * sr * 1.28f,
+                        sx + (float) Math.cos(a) * sr * 1.68f, sy + (float) Math.sin(a) * sr * 1.68f, paint);
+            }
+            paint.setStyle(Paint.Style.FILL);
+            paint.setShader(new android.graphics.RadialGradient(sx - sr * 0.35f, sy - sr * 0.35f, sr * 1.5f,
+                    new int[]{0xFFFFE29A, 0xFFF2B33D, 0xFFC47F0A}, null, Shader.TileMode.CLAMP));
+            cv.drawCircle(sx, sy, sr, paint);
+            paint.setShader(null);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(Math.max(dp(1), r * 0.05f));
+            paint.setColor(0xFF9A6206);
+            cv.drawCircle(sx, sy, sr, paint);
+            paint.setStyle(Paint.Style.FILL);
+        }
+        if (!sun) {
+            float kx = cx, ky = cy + r * 0.08f;
+            // 云影
+            paint.setColor(0x4D000000);
+            drawCloudPath(cv, paint, kx, ky + r * 0.14f, r);
+            // 银云渐变
+            paint.setShader(new android.graphics.LinearGradient(kx, ky - r * 0.85f, kx, ky + r * 0.62f,
+                    new int[]{0xFFF4F7FA, 0xFFC3CCD6, 0xFF8E99A6}, null, Shader.TileMode.CLAMP));
+            drawCloudPath(cv, paint, kx, ky, r);
+            paint.setShader(null);
+            // 云高光
+            paint.setColor(0x66FFFFFF);
+            cv.drawOval(new RectF(kx - r * 0.42f, ky - r * 0.62f, kx + r * 0.30f, ky - r * 0.28f), paint);
+        }
+        if (rain) {
+            paint.setShader(new android.graphics.LinearGradient(cx, cy + r * 0.6f, cx, cy + r * 1.25f,
+                    new int[]{0xFF9CCBFF, 0xFF2E7DE0}, null, Shader.TileMode.CLAMP));
+            for (int i = -1; i <= 1; i++) {
+                float x = cx + i * r * 0.48f;
+                android.graphics.Path drop = new android.graphics.Path();
+                drop.moveTo(x, cy + r * 0.66f);
+                drop.quadTo(x + r * 0.17f, cy + r * 0.98f, x, cy + r * 1.12f);
+                drop.quadTo(x - r * 0.17f, cy + r * 0.98f, x, cy + r * 0.66f);
+                cv.drawPath(drop, paint);
+            }
+            paint.setShader(null);
+        }
+        if (snow) {
+            paint.setColor(0xFFF4F7FA);
+            paint.setStrokeWidth(Math.max(dp(1.6f), r * 0.10f));
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            float sy2 = cy + r * 0.95f;
+            for (int i = 0; i < 3; i++) {
+                double a = Math.toRadians(i * 60);
+                cv.drawLine(cx - (float) Math.cos(a) * r * 0.30f, sy2 - (float) Math.sin(a) * r * 0.30f,
+                        cx + (float) Math.cos(a) * r * 0.30f, sy2 + (float) Math.sin(a) * r * 0.30f, paint);
+            }
+            paint.setStyle(Paint.Style.FILL);
+        }
+    }
+
+    private void drawCloudPath(Canvas cv, Paint paint, float kx, float ky, float r) {
+        android.graphics.Path cloud = new android.graphics.Path();
+        cloud.moveTo(kx - r * 0.95f, ky + r * 0.52f);
+        cloud.lineTo(kx + r * 0.95f, ky + r * 0.52f);
+        cloud.arcTo(new RectF(kx + r * 0.35f, ky - r * 0.08f, kx + r * 1.05f, ky + r * 0.62f), 0f, -95f);
+        cloud.arcTo(new RectF(kx - r * 0.55f, ky - r * 0.88f, kx + r * 0.55f, ky + r * 0.22f), -35f, -130f);
+        cloud.arcTo(new RectF(kx - r * 1.05f, ky - r * 0.28f, kx - r * 0.25f, ky + r * 0.52f), -115f, -85f);
+        cloud.close();
+        cv.drawPath(cloud, paint);
     }
 
     /** 天气图标：太阳/多云/阴/雨/雪/雷，纯 Canvas 画。r 为半径 */

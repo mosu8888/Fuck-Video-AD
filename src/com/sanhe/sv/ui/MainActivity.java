@@ -542,17 +542,28 @@ public class MainActivity extends Activity implements FeedPage.Host {
             cxR = dl[0] - rl[0] + dv.getWidth() / 2;
             tyR = dl[1] - rl[1] + (dv.getHeight() - dp(46)) / 2;
         }
+        // v1.43: 三图标同大同水平线，以抖音为准：清屏尺寸=46*底栏缩放，中心距左右同为64dp
+        float bsc0 = (bottomIcons != null && bottomIcons.getScaleX() > 0.01f) ? bottomIcons.getScaleX() : 1f;
+        int iconPx = Math.round(dp(46) * bsc0);
+        int cyR = tyR + dp(23);
+        // v1.46: 四段间距相等：左列边框->片库=片库->抖音=抖音->清屏=清屏->右列边框
+        int leftEdge = leftInset + dp(68);
+        int rightEdge = rootView.getWidth() - rightInset - dp(68);
+        int gapPx = Math.max(dp(6), (rightEdge - leftEdge - iconPx * 3) / 4);
+        int distPx = cxR - (leftEdge + gapPx + iconPx / 2);
         FrameLayout.LayoutParams clp = (FrameLayout.LayoutParams) clearCell.getLayoutParams();
-        int cwL = cxR + dp(60) - dp(23);
-        if (clp.gravity != (Gravity.TOP | Gravity.START) || clp.width != dp(46) || clp.height != dp(46) || clp.leftMargin != cwL || clp.topMargin != tyR) {
+        int cwL = cxR + distPx - iconPx / 2;
+        int cwT = cyR - iconPx / 2;
+        if (clp.gravity != (Gravity.TOP | Gravity.START) || clp.width != iconPx || clp.height != iconPx || clp.leftMargin != cwL || clp.topMargin != cwT) {
             clp.gravity = Gravity.TOP | Gravity.START;
-            clp.width = dp(46);
-            clp.height = dp(46);
+            clp.width = iconPx;
+            clp.height = iconPx;
             clp.leftMargin = cwL;
-            clp.topMargin = tyR;
+            clp.topMargin = cwT;
             clp.bottomMargin = 0;
             clp.rightMargin = 0;
             clearCell.setLayoutParams(clp);
+            if (clearBtn != null) clearBtn.setLayoutParams(new LinearLayout.LayoutParams(iconPx, iconPx));
         }
         int vis = hide ? View.GONE : View.VISIBLE;
         if (clearCell.getVisibility() != vis) clearCell.setVisibility(vis);
@@ -569,7 +580,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
                 cxB = Math.round(((cxR + rl[0]) - bcxWin) / bsc + bottomIcons.getWidth() / 2f);
             }
             FrameLayout.LayoutParams xlp = (FrameLayout.LayoutParams) xgBarIcon.getLayoutParams();
-            int xwL = Math.round(cxB - dp(60) / bsc - dp(23));
+            int xwL = Math.round(cxB - distPx / bsc - dp(23));   // v1.46: 与清屏同中心距，四段间距相等
             if (xlp.gravity != (Gravity.TOP | Gravity.START) || xlp.width != dp(46) || xlp.height != dp(46) || xlp.leftMargin != xwL || xlp.topMargin != tyB || xgBarIcon.getTranslationX() != 0f || xgBarIcon.getTranslationY() != 0f) {
                 xlp.gravity = Gravity.TOP | Gravity.START;
                 xlp.width = dp(46);
@@ -582,10 +593,9 @@ public class MainActivity extends Activity implements FeedPage.Host {
                 xgBarIcon.setTranslationX(0f);
                 xgBarIcon.setTranslationY(0f);
             }
-            // 反向补偿 bottomIcons 的整体缩放：片库图标在屏幕上与清屏同为 46dp 显示
-            float comp = 1f / bsc;
-            if (Math.abs(xgBarIcon.getScaleX() - comp) > 0.001f) xgBarIcon.setScaleX(comp);
-            if (Math.abs(xgBarIcon.getScaleY() - comp) > 0.001f) xgBarIcon.setScaleY(comp);
+            // v1.43: 片库不做反向补偿，与抖音同受底栏缩放，三图标同大
+            if (Math.abs(xgBarIcon.getScaleX() - 1f) > 0.001f) xgBarIcon.setScaleX(1f);
+            if (Math.abs(xgBarIcon.getScaleY() - 1f) > 0.001f) xgBarIcon.setScaleY(1f);
             if (xgBarIcon.getVisibility() != View.VISIBLE) xgBarIcon.setVisibility(View.VISIBLE);
         }
     }
