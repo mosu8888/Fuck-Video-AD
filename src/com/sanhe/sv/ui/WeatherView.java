@@ -48,6 +48,13 @@ public class WeatherView extends FrameLayout {
     private final OnClose onClose;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private LinearLayout col;
+    private ScrollView sv;
+    private TextView pullTipTv;
+    private TextView updHeadTv;
+    private float downX = 0f, downY = 0f, pullPx = 0f;
+    private boolean pulling = false, pullStartAllowed = false, refreshingPull = false;
+    private long lastPullRefreshAt = 0L;
+    private static final long PULL_MIN_INTERVAL_MS = 60000L;
     private TextView statusTv;
     private boolean closed = false;
     private static android.graphics.Bitmap dialBaseBmp;
@@ -72,7 +79,7 @@ public class WeatherView extends FrameLayout {
         } catch (Throwable ignored) {}
         setClickable(true);
 
-        ScrollView sv = new ScrollView(act);
+        sv = new ScrollView(act);
         sv.setVerticalScrollBarEnabled(false);
         col = new LinearLayout(act);
         col.setOrientation(LinearLayout.VERTICAL);
@@ -86,6 +93,19 @@ public class WeatherView extends FrameLayout {
         sv.addView(col, new ScrollView.LayoutParams(
                 ScrollView.LayoutParams.MATCH_PARENT, ScrollView.LayoutParams.WRAP_CONTENT));
         addView(sv, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+
+        pullTipTv = tv("下拉刷新", 13, 0xFFE6F0FC, true);
+        pullTipTv.setGravity(Gravity.CENTER);
+        GradientDrawable ptg = new GradientDrawable();
+        ptg.setColor(0xCC1C2C44);
+        ptg.setCornerRadius(dp(16));
+        ptg.setStroke(Math.max(1, dp(1)), 0x44FFFFFF);
+        pullTipTv.setBackground(ptg);
+        pullTipTv.setPadding(dp(16), 0, dp(16), 0);
+        LayoutParams ptLp = new LayoutParams(LayoutParams.WRAP_CONTENT, dp(32), Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        ptLp.topMargin = statusH + dp(6);
+        addView(pullTipTv, ptLp);
+        pullTipTv.setVisibility(View.GONE);
 
         statusTv = tv("正在加载天气…", 15, 0xFFB9C6D6, false);
         statusTv.setGravity(Gravity.CENTER);
@@ -186,11 +206,12 @@ public class WeatherView extends FrameLayout {
                             .putString("city", cityLabel).apply();
                 } catch (Throwable ignored) {}
                 ui.post(new Runnable() { @Override public void run() {
-                    if (!closed) render(fc, aqF);
+                    if (!closed) { render(fc, aqF); finishPullRefresh(true); }
                 } });
             } catch (final Throwable e) {
                 ui.post(new Runnable() { @Override public void run() {
                     if (closed) return;
+                    if (refreshingPull) { finishPullRefresh(false); return; }
                     statusTv.setText("天气加载失败，点这里重试\n" + e.getMessage());
                     statusTv.setOnClickListener(new OnClickListener() {
                         @Override public void onClick(View v) {
@@ -274,16 +295,11 @@ public class WeatherView extends FrameLayout {
                 @Override public void onClick(View v) { if (onClose != null) onClose.onClose(); }
             });
             leftBox.addView(back, new LinearLayout.LayoutParams(dp(42), dp(42)));
-            final TextView updTv = tv(upd + " 更新", 12, 0xFF9FB2C8, false);
-            LinearLayout.LayoutParams ulp = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            ulp.topMargin = dp(5);
-            leftBox.addView(updTv, ulp);
             head.addView(leftBox, new FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.START | Gravity.TOP));
-            updTv.postDelayed(new Runnable() { @Override public void run() {
-                updTv.animate().alpha(0f).setDuration(600L).start();
-            } }, 2500L);
+            updHeadTv = tv(upd + " 更新", 13, 0xFFD0DEF2, false);
+            updHeadTv.setIncludeFontPadding(false);
+            updHeadTv.setGravity(android.view.Gravity.CENTER_VERTICAL | android.view.Gravity.END);
             TextView city = tv(cityLabel, 21, Color.WHITE, true);
             city.setTag("city");
             city.setIncludeFontPadding(false);
@@ -292,6 +308,11 @@ public class WeatherView extends FrameLayout {
                     FrameLayout.LayoutParams.WRAP_CONTENT, dp(42), Gravity.TOP | Gravity.CENTER_HORIZONTAL);
             // v1.39: 地区与返回键同高42dp、文字垂直居中，水平中心严格对齐
             head.addView(city, cityLp);
+            FrameLayout.LayoutParams updLp = new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT, dp(42), Gravity.TOP | Gravity.END);
+            updLp.rightMargin = dp(2);
+            updLp.topMargin = dp(44);
+            head.addView(updHeadTv, updLp);
             col.addView(head, lp(0, 2));
 
             // 大温度：数字本身中心对齐，° 挂在右上角不参与居中
@@ -354,6 +375,109 @@ public class WeatherView extends FrameLayout {
             statusTv = tv("天气数据解析失败", 15, 0xFFB9C6D6, false);
             col.removeAllViews();
             col.addView(statusTv);
+        }
+    }
+
+@Override public boolean onInterceptTouchEvent(android.view.MotionEvent ev) {
+        int a = ev.getActionMasked();
+        if (a == android.view.MotionEvent.ACTION_DOWN) {
+            downX = ev.getX();
+            downY = ev.getY();
+            pullPx = 0f;
+            pulling = false;
+            pullStartAllowed = !refreshingPull && sv != null && sv.getScrollY() <= 0;
+            return super.onInterceptTouchEvent(ev);
+        }
+        if (a == android.view.MotionEvent.ACTION_MOVE && !refreshingPull) {
+            float dy = ev.getY() - downY;
+            float dx = Math.abs(ev.getX() - downX);
+            if (pullStartAllowed && dy > dp(14) && dy > dx * 1.2f) {
+                pulling = true;
+                return true;
+            }
+        }
+        if (pulling && a == android.view.MotionEvent.ACTION_MOVE) return true;
+        if (a == android.view.MotionEvent.ACTION_UP || a == android.view.MotionEvent.ACTION_CANCEL) pulling = false;
+        return super.onInterceptTouchEvent(ev);
+    }
+
+    @Override public boolean onTouchEvent(android.view.MotionEvent ev) {
+        int a = ev.getActionMasked();
+        if (refreshingPull) return true;
+        if (a == android.view.MotionEvent.ACTION_DOWN) {
+            downX = ev.getX();
+            downY = ev.getY();
+            pullPx = 0f;
+            pullStartAllowed = !refreshingPull && sv != null && sv.getScrollY() <= 0;
+            pulling = pullStartAllowed;
+            return pulling || super.onTouchEvent(ev);
+        }
+        if (!pulling) return super.onTouchEvent(ev);
+        if (a == android.view.MotionEvent.ACTION_MOVE) {
+            float dy = ev.getY() - downY;
+            float maxPull = dp(104);
+            pullPx = Math.max(0f, Math.min(maxPull, dy * 0.5f));
+            if (col != null) col.setTranslationY(pullPx);
+            if (pullTipTv != null) {
+                pullTipTv.setVisibility(View.VISIBLE);
+                pullTipTv.setText(pullPx >= dp(56) ? "松开刷新" : "下拉刷新");
+                pullTipTv.setAlpha(Math.min(1f, pullPx / dp(28)));
+            }
+            return true;
+        }
+        if (a == android.view.MotionEvent.ACTION_UP || a == android.view.MotionEvent.ACTION_CANCEL) {
+            pulling = false;
+            pullStartAllowed = false;
+            if (pullPx >= dp(56) && a == android.view.MotionEvent.ACTION_UP) triggerManualPullRefresh();
+            else collapsePull(0L);
+            pullPx = 0f;
+            return true;
+        }
+        return super.onTouchEvent(ev);
+    }
+
+    private void triggerManualPullRefresh() {
+        long now = System.currentTimeMillis();
+        if (lastPullRefreshAt > 0L && now - lastPullRefreshAt < PULL_MIN_INTERVAL_MS) {
+            collapsePull(0L);
+            try {
+                android.widget.Toast.makeText(act, "1分钟内不能频繁刷新，请稍后再试", android.widget.Toast.LENGTH_SHORT).show();
+            } catch (Throwable ignored) {}
+            return;
+        }
+        lastPullRefreshAt = now;
+        refreshingPull = true;
+        if (pullTipTv != null) {
+            pullTipTv.setVisibility(View.VISIBLE);
+            pullTipTv.setAlpha(1f);
+            pullTipTv.setText("正在刷新…");
+        }
+        if (col != null) col.animate().translationY(dp(42)).setDuration(150L).start();
+        fetch();
+    }
+
+    private void finishPullRefresh(boolean ok) {
+        if (!refreshingPull || closed) return;
+        refreshingPull = false;
+        if (!ok && pullTipTv != null) pullTipTv.setText("刷新失败，稍后重试");
+        collapsePull(ok ? 0L : 900L);
+    }
+
+    private void collapsePull(long delayMs) {
+        pulling = false;
+        pullStartAllowed = false;
+        pullPx = 0f;
+        if (col != null) col.animate().translationY(0f).setDuration(200L).setStartDelay(delayMs).start();
+        if (pullTipTv != null) {
+            pullTipTv.animate().alpha(0f).setDuration(200L).setStartDelay(delayMs).withEndAction(new Runnable() {
+                @Override public void run() {
+                    if (pullTipTv != null) {
+                        pullTipTv.setVisibility(View.GONE);
+                        pullTipTv.setAlpha(1f);
+                        pullTipTv.setText("下拉刷新");
+                    }
+                }
+            }).start();
         }
     }
 

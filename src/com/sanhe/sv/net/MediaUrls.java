@@ -127,6 +127,12 @@ public final class MediaUrls {
                 }
             } catch (Throwable ignored) {}
         }
+        if ("eikus".equals(it.platform) && it.extra != null) {
+            for (String u : it.extra.split("\n")) {
+                String s = u.trim();
+                if (s.startsWith("http") && !out.contains(s)) out.add(s);
+            }
+        }
         return out;
     }
 

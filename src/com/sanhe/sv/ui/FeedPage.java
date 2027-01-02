@@ -483,6 +483,10 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         } else if ("xg4k".equals(platform)) {
             // v17.792: 星光4K 改为片库网格选片（XgCatalogView），底层 FeedManager 不自动拉随机片源，只播用户在片库挑中的那条
             src = new FeedManager.Source() { @Override public List<Item> rawBatch() throws Exception { return new ArrayList<Item>(); } };
+        } else if ("eikus".equals(platform)) {
+            src = new FeedManager.Source() { @Override public List<Item> rawBatch() throws Exception {
+                return com.sanhe.sv.net.EikusApi.nextBatch(getContext().getApplicationContext());
+            } };
         } else {
             src = new FeedManager.Source() { @Override public List<Item> rawBatch() throws Exception {
                 throw new Exception("这个平台暂未接入");
@@ -491,7 +495,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         videoMgr = new FeedManager(platform, src, new FeedManager.Callback() {
             @Override public void onUpdate() { if (mgr == videoMgr) FeedPage.this.onUpdate(); }
         });
-        videoMgr.verbatim = profileMode || "xg4k".equals(platform);     // v5.0: search results / UP主作品 / 我的回放 —— 点哪条就播哪条，不按已看过过滤、不重排
+        videoMgr.verbatim = profileMode || "xg4k".equals(platform) || "eikus".equals(platform);     // v5.0: search results / UP主作品 / 我的回放 —— 点哪条就播哪条，不按已看过过滤、不重排
         mgr = videoMgr;
         if (dyMain && liveTab) {
             final com.sanhe.sv.net.DouyinLiveApi lapi = new com.sanhe.sv.net.DouyinLiveApi();
@@ -1445,7 +1449,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
                 main.post(new Runnable() { @Override public void run() { if (!landscapeNow) updateReflection(false); applyLayout(); } });   // v8.1: 尺寸出来了才知道是不是横屏视频 -> 刷新「切换横屏」按钮显隐
             }
             @Override public void onCompletion() {
-                if ("xg4k".equals(platform)) { try { video.setLooping(true); } catch (Throwable ignored) {} return; }
+                if ("xg4k".equals(platform) || "eikus".equals(platform)) { try { video.setLooping(true); } catch (Throwable ignored) {} return; }
                 try { com.sanhe.sv.diag.Diag.log("Auto", "completion auto=" + autoSwipe + " live=" + liveMode + " vis=" + visible + " key=" + showingKey); } catch (Throwable ignored) {}
                 if (!liveMode) {
                     final String doneKey = showingKey;
@@ -1465,6 +1469,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
                 }});
             }
             @Override public void onFirstFrame() {
+                    if ("eikus".equals(platform)) { try { prewarmNext(); } catch (Throwable ignored) {} }
                 com.sanhe.sv.diag.Diag.boot("first frame" + (quickSeeded ? " (quickstart)" : ""));
                 try {
                     long now = android.os.SystemClock.elapsedRealtime();
@@ -2653,6 +2658,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         // v8.3: 还没缓存、远程直连、后面还有备选档位 —— 首档最多等 3.5 s（实测有 720p 网关档直接空转 10 s），
         // 由 recoverLoadTimeout 立刻换下一档；最后一档仍按 10 s 走原来的超时流程。
         if (!liveMode && !key.equals(previewInserted) && !playingCached && urlIdx + 1 < urlCandidates.size()) tmo = FAST_TIER_TIMEOUT_MS;
+        if ("eikus".equals(platform)) tmo = 12000L;
         main.postDelayed(r, tmo);
     }
 
@@ -2879,7 +2885,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         autoSwipe = !autoSwipe;
         getContext().getSharedPreferences("ui", Context.MODE_PRIVATE).edit().putBoolean("auto_swipe", autoSwipe).apply();
         if (autoIcon != null) autoIcon.setActive(autoSwipe);
-        video.setLooping(!liveMode && (!autoSwipe || "xg4k".equals(platform)));
+        video.setLooping(!liveMode && (!autoSwipe || "xg4k".equals(platform) || "eikus".equals(platform)));
     }
 
     private boolean uiHidden = false;
@@ -3649,6 +3655,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     private void openAuthor() {
         if (onAuthorPillTap != null) { onAuthorPillTap.run(); return; }   // v5.9: works playback → back to the works list
         if (profileMode) return;
+        if ("eikus".equals(platform)) return;
         if (liveMode) { toast("直播暂不支持进主播主页"); return; }
         if ("xg4k".equals(platform)) { toast("星光4K片单没有博主主页"); return; }
         Item it = mgr.current();
@@ -4068,7 +4075,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         if (video != null) video.setStartPositionMs(sameClip ? keepPos : 0);
         // v2.5: whatever is actually put on screen goes into the persistent watched ledger
         // v3.2: live rooms never enter the watched ledger (they are ephemeral, not short videos)
-        if (!liveMode && !"xg4k".equals(platform)) FeedManager.markWatched(store, it);
+        if (!liveMode && !"xg4k".equals(platform) && !"eikus".equals(platform)) FeedManager.markWatched(store, it);
         if (mgr.index > mgr.maxIndex) mgr.maxIndex = mgr.index;   // v2.6: everything up to here may be revisited by swiping down
         authorRow.setVisibility((profileMode && !showAuthorPill) || landscapeNow || uiHidden || it.isImageNote() ? GONE : VISIBLE);   // 浏览图片不显示博主胶囊
         String an = it.author == null || it.author.isEmpty() ? "" : it.author;
@@ -4165,7 +4172,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         // v3.5: the link we are about to hand to the player has expired (or is about to): ask for a fresh
         // one first instead of waiting for the 403 to come back as a playback error
         if (!playingCached && partial == null && !refreshing && MediaUrls.isStale(it)) {
-            video.setLooping(!liveMode && (!autoSwipe || "xg4k".equals(platform)));
+            video.setLooping(!liveMode && (!autoSwipe || "xg4k".equals(platform) || "eikus".equals(platform)));
             frameMask.setVisibility(VISIBLE);
             updateZoomUi();
             refreshPrefetch();
@@ -4184,7 +4191,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         } else {
             first = urlCandidates.isEmpty() ? it.playUrl : urlCandidates.get(0);
         }
-        video.setLooping(!liveMode && (!autoSwipe || "xg4k".equals(platform)));                // v3.3: live rooms stop at the end instead of looping a stale buffer
+        video.setLooping(!liveMode && (!autoSwipe || "xg4k".equals(platform) || "eikus".equals(platform)));                // v3.3: live rooms stop at the end instead of looping a stale buffer
         com.sanhe.sv.diag.Diag.log("Feed", "start " + it.platform + " key=" + showingKey + " cached=" + (cached != null) + " partial=" + (partial != null) + " live=" + liveMode);
         if (partial != null) { try { com.sanhe.sv.diag.Diag.dlog(platform, "play", "partial stream key=" + showingKey); } catch (Throwable ignored) {} }
         lastHandedUrl = first;
@@ -5219,7 +5226,6 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         } else {
             View cell = likeIcon.getParent() instanceof View ? (View) likeIcon.getParent() : likeIcon;
             cell.animate().cancel(); cell.setScaleX(1f); cell.setScaleY(1f);
-            toast("已取消赞");
         }
     }
 

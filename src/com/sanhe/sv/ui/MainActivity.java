@@ -30,9 +30,9 @@ public class MainActivity extends Activity implements FeedPage.Host {
     // v4.8: fourth tab 小红 (小红书)
     // v6.2: 微博（小博）+ X（小X）接入底栏；小红书由 Cookies.SHOW_XHS 开关控制，默认隐藏
     private static final String[] PLATFORMS = com.sanhe.sv.auth.Cookies.SHOW_XHS
-            ? new String[]{"dy", "ks", "bv", "xhs", "tx", "wb", "xg4k"} : new String[]{"dy", "ks", "bv", "tx", "wb", "xg4k"};   // v16.9: 加入腾讯视频源（第5个），小红书第4个
+            ? new String[]{"dy", "ks", "bv", "xhs", "tx", "wb", "xg4k", "eikus"} : new String[]{"dy", "ks", "bv", "tx", "wb", "xg4k", "eikus"};   // v16.9: 加入腾讯视频源（第5个），小红书第4个
     private static final String[] LABELS = com.sanhe.sv.auth.Cookies.SHOW_XHS
-            ? new String[]{"小抖", "小快", "小B", "小红", "小腾", "小博", "片库"} : new String[]{"小抖", "小快", "小B", "小腾", "小博", "片库"};
+            ? new String[]{"小抖", "小快", "小B", "小红", "小腾", "小博", "片库", "Eikus"} : new String[]{"小抖", "小快", "小B", "小腾", "小博", "片库", "Eikus"};
     private static final int TAB_COUNT = PLATFORMS.length;
     // v6.3: 底部图标行的显示顺序（只影响图标排列，不影响 PLATFORMS 下标 / 默认 tab / 各平台逻辑）
     // 用户要求：把「抖音」图标和「B站」图标的位置对调，其余图标不动 -> 显示顺序 bv, ks, dy, wb, x(, xhs)
@@ -77,7 +77,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
     private static final int ICON_DP = 46;
     // v6.6: 6 个 tab（小红书恢复）时收紧格子与两侧留白：6*52=312dp，360dp 宽的屏也放得下不缩小
     private static final int CELL_DP = ICON_DP + (TAB_COUNT >= 6 ? 6 : 20);   // icon slot: icon (46dp) + side margins
-    private static final int BAR_W_DP = CELL_DP * TAB_COUNT;   // v8.6: 底栏 = 一排全部源图标（6 格 x 52dp = 312dp），居中
+    private static final int BAR_W_DP = CELL_DP * (TAB_COUNT > 6 ? TAB_COUNT - 1 : TAB_COUNT);   // v8.6: 底栏 = 一排全部源图标（6 格 x 52dp = 312dp），居中
     private static final int BAR_RESERVE_DP = TAB_COUNT >= 6 ? 16 : 140;      // side columns reserve
     private static final int RING_EXPAND_DP = 4;          // v3.5: selected highlight ring is drawn 4dp OUTSIDE the 46dp icon square
     private static final int RING_DP = ICON_DP + RING_EXPAND_DP * 2;
@@ -161,8 +161,8 @@ public class MainActivity extends Activity implements FeedPage.Host {
         iconSlot.setClipToPadding(false);
         // v8.2: 底栏只留居中的当前源图标，去掉外面的白细框
         final int[] iconRes = com.sanhe.sv.auth.Cookies.SHOW_XHS
-                ? new int[]{R.drawable.ic_tab_douyin, R.drawable.ic_tab_kuaishou, R.drawable.ic_tab_bilibili, R.drawable.ic_tab_xiaohongshu, R.drawable.ic_tab_tencent, R.drawable.ic_tab_weibo, R.drawable.ic_tab_pianku}
-                : new int[]{R.drawable.ic_tab_douyin, R.drawable.ic_tab_kuaishou, R.drawable.ic_tab_bilibili, R.drawable.ic_tab_tencent, R.drawable.ic_tab_weibo, R.drawable.ic_tab_pianku};
+                ? new int[]{R.drawable.ic_tab_douyin, R.drawable.ic_tab_kuaishou, R.drawable.ic_tab_bilibili, R.drawable.ic_tab_xiaohongshu, R.drawable.ic_tab_tencent, R.drawable.ic_tab_weibo, R.drawable.ic_tab_pianku, R.drawable.ic_eikus}
+                : new int[]{R.drawable.ic_tab_douyin, R.drawable.ic_tab_kuaishou, R.drawable.ic_tab_bilibili, R.drawable.ic_tab_tencent, R.drawable.ic_tab_weibo, R.drawable.ic_tab_pianku, R.drawable.ic_eikus};
         // v3.5: three identical 46dp squares on one baseline (vertically centred in the 58dp bar), the
         // selected one gets a white ring drawn 4dp outside its square (same square size, never scaled).
         // v8.2: 底栏只留图标，白圈也去掉（ringViews / iconRings 全为 null）
@@ -354,6 +354,8 @@ public class MainActivity extends Activity implements FeedPage.Host {
                 if (pages[cur] != null) pages[cur].setUiHidden(true);
                 if (wbCatBtn != null) wbCatBtn.setVisibility(View.GONE);
                 if (searchBtn != null) searchBtn.setVisibility(View.GONE);
+                updateBottomIcons();
+                animateIcons();
             } });
         }
 
@@ -512,6 +514,68 @@ public class MainActivity extends Activity implements FeedPage.Host {
 
     /** 底栏三图标严格对齐：片库在抖音左 60dp、抖音居中、清屏在抖音右 60dp，同一水平线；横屏清屏在横竖屏钮下方。 */
     /** 底栏三图标严格对齐：片库与清屏都放在 root 容器（不受 bottomIcons 缩放影响），以抖音实测中心为基准左右等距、同大同水平线。 */
+    /** 清屏开启时：隐藏抖音所在 bottomIcons、左侧片库 xgBarIcon、加载圈与暂停标，只保留清屏按钮本身。 */
+    private void applyClearBottomRules() {
+        if (!clearScreen) return;
+        if (bottomIcons != null) {
+            bottomIcons.animate().cancel();
+            if (bottomIcons.getVisibility() != View.GONE) bottomIcons.setVisibility(View.GONE);
+        }
+        if (xgBarIcon != null) {
+            xgBarIcon.animate().cancel();
+            if (xgBarIcon.getVisibility() != View.GONE) xgBarIcon.setVisibility(View.GONE);
+        }
+        if (tabSpinner != null) tabSpinner.setVisibility(View.GONE);
+        if (tabPaused != null) tabPaused.setVisibility(View.GONE);
+        if (clearCell != null && !isXgTabSelected()) {
+            if (clearCell.getVisibility() != View.VISIBLE) clearCell.setVisibility(View.VISIBLE);
+            clearCell.setAlpha(1f);
+        }
+    }
+
+    /** 计算 v 在 stopAt（不含 stopAt 的 translationX）坐标系中的中心 X（纯父链布局几何计算，无 RenderNode 异步延迟）。 */
+    private float localCxInAncestor(android.view.View v, android.view.View stopAt, boolean includeSelfTx) {
+        float cx = v.getWidth() / 2f;
+        android.view.View cur = v;
+        boolean first = true;
+        while (cur != stopAt && cur.getParent() instanceof android.view.View) {
+            android.view.View p = (android.view.View) cur.getParent();
+            cx += cur.getLeft() + (first && !includeSelfTx ? 0f : cur.getTranslationX()) - p.getScrollX();
+            first = false;
+            cur = p;
+        }
+        return cx;
+    }
+
+    /** 强制把抖音图标、暂停标、加载圈精确对齐到 rootView 水平正中（不受槽位/BAR_W 缩放/pivot 误差影响）。 */
+    private void alignBottomThreeIconsExact() {
+        if (rootView == null || bottomIcons == null) return;
+        if (isXgTabSelected() || sideways || clearScreen) return;
+        int rw = rootView.getWidth();
+        if (rw <= 0) return;
+        ImageView dv = (iconViews != null && iconViews.length > dyTabIndex()) ? iconViews[dyTabIndex()] : null;
+        if (dv == null || dv.getWidth() <= 0 || dv.getHeight() <= 0) return;
+        float bsc = bottomIcons.getScaleX();
+        if (bsc <= 0.01f) bsc = 1f;
+        int[] rl = new int[2], bl = new int[2];
+        rootView.getLocationInWindow(rl);
+        bottomIcons.getLocationInWindow(bl);
+        float targetRootX = rw / 2f;
+
+        // dv（自身 tx 当前值先排除，直接算它 tx=0 时的屏幕中心，再反推新 tx）
+        float dvCx0Root = (bl[0] - rl[0]) + localCxInAncestor(dv, bottomIcons, false) * bsc;
+        float txDv = (targetRootX - dvCx0Root) / bsc;
+        dv.setTranslationX(txDv);
+        if (iconTx != null && dyTabIndex() < iconTx.length) iconTx[dyTabIndex()] = txDv;
+
+        View[] aux = new View[]{tabPaused, tabSpinner};
+        for (View ov : aux) {
+            if (ov == null || ov.getWidth() <= 0) continue;
+            float oCx0Root = (bl[0] - rl[0]) + localCxInAncestor(ov, bottomIcons, false) * bsc;
+            ov.setTranslationX((targetRootX - oCx0Root) / bsc);
+        }
+    }
+
 private void positionClearCell(boolean land, int h) {
         if (clearCell == null || rootView == null) return;
         boolean hide = isXgTabSelected();
@@ -539,9 +603,11 @@ private void positionClearCell(boolean land, int h) {
             }
             int cv = hide ? View.GONE : View.VISIBLE;
             if (clearCell.getVisibility() != cv) clearCell.setVisibility(cv);
+            applyClearBottomRules();
             return;
         }
 
+        alignBottomThreeIconsExact();
         ImageView dv = iconViews != null ? iconViews[dyTabIndex()] : null;
         int[] rl = new int[2];
         rootView.getLocationInWindow(rl);
@@ -554,7 +620,7 @@ private void positionClearCell(boolean land, int h) {
         if (dv != null && dv.getWidth() > 0 && dv.getHeight() > 0) {
             int[] dl = new int[2];
             dv.getLocationInWindow(dl);
-            dcx = (dl[0] - rl[0]) + (dv.getWidth() * bsc) / 2f;
+            dcx = rootW / 2f;
             dcy = (dl[1] - rl[1]) + (dv.getHeight() * bsc) / 2f;
             iconPx = dv.getHeight() * bsc;
         }
@@ -598,7 +664,7 @@ private void positionClearCell(boolean land, int h) {
             xgBarIcon.setTranslationY(0f);
             xgBarIcon.setScaleX(1f);
             xgBarIcon.setScaleY(1f);
-            int xv = hide ? View.GONE : View.VISIBLE;
+            int xv = (hide || clearScreen) ? View.GONE : View.VISIBLE;
             if (xgBarIcon.getVisibility() != xv) xgBarIcon.setVisibility(xv);
         }
 
@@ -624,9 +690,15 @@ private void positionClearCell(boolean land, int h) {
         }
         int vis = hide ? View.GONE : View.VISIBLE;
         if (clearCell.getVisibility() != vis) clearCell.setVisibility(vis);
-    }
+            applyClearBottomRules();
+}
 
     private void updateBottomIcons() {
+        if (clearScreen) {
+            applyClearBottomRules();
+            updateSearchVisibility();
+            return;
+        }
         int w = host != null ? host.getWidth() : 0, h = host != null ? host.getHeight() : 0;
         if (w <= 0 || h <= 0) {
             android.graphics.Point p = new android.graphics.Point();
@@ -660,7 +732,8 @@ private void positionClearCell(boolean land, int h) {
             }
         }
         updateSearchVisibility();
-    }
+            applyClearBottomRules();
+}
 
     /**
      * v4.0: 小B keeps the magnifier (portrait only); 小快 search is gone (Kuaishou answers with a slider captcha).
@@ -794,6 +867,9 @@ private void positionClearCell(boolean land, int h) {
             }
         }
         syncClearBtnIcon();
+        positionClearCell(sideways, rootView != null ? rootView.getHeight() : 0);
+        updateBottomIcons();
+        animateIcons();
     }
     private void showWbCategoryMenu() {
         final String[][] cats = com.sanhe.sv.net.WeiboApi.CATEGORIES;
@@ -1135,7 +1211,7 @@ private void positionClearCell(boolean land, int h) {
     private float targetScale(int i) { return 1f; }
 
     /** 槽位相对底栏中心的水平偏移（用于加载圈 / 暂停标记定位到「当前选中」那一格）。 */
-    private float slotDx(int slot) { return (slot - (TAB_COUNT - 1) / 2f) * dp(CELL_DP); }
+    private float slotDx(int slot) { return dp(CELL_DP) * slot + dp(CELL_DP) / 2f - dp(BAR_W_DP) / 2f; }
 
     /** v8.0: 底栏两侧的小按钮（下载 / 我的）：图标 + 文字，和左右列里的格子同一套样式。 */
     private LinearLayout makeBarCell(int iconKind, String label, View.OnClickListener click) {
@@ -1167,6 +1243,7 @@ private void positionClearCell(boolean land, int h) {
      *  每个图标用浅色圆角边框框住（不带文字、不带标题）；菜单打开时只把视频画面高斯模糊（安卓 12+），
      *  底栏和面板保持清晰；点面板以外的模糊区域 / 返回键关闭。 */
     private void showSourceMenu() {
+        try { com.sanhe.sv.net.EikusApi.prewarmCatalog(getApplicationContext()); } catch (Throwable ignored) {}
         if (srcMenuOpen || rootView == null) return;
         // v8.5: 「视频源文件夹」—— 列出全部源（含当前源，当前源那格高亮边框）
         final java.util.ArrayList<String> mPf = new java.util.ArrayList<String>();
@@ -1181,10 +1258,10 @@ private void positionClearCell(boolean land, int h) {
             String pf = PLATFORMS[i];
             mPf.add(pf);
             mLabel.add("dy".equals(pf) ? "抖音" : "ks".equals(pf) ? "快手" : "bv".equals(pf) ? "B站"
-                    : "xhs".equals(pf) ? "小红书" : "tx".equals(pf) ? "腾讯视频" : "wb".equals(pf) ? "微博" : "xg4k".equals(pf) ? "星光4K" : "X");
+                    : "xhs".equals(pf) ? "小红书" : "tx".equals(pf) ? "腾讯视频" : "wb".equals(pf) ? "微博" : "xg4k".equals(pf) ? "星光4K" : "eikus".equals(pf) ? "Eikus" : "X");
             int ic = "dy".equals(pf) ? R.drawable.ic_tab_douyin : "ks".equals(pf) ? R.drawable.ic_tab_kuaishou
                     : "bv".equals(pf) ? R.drawable.ic_tab_bilibili : "xhs".equals(pf) ? R.drawable.ic_tab_xiaohongshu
-                    : "tx".equals(pf) ? R.drawable.ic_tab_tencent : "wb".equals(pf) ? R.drawable.ic_tab_weibo : "xg4k".equals(pf) ? R.drawable.ic_tab_pianku : R.drawable.ic_tab_x;
+                    : "tx".equals(pf) ? R.drawable.ic_tab_tencent : "wb".equals(pf) ? R.drawable.ic_tab_weibo : "xg4k".equals(pf) ? R.drawable.ic_tab_pianku : "eikus".equals(pf) ? R.drawable.ic_eikus : R.drawable.ic_tab_x;
             mIcon.add(ic);
         }
         final String[] menuPf = mPf.toArray(new String[0]);
@@ -1215,7 +1292,10 @@ private void positionClearCell(boolean land, int h) {
         pbg.setCornerRadius(dp(22));
         pbg.setStroke(Math.max(1, dp(1)), 0x33FFFFFF);
         panel.setBackground(pbg);
-        final int cell = 46, iconSz = 38, gap = 5;   // v8.5: 全部 6 个源都进文件夹，格子略收紧（6*46+5*5+16=317dp，360dp 窄屏也放得下）
+        int scrWDp = rootView.getWidth() > 0 ? Math.round(rootView.getWidth() / getResources().getDisplayMetrics().density) : 340;
+        int cellsTotal = menuPf.length + 1;
+        int cellFit = (scrWDp - 20 - (cellsTotal - 1) * 5) / Math.max(1, cellsTotal);
+        final int cell = Math.max(30, Math.min(46, cellFit)), iconSz = Math.max(24, Math.min(38, cell - 8)), gap = 5;   // v8.5: 全部 6 个源都进文件夹，格子略收紧（6*46+5*5+16=317dp，360dp 窄屏也放得下）
         // v1.32: 天气入口放文件夹第一个格子（B站上面/前面）
         {
             FrameLayout wbox = new FrameLayout(this);
@@ -1287,7 +1367,7 @@ private void positionClearCell(boolean land, int h) {
         panel.setTranslationY(dp(34));
         panel.setAlpha(0f);
         panel.setScaleX(0.86f); panel.setScaleY(0.86f);
-        panel.setPivotX(dp(cell * menuPf.length / 2 + gap * 2 + 8)); panel.setPivotY(dp(cell + 16));
+        panel.setPivotX(dp((cell + gap) * cellsTotal / 2f)); panel.setPivotY(dp(cell + 16));
         panel.animate().translationY(0f).alpha(1f).scaleX(1f).scaleY(1f).setDuration(220L)
                 .setInterpolator(new android.view.animation.DecelerateInterpolator(1.8f)).start();
     }
@@ -1503,6 +1583,11 @@ private void positionClearCell(boolean land, int h) {
     }
 
     private void animateIcons() {
+        if (clearScreen) {
+            positionClearCell(sideways, rootView != null ? rootView.getHeight() : 0);
+            applyClearBottomRules();
+            return;
+        }
         if (iconViews == null || bottomIcons == null) return;
         int di = dyTabIndex();
         for (int i = 0; i < TAB_COUNT; i++) {
@@ -1543,7 +1628,8 @@ private void positionClearCell(boolean land, int h) {
                 if (bottomIcons.getAlpha() < 0.99f) bottomIcons.setAlpha(1f);
             }
         }
-    }
+            applyClearBottomRules();
+}
 
     private void applyIconFrame(float t, float[] fromTx, float[] fromA, float[] fromS, float[] fromR,
                                 float[] toTx, float[] toA, float[] toS, float[] toR) {
