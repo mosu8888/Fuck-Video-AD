@@ -514,54 +514,72 @@ public class MainActivity extends Activity implements FeedPage.Host {
         boolean hide = isXgTabSelected();
         if (land) {
             FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) clearCell.getLayoutParams();
-            int wantLeft = leftInset + dp(14);
-            int baseH = h > 0 ? h : rootView.getHeight();
-            int wantTop = Math.round(baseH * 0.5f) + dp(21) + dp(10);
-            if (lp.gravity != (Gravity.TOP | Gravity.START) || lp.width != dp(46) || lp.height != dp(46) || lp.leftMargin != wantLeft || lp.topMargin != wantTop) {
+            int wl = leftInset + dp(14);
+            int bh = h > 0 ? h : rootView.getHeight();
+            int wt = Math.round(bh * 0.5f) + dp(21) + dp(10);
+            if (lp.gravity != (Gravity.TOP | Gravity.START) || lp.width != dp(46) || lp.height != dp(46) || lp.leftMargin != wl || lp.topMargin != wt) {
                 lp.gravity = Gravity.TOP | Gravity.START;
-                lp.width = dp(46); lp.height = dp(46);
-                lp.leftMargin = wantLeft; lp.topMargin = wantTop; lp.bottomMargin = 0; lp.rightMargin = 0;
+                lp.width = dp(46);
+                lp.height = dp(46);
+                lp.leftMargin = wl;
+                lp.topMargin = wt;
+                lp.bottomMargin = 0;
+                lp.rightMargin = 0;
                 clearCell.setLayoutParams(lp);
             }
             if (clearCell.getVisibility() != (hide ? View.GONE : View.VISIBLE)) clearCell.setVisibility(hide ? View.GONE : View.VISIBLE);
             return;
         }
-        // 竖屏：以抖音图标实测位置为准对齐（布局未完成时用屏幕中心估算）
-        ImageView dyView = iconViews != null ? iconViews[dyTabIndex()] : null;
-        FrameLayout.LayoutParams clp = (FrameLayout.LayoutParams) clearCell.getLayoutParams();
-        FrameLayout.LayoutParams xlp = (xgBarIcon != null) ? (FrameLayout.LayoutParams) xgBarIcon.getLayoutParams() : null;
-        int centerX = Math.round(rootView.getWidth() * 0.5f);
-        int topY = Math.round(rootView.getHeight() - bottomInset - dp(8) - dp(36) - dp(23));
-        if (dyView != null && dyView.getWidth() > 0) {
-            int[] dloc = new int[2];
-            int[] rloc = new int[2];
-            dyView.getLocationInWindow(dloc);
-            rootView.getLocationInWindow(rloc);
-            centerX = dloc[0] + dyView.getWidth() / 2 - rloc[0];
-            topY = dloc[1] - rloc[1] + (dyView.getHeight() - dp(46)) / 2;
+        ImageView dv = iconViews != null ? iconViews[dyTabIndex()] : null;
+        int[] rl = new int[2];
+        rootView.getLocationInWindow(rl);
+        int cxR = rootView.getWidth() > 0 ? rootView.getWidth() / 2 : rootView.getResources().getDisplayMetrics().widthPixels / 2;
+        int tyR = rootView.getHeight() > 0 ? (rootView.getHeight() - bottomInset - dp(8) - dp(36) - dp(23)) : (rootView.getResources().getDisplayMetrics().heightPixels - dp(130));
+        if (dv != null && dv.getWidth() > 0 && dv.getHeight() > 0) {
+            int[] dl = new int[2];
+            dv.getLocationInWindow(dl);
+            cxR = dl[0] - rl[0] + dv.getWidth() / 2;
+            tyR = dl[1] - rl[1] + (dv.getHeight() - dp(46)) / 2;
         }
-        int wantClearLeft = centerX + dp(60) - dp(23);
-        int wantXgLeft = centerX - dp(60) - dp(23);
-        if (clp.gravity != (Gravity.TOP | Gravity.START) || clp.width != dp(46) || clp.height != dp(46) || clp.leftMargin != wantClearLeft || clp.topMargin != topY) {
+        FrameLayout.LayoutParams clp = (FrameLayout.LayoutParams) clearCell.getLayoutParams();
+        int cwL = cxR + dp(60) - dp(23);
+        if (clp.gravity != (Gravity.TOP | Gravity.START) || clp.width != dp(46) || clp.height != dp(46) || clp.leftMargin != cwL || clp.topMargin != tyR) {
             clp.gravity = Gravity.TOP | Gravity.START;
-            clp.width = dp(46); clp.height = dp(46);
-            clp.leftMargin = wantClearLeft; clp.topMargin = topY; clp.bottomMargin = 0; clp.rightMargin = 0;
+            clp.width = dp(46);
+            clp.height = dp(46);
+            clp.leftMargin = cwL;
+            clp.topMargin = tyR;
+            clp.bottomMargin = 0;
+            clp.rightMargin = 0;
             clearCell.setLayoutParams(clp);
         }
-        if (xlp != null && xgBarIcon != null) {
-            boolean needXg = xlp.gravity != (Gravity.TOP | Gravity.START) || xlp.width != dp(46) || xlp.height != dp(46)
-                    || xlp.leftMargin != wantXgLeft || xlp.topMargin != topY || xgBarIcon.getTranslationX() != 0f;
-            if (needXg) {
+        int vis = hide ? View.GONE : View.VISIBLE;
+        if (clearCell.getVisibility() != vis) clearCell.setVisibility(vis);
+        if (xgBarIcon != null) {
+            int tyB = dp(13);
+            int cxB = bottomIcons != null && bottomIcons.getWidth() > 0 ? bottomIcons.getWidth() / 2 : cxR;
+            if (bottomIcons != null && bottomIcons.getHeight() > 0) {
+                int[] bl = new int[2];
+                bottomIcons.getLocationInWindow(bl);
+                tyB = (tyR + rl[1]) - bl[1];
+                cxB = (cxR + rl[0]) - bl[0];
+            }
+            FrameLayout.LayoutParams xlp = (FrameLayout.LayoutParams) xgBarIcon.getLayoutParams();
+            int xwL = cxB - dp(60) - dp(23);
+            if (xlp.gravity != (Gravity.TOP | Gravity.START) || xlp.width != dp(46) || xlp.height != dp(46) || xlp.leftMargin != xwL || xlp.topMargin != tyB || xgBarIcon.getTranslationX() != 0f || xgBarIcon.getTranslationY() != 0f) {
                 xlp.gravity = Gravity.TOP | Gravity.START;
-                xlp.width = dp(46); xlp.height = dp(46);
-                xlp.leftMargin = wantXgLeft; xlp.topMargin = topY; xlp.bottomMargin = 0; xlp.rightMargin = 0;
+                xlp.width = dp(46);
+                xlp.height = dp(46);
+                xlp.leftMargin = xwL;
+                xlp.topMargin = tyB;
+                xlp.bottomMargin = 0;
+                xlp.rightMargin = 0;
                 xgBarIcon.setLayoutParams(xlp);
                 xgBarIcon.setTranslationX(0f);
+                xgBarIcon.setTranslationY(0f);
             }
             if (xgBarIcon.getVisibility() != View.VISIBLE) xgBarIcon.setVisibility(View.VISIBLE);
         }
-        int wantVis = hide ? View.GONE : View.VISIBLE;
-        if (clearCell.getVisibility() != wantVis) clearCell.setVisibility(wantVis);
     }
 
     private void updateBottomIcons() {
