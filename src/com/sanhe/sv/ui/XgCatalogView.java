@@ -69,6 +69,8 @@ public final class XgCatalogView extends FrameLayout {
     private TextView checkingTv;
     private EditText searchInput;
     private GridView grid;
+    private android.widget.ScrollView catScroll;
+    private LinearLayout catRowsBox;
     private final List<TextView> catChips = new ArrayList<TextView>();
 
     private static final class CachedPage {
@@ -222,34 +224,15 @@ public final class XgCatalogView extends FrameLayout {
             loadMore();
         } });
 
-        grid = new GridView(context);
-        grid.setNumColumns(2);
-        grid.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
-        grid.setHorizontalSpacing(dp(10));
-        grid.setVerticalSpacing(dp(10));
-        grid.setPadding(dp(12), dp(6), dp(12), dp(96));
-        grid.setClipToPadding(false);
-        grid.setSelector(new ColorDrawable(0x00000000));
-        grid.setScrollingCacheEnabled(false);
-        grid.setDrawSelectorOnTop(false);
-
+        catScroll = new CatScrollView(context);
+        catScroll.setVerticalScrollBarEnabled(false);
+        catScroll.setPadding(dp(12), dp(6), dp(12), dp(90));
+        catScroll.setClipToPadding(false);
+        catRowsBox = new LinearLayout(context);
+        catRowsBox.setOrientation(LinearLayout.VERTICAL);
+        catScroll.addView(catRowsBox, new android.widget.ScrollView.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
         adapter = new CatAdapter();
-        grid.setAdapter(adapter);
-        grid.setOnItemClickListener(new AdapterView.OnItemClickListener() {
-            @Override public void onItemClick(AdapterView<?> parent, View view, int position, long id) {
-                if (position < 0 || position >= items.size()) return;
-                Item it = items.get(position);
-                if (cb != null && it != null) cb.onPick(it);
-            }
-        });
-        grid.setOnScrollListener(new AbsListView.OnScrollListener() {
-            @Override public void onScrollStateChanged(AbsListView view, int scrollState) {}
-            @Override public void onScroll(AbsListView view, int firstVisibleItem, int visibleItemCount, int totalItemCount) {
-                if (totalItemCount <= 0 || loading || endReached) return;
-                if (firstVisibleItem + visibleItemCount >= totalItemCount - 8) loadMore();
-            }
-        });
-        root.addView(grid, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f));
+        root.addView(catScroll, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f));
 
         checkingTv = new TextView(context);
         checkingTv.setText("正在检测可用线路…");
@@ -408,7 +391,7 @@ public final class XgCatalogView extends FrameLayout {
             synchronized (PAGE_CACHE) { PAGE_CACHE.put(cacheK, new CachedPage(new ArrayList<Item>(items), System.currentTimeMillis())); }
             adapter.notifyDataSetChanged();
             updateStatus(false);
-            if (grid.getChildCount() > 0) grid.setSelection(0);
+            if (catRowsBox.getChildCount() > 0) catScroll.scrollTo(0, 0);
         } else if (batch == null && hadCache && !items.isEmpty()) {
             statusTv.setText(source.name + " · 显示缓存列表（后台刷新未成功，保留旧数据）");
         } else {
@@ -511,6 +494,49 @@ public final class XgCatalogView extends FrameLayout {
         }
     }
 
+    private void rebuildCardRows() {
+        if (catRowsBox == null || adapter == null) return;
+        catRowsBox.removeAllViews();
+        int n = items.size();
+        for (int i = 0; i < n; i += 2) {
+            final int posL = i;
+            LinearLayout row = new LinearLayout(ctx);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.TOP);
+            View vLeft = adapter.getView(i, null, catRowsBox);
+            vLeft.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { if (cb != null && posL < items.size()) cb.onPick(items.get(posL)); }
+            });
+            LinearLayout.LayoutParams lpL = new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f);
+            row.addView(vLeft, lpL);
+            LinearLayout.LayoutParams lpR = new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f);
+            lpR.leftMargin = dp(10);
+            if (i + 1 < n) {
+                final int posR = i + 1;
+                View vRight = adapter.getView(i + 1, null, catRowsBox);
+                vRight.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View ev) { if (cb != null && posR < items.size()) cb.onPick(items.get(posR)); }
+                });
+                row.addView(vRight, lpR);
+            } else {
+                row.addView(new View(ctx), lpR);
+            }
+            LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+            if (i > 0) rowLp.topMargin = dp(12);
+            catRowsBox.addView(row, rowLp);
+        }
+    }
+
+    private final class CatScrollView extends android.widget.ScrollView {
+        CatScrollView(android.content.Context c) { super(c); }
+        @Override protected void onScrollChanged(int l, int t, int oldl, int oldt) {
+            super.onScrollChanged(l, t, oldl, oldt);
+            if (loading || endReached) return;
+            View ch = getChildAt(0);
+            if (ch != null && t + getHeight() >= ch.getHeight() - dp(520)) loadMore();
+        }
+    }
+
     private static final class Holder {
         ImageView iv;
         TextView tvTitle;
@@ -521,6 +547,10 @@ public final class XgCatalogView extends FrameLayout {
         private final GradientDrawable placeholder = pill(0xFF222B3E, 8);
         private final Map<String, String> coverHeaders = Http.map("User-Agent", XgApi.UA);
 
+        @Override public void notifyDataSetChanged() {
+            super.notifyDataSetChanged();
+            rebuildCardRows();
+        }
         @Override public int getCount() { return items.size(); }
         @Override public Object getItem(int position) { return items.get(position); }
         @Override public long getItemId(int position) { return items.get(position).id.hashCode(); }

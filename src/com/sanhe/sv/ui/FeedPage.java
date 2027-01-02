@@ -618,6 +618,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     private void playXgFromCatalog(final Item it) {
         if (it == null || xgPicking) return;
         xgPicking = true;
+        updateLoadingBadge();
         if (xgCatalog != null) xgCatalog.showChecking(true);
         new Thread(new Runnable() { @Override public void run() {
             final String ok = com.sanhe.sv.net.XgApi.resolvePlayable(it);
@@ -790,16 +791,9 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         title.setTextColor(0xFFFFFFFF);
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
         title.setTypeface(null, android.graphics.Typeface.BOLD);
-        head.addView(title, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
+        title.setGravity(Gravity.CENTER);
+        head.addView(title, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
 
-        TextView closeTv = new TextView(getContext());
-        closeTv.setText("取消");
-        closeTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
-        closeTv.setTextColor(0xCCFFFFFF);
-        closeTv.setGravity(Gravity.CENTER);
-        closeTv.setPadding(dp(10), dp(4), dp(10), dp(4));
-        closeTv.setOnClickListener(new OnClickListener() { @Override public void onClick(View v) { dlg.dismiss(); } });
-        head.addView(closeTv, new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
         LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
         hlp.bottomMargin = dp(10);
         panel.addView(head, hlp);
@@ -879,6 +873,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         final Item cur = mgr == null ? null : mgr.current();
         if (cur == null) return;
         xgPicking = true;
+        updateLoadingBadge();
         resumeMs = 0; lastPosMs = 0;
         if (video != null) video.setStartPositionMs(0);
         frameShown = false; buffering = false;
@@ -906,6 +901,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
                 frameShown = false;
                 updatePauseUi();
                 libLog("ep switch start idx=" + idx + " url=" + libU(ok));
+                refreshXgTitleEp(cur);
                 // 同一 key 直接走显式换地址播放（不走 render 的 key 相等判断）
                 startUrl(ok);
                 armWatchdog();
@@ -1067,7 +1063,8 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         // landscape hides that row, so the badge comes back centred there.
         boolean hostBar = host != null && host.showsLoadingInIconBar() && !landscapeNow;
         if (host != null) host.onLoadingState(visible && show && !landscapeNow);
-        loadBadge.setVisibility(show && !hostBar ? VISIBLE : GONE);
+        boolean xgSpinNow = "xg4k".equals(platform) && !isXgCatalogShowing();
+        loadBadge.setVisibility(xgSpinNow ? ((xgPicking || !frameShown || buffering) && !userPaused && !videoError ? VISIBLE : GONE) : (show && !hostBar ? VISIBLE : GONE));
         if (loadHint != null) loadHint.setVisibility(show && mgr.current() == null ? VISIBLE : GONE);   // v5.1
     }
 
@@ -3746,6 +3743,22 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     }
 
     /** v3.4: set the title; an empty title hides the whole box (text + hairline frame). */
+    private void refreshXgTitleEp(Item it) {
+        if (it == null || !"xg4k".equals(it.platform) || isXgCatalogShowing()) return;
+        String baseTitle = it.title == null ? "" : it.title.trim();
+        java.util.List<com.sanhe.sv.net.XgApi.Episode> eps = com.sanhe.sv.net.XgApi.getEpisodes(it.key());
+        int ei = com.sanhe.sv.net.XgApi.getCurrentEpIndex(it.key());
+        if (eps == null || eps.size() <= 1 || ei < 0 || ei >= eps.size()) {
+            setTitleText(baseTitle);
+            return;
+        }
+        String label = eps.get(ei).label;
+        if (label == null || label.trim().isEmpty()) { setTitleText(baseTitle); return; }
+        label = label.trim();
+        String tag = (label.contains("集") || label.contains("期") || label.length() > 5) ? label : ("第" + label + "集");
+        setTitleText(baseTitle.isEmpty() ? tag : (baseTitle + "  " + tag));
+    }
+
     private void setTitleText(String t) {
         String v = t == null ? "" : t.trim();
         titleHasText = !blankTitle(v);
@@ -4065,7 +4078,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             setTitleText(ti);
             setLiveCaptions(it);
         } else {
-            setTitleText(ti);
+            refreshXgTitleEp(it);
             setLiveCaptions(null);
         }
         likeIcon.setActive(store.isLiked(it.key()));
