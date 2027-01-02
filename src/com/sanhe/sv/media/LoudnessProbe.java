@@ -157,11 +157,13 @@ public final class LoudnessProbe {
 
     /** v7.6: 后台预热（不带回调）。给「下一条/下下条」提前算好增益，刷到时直接用。 */
     public static void warmUp(Context ctx, String key, String url, Map<String, String> headers) {
+        if (com.sanhe.sv.SvApp.IN_BACKGROUND) return;
         request(ctx, key, url, headers, null, false);
     }
 
     /** v7.6: 当前正在播的这条：缓存有就立刻回调，没有就插队分析（优先级高于预热）。 */
     public static void submit(Context ctx, String key, String url, Map<String, String> headers, Callback cb) {
+        if (com.sanhe.sv.SvApp.IN_BACKGROUND) return;
         request(ctx, key, url, headers, cb, true);
     }
 

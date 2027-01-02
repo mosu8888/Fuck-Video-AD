@@ -983,6 +983,47 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         if (flp.width != fw) { flp.width = fw; landBarFill.setLayoutParams(flp); }
     }
 
+    private boolean bgStoppedPlay = false;
+    private int bgSavedPos = 0;
+
+    public void onAppBackgroundStop() {
+        try {
+            cancelLoadTimeout();
+            cancelWatchdog();
+            cancelReadyRace();
+            if (video != null && !isXgCatalogShowing()) {
+                int pos = video.getPositionMs();
+                if (pos > 0) {
+                    bgSavedPos = pos;
+                    lastPosMs = pos;
+                    resumeMs = pos;
+                    video.setStartPositionMs(pos);
+                }
+                if (!userPaused && (video.isPlaying() || video.isPreparing() || frameShown)) bgStoppedPlay = true;
+                video.stop();
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    public void onAppForegroundResume() {
+        try {
+            if (!visible || isXgCatalogShowing()) { bgStoppedPlay = false; return; }
+            if (bgStoppedPlay && !userPaused && mgr != null && mgr.current() != null) {
+                bgStoppedPlay = false;
+                Item it = mgr.current();
+                lastPosMs = bgSavedPos;
+                resumeMs = bgSavedPos;
+                if (video != null) video.setStartPositionMs(bgSavedPos);
+                bind(it, true);
+                if (video != null) video.play();
+            }
+            bgStoppedPlay = false;
+            refreshResumeWindow();
+        } catch (Throwable ignored) {}
+    }
+
+    private void refreshResumeWindow() { refreshPrefetch(); }
+
     public boolean onHostBackPressed() {
         if ("xg4k".equals(platform) && xgCatalog != null && !xgCatalogShowing) {
             returnToCatalog(null);
@@ -2094,7 +2135,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
 
         // v2.5 landscape: only the author pill (avatar + name), the title and the bottom strip
         // (progress bar / platform icons) are hidden. The right-hand button column stays.
-        if (!profileMode || showAuthorPill) authorRow.setVisibility(land || uiHidden ? GONE : VISIBLE);   // v5.9: works playback shows the capsule
+        if (!profileMode || showAuthorPill) { Item curI = (mgr != null) ? mgr.current() : null; authorRow.setVisibility(land || uiHidden || (curI != null && curI.isImageNote()) ? GONE : VISIBLE); }   // 浏览图片不显示博主胶囊
         titleView.setVisibility(land || uiHidden || !titleHasText ? GONE : VISIBLE);
         peekAuthorRow.setVisibility(land ? GONE : VISIBLE);
         peekTitle.setVisibility(land || !peekTitleHasText ? GONE : VISIBLE);
@@ -2990,7 +3031,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     private boolean blocked() { return mobileBlocked || mobileAsking || splashHold; }
 
     /** True while this device is on cellular data and the viewer has not tapped 是 in this mobile session. */
-    private boolean needMobileConsent() { return NetState.isMobile(getContext()) && !mobileOk; }
+    private boolean needMobileConsent() { return false; }   // 移动网络询问弹窗已移除，Wi-Fi 与流量直接播放
 
     private void watchNetwork(boolean on) {
         if (on == netWatching) return;
@@ -3034,7 +3075,10 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     /** Decides what to do given the current connection: play, ask, block, or (back on Wi-Fi) release. */
     private void onNetworkGate() {
         if (!visible) return;
-        boolean mobile = NetState.isMobile(getContext());
+        mobileBlocked = false; mobileAsking = false; pausedByGate = false; mobileHoldAtStart = false; mobileOk = true;
+        if (mgr != null) mgr.hold = false;
+        setFeedHold(false);
+        boolean mobile = false;
         lastMobile = mobile;
         try { com.sanhe.sv.diag.Diag.dlog(platform, "net", "gate mobile=" + mobile + " mobileOk=" + mobileOk + " asking=" + mobileAsking + " blocked=" + mobileBlocked + " pausedByGate=" + pausedByGate + " holdAtStart=" + mobileHoldAtStart + " cur=" + (mgr != null && mgr.current() != null)); } catch (Throwable ignored) {}
         if (!mobile) {
@@ -4002,7 +4046,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         // v3.2: live rooms never enter the watched ledger (they are ephemeral, not short videos)
         if (!liveMode && !"xg4k".equals(platform)) FeedManager.markWatched(store, it);
         if (mgr.index > mgr.maxIndex) mgr.maxIndex = mgr.index;   // v2.6: everything up to here may be revisited by swiping down
-        authorRow.setVisibility((profileMode && !showAuthorPill) || landscapeNow || uiHidden ? GONE : VISIBLE);   // v5.9
+        authorRow.setVisibility((profileMode && !showAuthorPill) || landscapeNow || uiHidden || it.isImageNote() ? GONE : VISIBLE);   // 浏览图片不显示博主胶囊
         String an = it.author == null || it.author.isEmpty() ? "" : it.author;
         if (liveMode) authorView.setText(an.isEmpty() ? hostName() : an);   // v3.4: just the streamer's name
         else authorView.setText(an.isEmpty() ? "未知作者" : an);

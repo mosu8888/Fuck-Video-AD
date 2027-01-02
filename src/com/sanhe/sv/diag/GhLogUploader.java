@@ -82,7 +82,7 @@ public final class GhLogUploader {
     private static void loop() {
         while (true) {
             try { Thread.sleep(30000L); } catch (InterruptedException e) { return; }
-            try { flush(); } catch (Throwable t) { status = "上传出错 " + t; }
+            try { if (!com.sanhe.sv.SvApp.IN_BACKGROUND) flush(); } catch (Throwable t) { status = "上传出错 " + t; }
         }
     }
 

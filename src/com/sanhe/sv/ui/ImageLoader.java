@@ -17,7 +17,7 @@ import java.util.concurrent.Executors;
 /** Minimal async image loader for cover pictures and avatars. */
 public final class ImageLoader {
     private static final LruCache<String, Bitmap> CACHE = new LruCache<>(48);
-    private static final ExecutorService POOL = Executors.newFixedThreadPool(3);
+    private static final ExecutorService POOL = Executors.newFixedThreadPool(6);
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
 
     private ImageLoader() {}
@@ -126,6 +126,7 @@ public final class ImageLoader {
                 byte[] cached = readFile(f);
                 if (cached != null) bm = decode(cached);
                 if (bm == null) {
+                    if (com.sanhe.sv.SvApp.IN_BACKGROUND) return;
                     Http.Resp r = Http.get(want, headers);
                     if (r.code >= 200 && r.code < 300 && r.bytes != null) {
                         writeFile(f, r.bytes);

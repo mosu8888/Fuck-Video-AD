@@ -217,6 +217,7 @@ public class FeedManager {
             // v2.5: keep pulling further pages until enough fresh (never watched) clips are queued;
             // hard caps (18 rounds / 5 consecutive useless pages) stop a server that keeps repeating itself.
             while (added < want && guard++ < 18) {
+                if (com.sanhe.sv.SvApp.IN_BACKGROUND) break;
                 if (hold) break;                       // v4.9: cellular gate shut mid-load
                 if (!verbatim) rankPool();
                 while (added < want && !pool.isEmpty()) {

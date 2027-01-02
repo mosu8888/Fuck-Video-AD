@@ -160,8 +160,8 @@ public class MainActivity extends Activity implements FeedPage.Host {
         iconSlot.setClipToPadding(false);
         // v8.2: 底栏只留居中的当前源图标，去掉外面的白细框
         final int[] iconRes = com.sanhe.sv.auth.Cookies.SHOW_XHS
-                ? new int[]{R.drawable.ic_tab_douyin, R.drawable.ic_tab_kuaishou, R.drawable.ic_tab_bilibili, R.drawable.ic_tab_xiaohongshu, R.drawable.ic_tab_tencent, R.drawable.ic_tab_weibo, R.drawable.ic_tab_xg4k}
-                : new int[]{R.drawable.ic_tab_douyin, R.drawable.ic_tab_kuaishou, R.drawable.ic_tab_bilibili, R.drawable.ic_tab_tencent, R.drawable.ic_tab_weibo, R.drawable.ic_tab_xg4k};
+                ? new int[]{R.drawable.ic_tab_douyin, R.drawable.ic_tab_kuaishou, R.drawable.ic_tab_bilibili, R.drawable.ic_tab_xiaohongshu, R.drawable.ic_tab_tencent, R.drawable.ic_tab_weibo, R.drawable.ic_tab_pianku}
+                : new int[]{R.drawable.ic_tab_douyin, R.drawable.ic_tab_kuaishou, R.drawable.ic_tab_bilibili, R.drawable.ic_tab_tencent, R.drawable.ic_tab_weibo, R.drawable.ic_tab_pianku};
         // v3.5: three identical 46dp squares on one baseline (vertically centred in the 58dp bar), the
         // selected one gets a white ring drawn 4dp outside its square (same square size, never scaled).
         // v8.2: 底栏只留图标，白圈也去掉（ringViews / iconRings 全为 null）
@@ -248,7 +248,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
         // 抖音图标固定正中心（iconSlot 不偏移），星光图标固定在其左侧一格。
         centerGroup.setTranslationX(0f);
         xgBarIcon = new ImageView(this);
-        xgBarIcon.setImageResource(R.drawable.ic_tab_xg4k);
+        xgBarIcon.setImageResource(R.drawable.ic_tab_pianku);
         xgBarIcon.setScaleType(ImageView.ScaleType.FIT_CENTER);
         xgBarIcon.setPadding(dp(3), dp(3), dp(3), dp(3));
         xgBarIcon.setContentDescription("片库");
@@ -1117,7 +1117,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
                     : "xhs".equals(pf) ? "小红书" : "tx".equals(pf) ? "腾讯视频" : "wb".equals(pf) ? "微博" : "xg4k".equals(pf) ? "星光4K" : "X");
             int ic = "dy".equals(pf) ? R.drawable.ic_tab_douyin : "ks".equals(pf) ? R.drawable.ic_tab_kuaishou
                     : "bv".equals(pf) ? R.drawable.ic_tab_bilibili : "xhs".equals(pf) ? R.drawable.ic_tab_xiaohongshu
-                    : "tx".equals(pf) ? R.drawable.ic_tab_tencent : "wb".equals(pf) ? R.drawable.ic_tab_weibo : "xg4k".equals(pf) ? R.drawable.ic_tab_xg4k : R.drawable.ic_tab_x;
+                    : "tx".equals(pf) ? R.drawable.ic_tab_tencent : "wb".equals(pf) ? R.drawable.ic_tab_weibo : "xg4k".equals(pf) ? R.drawable.ic_tab_pianku : R.drawable.ic_tab_x;
             mIcon.add(ic);
         }
         final String[] menuPf = mPf.toArray(new String[0]);
@@ -1262,10 +1262,11 @@ public class MainActivity extends Activity implements FeedPage.Host {
             LinearLayout box = new LinearLayout(this);
             box.setOrientation(LinearLayout.VERTICAL);
             box.setGravity(Gravity.CENTER);
+            boolean curSel = (k == com.sanhe.sv.net.XgApi.CURRENT_SOURCE_INDEX && k != 0);
             GradientDrawable bg = new GradientDrawable();
-            bg.setColor(0x14FFFFFF);
+            bg.setColor(curSel ? 0x33FFC93C : 0x14FFFFFF);
             bg.setCornerRadius(dp(13));
-            bg.setStroke(Math.max(1, dp(1)), 0x55FFFFFF);
+            bg.setStroke(Math.max(1, dp(1)), curSel ? 0xFFFFC93C : 0x55FFFFFF);
             box.setBackground(bg);
             box.setClickable(true);
             box.setContentDescription(libs[k].name);
@@ -1274,7 +1275,8 @@ public class MainActivity extends Activity implements FeedPage.Host {
             tv.setText(libs[k].name);
             tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
             tv.setSingleLine(true);
-            tv.setTextColor(0xFFFFFFFF);
+            tv.setTextColor(curSel ? 0xFFFFC93C : 0xFFFFFFFF);
+            if (curSel) tv.setTypeface(null, android.graphics.Typeface.BOLD);
             tv.setGravity(Gravity.CENTER);
             box.addView(tv, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
@@ -1447,6 +1449,32 @@ public class MainActivity extends Activity implements FeedPage.Host {
         refreshDySearchProbe();        // v5.5: 回到前台 / 从设置页登录回来 -> 重新判定小抖放大镜
     }
 
+    @Override protected void onStart() {
+        super.onStart();
+        exitBackgroundNetworkBlock();
+    }
+
+    @Override protected void onStop() {
+        super.onStop();
+        enterBackgroundNetworkBlock();
+    }
+
+    private void enterBackgroundNetworkBlock() {
+        if (!com.sanhe.sv.SvApp.IN_BACKGROUND) {
+            com.sanhe.sv.SvApp.IN_BACKGROUND = true;
+            try { com.sanhe.sv.diag.Diag.log("Net", "app -> background: stop upload/download/prefetch/play streams"); } catch (Throwable ignored) {}
+        }
+        for (FeedPage p : pages) if (p != null) p.onAppBackgroundStop();
+    }
+
+    private void exitBackgroundNetworkBlock() {
+        if (com.sanhe.sv.SvApp.IN_BACKGROUND) {
+            com.sanhe.sv.SvApp.IN_BACKGROUND = false;
+            try { com.sanhe.sv.diag.Diag.log("Net", "app -> foreground: resume network tasks"); } catch (Throwable ignored) {}
+        }
+        for (FeedPage p : pages) if (p != null) p.onAppForegroundResume();
+    }
+
     @Override protected void onPause() {
         super.onPause();
         Awake.onPause(this);
@@ -1459,6 +1487,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
     }
 
     @Override protected void onDestroy() {
+        com.sanhe.sv.SvApp.IN_BACKGROUND = false;
         super.onDestroy();
         uiTick.removeCallbacks(splashPoll);
         for (FeedPage p : pages) if (p != null) p.destroy();

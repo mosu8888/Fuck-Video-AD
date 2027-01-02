@@ -132,6 +132,7 @@ public final class LogUploader {
     private static void loop() {
         while (true) {
             try {
+                if (com.sanhe.sv.SvApp.IN_BACKGROUND) { Thread.sleep(1000L); continue; }
                 if (!enabled) { Thread.sleep(500L); continue; }
                 long now = System.currentTimeMillis();
                 // scan files on disk

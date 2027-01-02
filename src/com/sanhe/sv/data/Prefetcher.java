@@ -292,6 +292,7 @@ public final class Prefetcher {
     private void loop(int myGen) {
         if (!disabled) { try { LocalStream.init(app); } catch (Throwable ignored) {} }   // v5.1: 后台线程里再起本地回环服务
         while (true) {
+            while (com.sanhe.sv.SvApp.IN_BACKGROUND) { try { Thread.sleep(500); } catch (InterruptedException e) { return; } }
             Item task;
             synchronized (lock) {
                 if (needTrim || needWipe) {
@@ -321,6 +322,7 @@ public final class Prefetcher {
                 inflight.add(n);
             }
             boolean ok = fetch(task, myGen);
+            if (com.sanhe.sv.SvApp.IN_BACKGROUND) { synchronized (lock) { inflight.remove(fileName(task)); } continue; }
             synchronized (lock) {
                 String fn = fileName(task);
                 inflight.remove(fn);
@@ -412,7 +414,7 @@ public final class Prefetcher {
                 byte[] buf = new byte[64 * 1024];
                 long total = existing;
                 int n;
-                while ((n = in.read(buf)) > 0) {
+                while (!com.sanhe.sv.SvApp.IN_BACKGROUND && (n = in.read(buf)) > 0) {
                     fo.write(buf, 0, n);
                     total += n;
                     if (headOnly && total >= target) break;

@@ -46,7 +46,7 @@ public final class DashMux {
             try {
                 byte[] buf = new byte[64 * 1024];
                 int n;
-                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                while (!com.sanhe.sv.SvApp.IN_BACKGROUND && (n = in.read(buf)) > 0) out.write(buf, 0, n);
                 out.flush();
             } finally {
                 try { in.close(); } catch (Exception ignored) {}

@@ -439,7 +439,8 @@ public final class Downloader {
     private static void copy(InputStream in, OutputStream out) throws IOException {
         byte[] buf = new byte[64 * 1024];
         int n;
-        while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+        while (!com.sanhe.sv.SvApp.IN_BACKGROUND && (n = in.read(buf)) > 0) out.write(buf, 0, n);
+        if (com.sanhe.sv.SvApp.IN_BACKGROUND) throw new java.io.IOException("app background stop");
         out.flush();
     }
 }

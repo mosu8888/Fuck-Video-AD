@@ -71,6 +71,14 @@ public final class XgApi {
             new Source("百度", "https://api.apibdzy.com/api.php/provide/vod", false)
     };
 
+    public static volatile int CURRENT_SOURCE_INDEX = 0;
+
+    public static int indexOfSource(Source s) {
+        if (s == null) return 0;
+        for (int i = 0; i < SOURCES.length; i++) if (SOURCES[i].api.equals(s.api) && SOURCES[i].name.equals(s.name)) return i;
+        return 0;
+    }
+
     private static final Map<String, String> ITEM_API = new ConcurrentHashMap<String, String>();
     private static final Map<String, String> ITEM_VODID = new ConcurrentHashMap<String, String>();
     private static final Map<String, List<Episode>> ITEM_EPS = new ConcurrentHashMap<String, List<Episode>>();
@@ -279,6 +287,7 @@ public final class XgApi {
             fs.add(ecs.submit(new Callable<VRes>() {
                 @Override public VRes call() {
                     long s = System.currentTimeMillis();
+                    if (com.sanhe.sv.SvApp.IN_BACKGROUND) return new VRes(null, "bg", idx);
                     String why = null;
                     try { why = checkM3u8Why(u, allowAes); } catch (Throwable t) { why = "EXC:" + t.getClass().getSimpleName(); }
                     long ms = System.currentTimeMillis() - s;
@@ -326,6 +335,7 @@ public final class XgApi {
 
     /** 深度验流（返回 null = 通过；失败返回具体原因字符串）。 */
     private static String checkM3u8Why(String masterUrl, boolean allowAes) {
+        if (com.sanhe.sv.SvApp.IN_BACKGROUND) return "bg";
         String[] master = httpGetText(masterUrl, 3500, 4200);
         if (master == null) return "master:" + HTTP_ERR.get();
         if (!master[1].contains("#EXTM3U")) return "master:notM3U8(" + master[1].length() + "B)";
@@ -472,14 +482,16 @@ public final class XgApi {
     private static String fetchListJson(String url, int maxTries, long budgetMs) {
         boolean mob = NetState.mobile();
         long t0 = System.currentTimeMillis();
+        boolean isSingle = url.contains("ids=");
         for (int attempt = 0; attempt < maxTries; attempt++) {
+            if (com.sanhe.sv.SvApp.IN_BACKGROUND) { LIST_ERR.set("app in background"); return null; }
             if (attempt > 0 && System.currentTimeMillis() - t0 > budgetMs) { LIST_ERR.set("budget exceed after " + attempt + " tries"); return null; }
             HttpURLConnection c = null;
             try {
                 c = (HttpURLConnection) new URL(url).openConnection();
                 c.setRequestMethod("GET");
-                c.setConnectTimeout(mob ? 5000 : 7000);
-                c.setReadTimeout(mob ? 11000 : 13000);
+                c.setConnectTimeout(mob ? 5000 : 6000);
+                c.setReadTimeout(mob ? 8500 : 9500);
                 c.setUseCaches(false);
                 c.setRequestProperty("User-Agent", UA);
                 c.setRequestProperty("Connection", "close");
@@ -488,29 +500,40 @@ public final class XgApi {
                 int code = c.getResponseCode();
                 if (code == 200) {
                     long len = c.getContentLength();
-                    InputStream raw = c.getInputStream();
-                    BufferedInputStream bis = new BufferedInputStream(raw);
+                    InputStream is = c.getInputStream();
+                    BufferedInputStream bis = new BufferedInputStream(is);
                     bis.mark(4);
                     int b1 = bis.read(), b2 = bis.read();
                     bis.reset();
-                    InputStream is = (b1 == 0x1f && b2 == 0x8b) ? new GZIPInputStream(bis) : bis;
+                    InputStream readIn = (b1 == 0x1f && b2 == 0x8b) ? new GZIPInputStream(bis) : bis;
                     ByteArrayOutputStream bo = new ByteArrayOutputStream();
                     byte[] buf = new byte[16384];
                     int n;
-                    while ((n = is.read(buf)) != -1) bo.write(buf, 0, n);
-                    byte[] data = bo.toByteArray();
-                    c.disconnect();
-                    if (len > 0 && data.length < len) {
-                        LIST_ERR.set("truncated " + data.length + "/" + len + "B");
-                        continue;
+                    try {
+                        while ((n = readIn.read(buf)) != -1) bo.write(buf, 0, n);
+                    } catch (Throwable ioReadErr) {
+                        // 分块流提前断开时，已读进 bo 的前半部分数据绝不丢弃，下面走抢救解析
                     }
+                    byte[] data = bo.toByteArray();
+                    try { c.disconnect(); } catch (Throwable ignored) {}
                     String text = new String(data, StandardCharsets.UTF_8).trim();
                     if (text.startsWith("{")) {
-                        JSONObject j = new JSONObject(text);
-                        if (j.optJSONArray("list") != null) { LIST_ERR.set(""); return text; }
-                        LIST_ERR.set("no list field");
+                        ParsedL pl = parseListLoose(text);
+                        if (pl != null && pl.list != null) {
+                            if (!pl.salvaged) { LIST_ERR.set(""); return text; }
+                            int need = isSingle ? 1 : 6;
+                            if (pl.list.length() >= need) {
+                                LIST_ERR.set("");
+                                JSONObject wrap = new JSONObject();
+                                wrap.put("list", pl.list);
+                                return wrap.toString();
+                            }
+                            LIST_ERR.set("partial(" + pl.list.length() + " rows, " + data.length + "B)");
+                        } else {
+                            LIST_ERR.set("json parse fail bytes=" + data.length);
+                        }
                     } else {
-                        LIST_ERR.set("not JSON len=" + data.length);
+                        LIST_ERR.set("not JSON bytes=" + data.length);
                     }
                 } else {
                     LIST_ERR.set("HTTP " + code);
@@ -522,9 +545,59 @@ public final class XgApi {
             } finally {
                 if (c != null) try { c.disconnect(); } catch (Throwable ignored) {}
             }
-            try { Thread.sleep(400L * (attempt + 1)); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); return null; }
+            try { Thread.sleep(350L * (attempt + 1)); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); return null; }
         }
         return null;
+    }
+
+    private static final class ParsedL {
+        final JSONArray list; final boolean salvaged;
+        ParsedL(JSONArray l, boolean s) { this.list = l; this.salvaged = s; }
+    }
+
+    /** 宽松解析列表：完整 JSON 直接解析；半截 JSON 按花括号深度抢救前面所有完整闭合的 {..} 条目。 */
+    private static ParsedL parseListLoose(String text) {
+        try {
+            JSONObject j = new JSONObject(text);
+            JSONArray arr = j.optJSONArray("list");
+            if (arr != null) return new ParsedL(arr, false);
+        } catch (Throwable ignored) {}
+        try {
+            int k = text.indexOf("\"list\"");
+            if (k < 0) return null;
+            int lb = text.indexOf('[', k);
+            if (lb < 0) return null;
+            JSONArray out = new JSONArray();
+            int depth = 0, objStart = -1;
+            boolean inStr = false, esc = false;
+            for (int i = lb + 1; i < text.length(); i++) {
+                char ch = text.charAt(i);
+                if (inStr) {
+                    if (esc) esc = false;
+                    else if (ch == '\\') esc = true;
+                    else if (ch == '"') inStr = false;
+                    continue;
+                }
+                if (ch == '"') { inStr = true; continue; }
+                if (ch == '{') {
+                    if (depth == 0) objStart = i;
+                    depth++;
+                } else if (ch == '}') {
+                    if (depth > 0) depth--;
+                    if (depth == 0 && objStart >= 0) {
+                        String sub = text.substring(objStart, i + 1);
+                        try { out.put(new JSONObject(sub)); } catch (Throwable ignored) {}
+                        objStart = -1;
+                    }
+                } else if (ch == ']' && depth == 0) {
+                    break;
+                }
+            }
+            if (out.length() > 0) return new ParsedL(out, true);
+            return null;
+        } catch (Throwable t) {
+            return null;
+        }
     }
 
     private static String withSep(String api) {

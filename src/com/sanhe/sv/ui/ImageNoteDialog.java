@@ -193,9 +193,7 @@ public final class ImageNoteDialog {
         counter.setGravity(Gravity.CENTER);
         top.addView(counter);
         String head = "";
-        if (it.author != null && !it.author.isEmpty()) head = it.author;
-        if (it.title != null && !it.title.trim().isEmpty())
-            head = head.isEmpty() ? it.title.trim() : head + " · " + it.title.trim();
+        if (it.title != null && !it.title.trim().isEmpty()) head = it.title.trim();   // 看图时不再显示博主信息
         if (!head.isEmpty()) {
             TextView headTv = new TextView(ctx);
             headTv.setText(head);

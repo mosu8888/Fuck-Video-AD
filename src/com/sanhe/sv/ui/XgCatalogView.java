@@ -71,6 +71,13 @@ public final class XgCatalogView extends FrameLayout {
     private GridView grid;
     private final List<TextView> catChips = new ArrayList<TextView>();
 
+    private static final class CachedPage {
+        final List<Item> list; final long at;
+        CachedPage(List<Item> l, long t) { this.list = l; this.at = t; }
+    }
+    private static final Map<String, CachedPage> PAGE_CACHE = new java.util.HashMap<String, CachedPage>();
+    private List<Item> prePage2 = null;
+    private boolean prePage2Done = false;
     private int selectedType = 0;
     private String keyword = "";
     private int page = 1;
@@ -239,7 +246,7 @@ public final class XgCatalogView extends FrameLayout {
             @Override public void onScrollStateChanged(AbsListView view, int scrollState) {}
             @Override public void onScroll(AbsListView view, int firstVisibleItem, int visibleItemCount, int totalItemCount) {
                 if (totalItemCount <= 0 || loading || endReached) return;
-                if (firstVisibleItem + visibleItemCount >= totalItemCount - 4) loadMore();
+                if (firstVisibleItem + visibleItemCount >= totalItemCount - 8) loadMore();
             }
         });
         root.addView(grid, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f));
@@ -273,6 +280,7 @@ public final class XgCatalogView extends FrameLayout {
     public void setSource(XgApi.Source src) {
         if (src == null) return;
         this.source = src;
+        XgApi.CURRENT_SOURCE_INDEX = XgApi.indexOfSource(src);
         titleTv.setText(src.name);
         keyword = "";
         selectedType = 0;
@@ -332,32 +340,106 @@ public final class XgCatalogView extends FrameLayout {
         loading = true;
         endReached = false;
         page = 1;
+        prePage2 = null;
+        prePage2Done = false;
+        final String cacheK = source.api + "|" + selectedType + "|" + keyword;
+        boolean fromCache = false;
         if (clearFirst) {
-            items.clear();
-            seenIds.clear();
-            adapter.notifyDataSetChanged();
+            CachedPage cp;
+            synchronized (PAGE_CACHE) { cp = PAGE_CACHE.get(cacheK); }
+            if (cp != null && !cp.list.isEmpty() && System.currentTimeMillis() - cp.at < 60000L) {
+                items.clear();
+                seenIds.clear();
+                for (Item x : cp.list) {
+                    if (x != null) { items.add(x); seenIds.add(x.key()); }
+                }
+                adapter.notifyDataSetChanged();
+                statusTv.setText(source.name + " · 已显示缓存（" + items.size() + " 部），后台刷新中…");
+                fromCache = true;
+            } else {
+                items.clear();
+                seenIds.clear();
+                adapter.notifyDataSetChanged();
+            }
         }
-        statusTv.setText(keyword.isEmpty() ? ("正在加载「" + source.name + "」…") : ("正在搜索「" + keyword + "」…"));
+        if (!fromCache) statusTv.setText(keyword.isEmpty() ? ("正在加载「" + source.name + "」…") : ("正在搜索「" + keyword + "」…"));
+        final boolean hadCache = fromCache;
         final int t = selectedType;
         final String kw = keyword;
         final XgApi.Source srcF = source;
+        if (kw.isEmpty()) {
+            new Thread(new Runnable() { @Override public void run() {
+                final List<Item> b2 = api.browse(srcF, 2, t, "");
+                main.post(new Runnable() { @Override public void run() {
+                    if (gen != loadGen) return;
+                    prePage2 = b2;
+                    prePage2Done = true;
+                    mergePrePage2();
+                } });
+            } }, "xg-cat-p2").start();
+        }
         new Thread(new Runnable() { @Override public void run() {
             final List<Item> batch = api.browse(srcF, 1, t, kw);
             main.post(new Runnable() { @Override public void run() {
                 if (gen != loadGen) return;
+                if (batch == null && !hadCache && items.isEmpty()) {
+                    new Thread(new Runnable() { @Override public void run() {
+                        try { Thread.sleep(650L); } catch (InterruptedException ignored) {}
+                        final List<Item> retry = api.browse(srcF, 1, t, kw);
+                        main.post(new Runnable() { @Override public void run() {
+                            if (gen != loadGen) return;
+                            loading = false;
+                            finishFirstPage(retry, hadCache, cacheK, kw);
+                        } });
+                    } }, "xg-cat-retry").start();
+                    return;
+                }
                 loading = false;
-                append(batch);
-                // 搜索时若接口搜索异常或无结果，用当前源已浏览过的历史条目兜底本地筛选
-                if (!kw.isEmpty() && (batch == null || items.isEmpty())) appendLocalMatches(kw);
-                adapter.notifyDataSetChanged();
-                updateStatus(batch == null);
-                if (grid.getChildCount() > 0) grid.setSelection(0);
-                if (batch != null && !endReached && page == 1 && items.size() < 12 && kw.isEmpty()) loadMore();
+                finishFirstPage(batch, hadCache, cacheK, kw);
             } });
         } }, "xg-cat-1").start();
     }
 
+    private void finishFirstPage(List<Item> batch, boolean hadCache, String cacheK, String kw) {
+        if (batch != null && !batch.isEmpty()) {
+            items.clear();
+            seenIds.clear();
+            append(batch);
+            synchronized (PAGE_CACHE) { PAGE_CACHE.put(cacheK, new CachedPage(new ArrayList<Item>(items), System.currentTimeMillis())); }
+            adapter.notifyDataSetChanged();
+            updateStatus(false);
+            if (grid.getChildCount() > 0) grid.setSelection(0);
+        } else if (batch == null && hadCache && !items.isEmpty()) {
+            statusTv.setText(source.name + " · 显示缓存列表（后台刷新未成功，保留旧数据）");
+        } else {
+            if (!kw.isEmpty() && (batch == null || items.isEmpty())) appendLocalMatches(kw);
+            adapter.notifyDataSetChanged();
+            updateStatus(batch == null);
+        }
+        mergePrePage2();
+    }
+
+    private void mergePrePage2() {
+        if (loading || !prePage2Done) return;
+        List<Item> b2 = prePage2;
+        prePage2 = null;
+        prePage2Done = false;
+        if (b2 == null) {
+            if (!items.isEmpty() && !endReached && keyword.isEmpty()) loadMore();
+            return;
+        }
+        if (endReached || !keyword.isEmpty()) return;
+        int added = append(b2);
+        adapter.notifyDataSetChanged();
+        if (added > 0) {
+            page = page >= 2 ? page : 2;
+            endReached = false;
+        }
+        updateStatus(false);
+    }
+
     private void loadMore() {
+        if (!loading && prePage2Done && prePage2 != null) mergePrePage2();
         if (loading || endReached) return;
         loading = true;
         final int next = page + 1;
@@ -374,11 +456,12 @@ public final class XgCatalogView extends FrameLayout {
                 if (batch == null) {
                     lastFetchNetworkFail = true;
                     statusTv.setText("这一页加载失败，上滑或点这里重试");
-                    return;   // 不把 endReached 置 true，允许继续重试
+                    return;
                 }
                 int added = append(batch);
                 adapter.notifyDataSetChanged();
-                if (added > 0) page = next; else endReached = true;
+                if (added > 0) page = next;
+                else if (batch.isEmpty()) endReached = true;
                 updateStatus(false);
             } });
         } }, "xg-cat-more").start();

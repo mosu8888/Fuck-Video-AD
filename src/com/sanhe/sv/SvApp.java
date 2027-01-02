@@ -6,6 +6,9 @@ import com.sanhe.sv.diag.Diag;
 
 /** v3.6: installs the crash report handler and the main-thread watchdog before anything else runs. */
 public class SvApp extends Application {
+    /** App 退到后台（不可见）标记：true 时全 App 禁止上传、下载、预取、拉列表等耗流量行为。 */
+    public static volatile boolean IN_BACKGROUND = false;
+
     @Override public void onCreate() {
         super.onCreate();
         try { Diag.install(this); } catch (Throwable ignored) {}
