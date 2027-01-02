@@ -582,7 +582,9 @@ private static int iconIdxFor(int code) {
         };
         MetalFrameLayout c = new MetalFrameLayout(act);
         c.setOrientation(LinearLayout.VERTICAL);
-        c.setPadding(dp(10), dp(10), dp(10), dp(10));
+        c.setPadding(dp(10), dp(8), dp(10), dp(8));
+        float[] colW = {0.20f, 0.19f, 0.35f, 0.26f};
+        c.setGridShape(5, colW);
 
         String[] wk = {"周日", "周一", "周二", "周三", "周四", "周五", "周六"};
         int n = Math.min(5, dTime.length());
@@ -599,51 +601,50 @@ private static int iconIdxFor(int code) {
             LinearLayout row = new LinearLayout(act);
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(dp(10), dp(6), dp(12), dp(6));
-            GradientDrawable rbg = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                    new int[]{0x58E0EEFF, 0x2A84A8D8, 0x40D0E8FF});
-            rbg.setCornerRadius(dp(12));
-            rbg.setStroke(Math.max(1, dp(1)), 0x5AFFFFFF);
-            row.setBackground(rbg);
+            row.setPadding(0, 0, 0, 0);
 
-            TextView d1 = tv(mo + "月" + da + "日", 16, 0xFFE2ECFA, false);
-            row.addView(d1, new LinearLayout.LayoutParams(dp(64), LinearLayout.LayoutParams.WRAP_CONTENT));
+            TextView d1 = tv(mo + "月" + da + "日", 15, 0xFFE2ECFA, false);
+            d1.setGravity(Gravity.CENTER);
+            row.addView(d1, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, colW[0]));
+
             TextView d2 = tv(dayLabel, 16, Color.WHITE, true);
-            row.addView(d2, new LinearLayout.LayoutParams(dp(48), LinearLayout.LayoutParams.WRAP_CONTENT));
+            d2.setGravity(Gravity.CENTER);
+            row.addView(d2, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, colW[1]));
 
             LinearLayout midCol = new LinearLayout(act);
             midCol.setOrientation(LinearLayout.VERTICAL);
             midCol.setGravity(Gravity.CENTER_HORIZONTAL);
+
             android.widget.ImageView iv = new android.widget.ImageView(act);
             int mi = (cd == 0) ? 0 : (cd == 1 || cd == 2) ? 1 : (cd == 3 || cd == 45 || cd == 48) ? 2
                     : (cd >= 71 && cd <= 77 || cd == 85 || cd == 86) ? 4 : 3;
             iv.setImageBitmap(wIcons[mi]);
             iv.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
-            midCol.addView(iv, new LinearLayout.LayoutParams(dp(42), dp(28)));
-            TextView wTv = tv(codeText(cd), 10, 0xFFD6E1F0, false);
+            iv.setPadding(0, 0, 0, 0);
+            midCol.addView(iv, new LinearLayout.LayoutParams(dp(46), dp(32)));
+
+            TextView wTv = tv(codeText(cd), 11, 0xFFE4EEFB, false);
             wTv.setSingleLine(true);
+            wTv.setIncludeFontPadding(false);
             wTv.setGravity(Gravity.CENTER);
             LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            wlp.topMargin = dp(2);
+            wlp.topMargin = dp(1);
             midCol.addView(wTv, wlp);
-            LinearLayout.LayoutParams mlLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-            row.addView(midCol, mlLp);
+            row.addView(midCol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, colW[2]));
 
             LinearLayout tBox = new LinearLayout(act);
             tBox.setOrientation(LinearLayout.HORIZONTAL);
-            tBox.setGravity(Gravity.CENTER_VERTICAL);
+            tBox.setGravity(Gravity.CENTER);
             TextView tMin = tv(Math.round(mn) + "°", 17, 0xFFDCE8F8, false);
-            tMin.setGravity(Gravity.END);
-            tBox.addView(tMin, new LinearLayout.LayoutParams(dp(36), LinearLayout.LayoutParams.WRAP_CONTENT));
+            tBox.addView(tMin);
             View sp = new View(act);
-            tBox.addView(sp, new LinearLayout.LayoutParams(dp(8), 1));
+            LinearLayout.LayoutParams splp = new LinearLayout.LayoutParams(dp(10), 1);
+            tBox.addView(sp, splp);
             TextView tMax = tv(Math.round(mx) + "°", 18, Color.WHITE, true);
-            tMax.setGravity(Gravity.START);
-            tBox.addView(tMax, new LinearLayout.LayoutParams(dp(36), LinearLayout.LayoutParams.WRAP_CONTENT));
-            row.addView(tBox, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+            tBox.addView(tMax);
+            row.addView(tBox, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, colW[3]));
 
-            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            if (i > 0) rlp.topMargin = dp(4);
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(58));
             c.addView(row, rlp);
         }
         return c;
@@ -652,7 +653,8 @@ private static int iconIdxFor(int code) {
     private View gridCard(final int aqi, int hum, double windDir, double windSpd, double uvMax, String sr, String ss) {
         MetalFrameLayout c = new MetalFrameLayout(act);
         c.setOrientation(LinearLayout.VERTICAL);
-        c.setPadding(dp(12), dp(10), dp(12), dp(10));
+        c.setPadding(dp(10), dp(8), dp(10), dp(8));
+        c.setGridShape(2, new float[]{1f, 1f, 1f});
 
         final int aqiColor = aqi < 0 ? 0xFF9AA8BC : aqi <= 50 ? 0xFF00E400 : aqi <= 100 ? 0xFFFFE100
                 : aqi <= 150 ? 0xFFFF3B30 : aqi <= 200 ? 0xFFFF0000 : aqi <= 300 ? 0xFF9B59B6 : 0xFF8B1A1A;
@@ -666,12 +668,14 @@ private static int iconIdxFor(int code) {
         for (int r = 0; r < 2; r++) {
             LinearLayout row = new LinearLayout(act);
             row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(0, 0, 0, 0);
             for (int i = 0; i < 3; i++) {
                 int idx = r * 3 + i;
                 LinearLayout cell = new LinearLayout(act);
                 cell.setOrientation(LinearLayout.VERTICAL);
                 cell.setGravity(Gravity.CENTER_HORIZONTAL);
-                cell.setPadding(0, dp(8), 0, dp(8));
+                cell.setPadding(0, 0, 0, 0);
 
                 LinearLayout vrow = new LinearLayout(act);
                 vrow.setOrientation(LinearLayout.HORIZONTAL);
@@ -687,13 +691,16 @@ private static int iconIdxFor(int code) {
                 v.setSingleLine(true);
                 vrow.addView(v, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
-                cell.addView(vrow, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-                TextView l = tv(labs[idx], 13, 0xFFB4C3D8, false);
+                LinearLayout.LayoutParams vrlp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                cell.addView(vrow, vrlp);
+                TextView l = tv(labs[idx], 13, 0xFFC4D3E8, false);
                 l.setGravity(Gravity.CENTER);
-                cell.addView(l, lp(5, 0));
+                LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                llp.topMargin = dp(5);
+                cell.addView(l, llp);
                 row.addView(cell, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
             }
-            c.addView(row);
+            c.addView(row, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(78)));
         }
         return c;
     }
@@ -702,24 +709,32 @@ private static int iconIdxFor(int code) {
     /** 金属拉丝圆角外框容器：银蓝金属描边 + 内侧半透明深蓝玻璃面板 + 顶部高光细线。 */
 private static final class MetalFrameLayout extends LinearLayout {
         private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private int gridRows = 0;
+        private float[] gridWeights = null;
+
         MetalFrameLayout(Context c) {
             super(c);
             setWillNotDraw(false);
         }
+
+        void setGridShape(int rows, float[] weights) {
+            this.gridRows = rows;
+            this.gridWeights = weights;
+            invalidate();
+        }
+
         @Override protected void onDraw(Canvas cv) {
             float w = getWidth(), h = getHeight();
             if (w <= 0 || h <= 0) return;
             float r = dpG(20f);
             RectF outer = new RectF(dpG(1.5f), dpG(1.5f), w - dpG(1.5f), h - dpG(1.5f));
 
-            // 1) 半透明磨砂玻璃底：蓝白低不透明度渐变，透出背后的深蓝背景光感
             p.setStyle(Paint.Style.FILL);
             p.setShader(new LinearGradient(0, 0, 0, h,
                     new int[]{0x6AAEC6E2, 0x4A5E7EAA, 0x3E547499, 0x5A90B2D8},
                     new float[]{0f, 0.2f, 0.8f, 1f}, Shader.TileMode.CLAMP));
             cv.drawRoundRect(outer, r, r, p);
 
-            // 裁剪在圆角框内做顶部柔光与底部玻璃厚边反光亮带
             android.graphics.Path clip = new android.graphics.Path();
             clip.addRoundRect(outer, r, r, android.graphics.Path.Direction.CW);
             cv.save();
@@ -735,18 +750,47 @@ private static final class MetalFrameLayout extends LinearLayout {
             cv.restore();
             p.setShader(null);
 
-            // 2) 玻璃边缘渐变高光轮廓（左上亮白高光、两侧柔白、底部冷蓝亮边）
             p.setStyle(Paint.Style.STROKE);
             p.setStrokeWidth(dpG(1.5f));
             p.setShader(new LinearGradient(0, 0, w, h,
                     new int[]{0xD0FFFFFF, 0x70FFFFFF, 0x50B8D8FF, 0xA8E8F8FF}, null, Shader.TileMode.CLAMP));
             cv.drawRoundRect(outer, r, r, p);
-
-            // 3) 外沿一圈朦胧柔光
             p.setShader(null);
+
             p.setStrokeWidth(dpG(2.5f));
             p.setColor(0x20FFFFFF);
             cv.drawRoundRect(new RectF(dpG(0.8f), dpG(0.8f), w - dpG(0.8f), h - dpG(0.8f)), r, r, p);
+
+            // 网格十字分割线（与子元素行列边界对齐）
+            if (gridRows > 1 || (gridWeights != null && gridWeights.length > 1)) {
+                float gx0 = getPaddingLeft();
+                float gy0 = getPaddingTop();
+                float gx1 = w - getPaddingRight();
+                float gy1 = h - getPaddingBottom();
+                float iw = gx1 - gx0;
+                float ih = gy1 - gy0;
+                p.setStyle(Paint.Style.STROKE);
+                p.setStrokeWidth(dpG(1.1f));
+                p.setColor(0x74E4F2FF);
+                if (gridRows > 1) {
+                    for (int rr = 1; rr < gridRows; rr++) {
+                        float y = gy0 + ih * ((float) rr / gridRows);
+                        cv.drawLine(gx0, y, gx1, y, p);
+                    }
+                }
+                if (gridWeights != null && gridWeights.length > 1) {
+                    float sum = 0f;
+                    for (float v : gridWeights) sum += v;
+                    if (sum > 0f) {
+                        float acc = 0f;
+                        for (int ci = 0; ci < gridWeights.length - 1; ci++) {
+                            acc += gridWeights[ci];
+                            float x = gx0 + iw * (acc / sum);
+                            cv.drawLine(x, gy0, x, gy1, p);
+                        }
+                    }
+                }
+            }
             p.setStyle(Paint.Style.FILL);
         }
 
