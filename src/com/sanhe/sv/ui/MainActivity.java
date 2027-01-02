@@ -245,8 +245,8 @@ public class MainActivity extends Activity implements FeedPage.Host {
         centerGroup.addView(iconSlot, new LinearLayout.LayoutParams(dp(BAR_W_DP), dp(72)));
         FrameLayout.LayoutParams cglp = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
         bottomIcons.addView(centerGroup, cglp);
-        // 星光从文件夹拿出来：固定在底栏左侧，右侧仍是当前源图标（在星光页时右侧显示抖音入口），两枚并排居中。
-        centerGroup.setTranslationX(dp(32));
+        // 抖音图标固定正中心（iconSlot 不偏移），星光图标固定在其左侧一格。
+        centerGroup.setTranslationX(0f);
         xgBarIcon = new ImageView(this);
         xgBarIcon.setImageResource(R.drawable.ic_tab_xg4k);
         xgBarIcon.setScaleType(ImageView.ScaleType.FIT_CENTER);
@@ -254,15 +254,12 @@ public class MainActivity extends Activity implements FeedPage.Host {
         xgBarIcon.setContentDescription("星光4K");
         xgBarIcon.setClickable(true);
         xgBarIcon.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) {
-            int xi = xgTabIndex();
-            if (xi >= 0 && xi != cur) {
-                try { com.sanhe.sv.diag.Diag.log("Main", "xgBarIcon -> xg4k"); } catch (Throwable ignored) {}
-                select(xi);
-            }
+            try { com.sanhe.sv.diag.Diag.log("Main", "xgBarIcon -> showXgLibMenu"); } catch (Throwable ignored) {}
+            showXgLibMenu();
         }});
         FrameLayout.LayoutParams xglp = new FrameLayout.LayoutParams(dp(ICON_DP), dp(72), Gravity.CENTER);
         bottomIcons.addView(xgBarIcon, xglp);
-        xgBarIcon.setTranslationX(-dp(32));
+        xgBarIcon.setTranslationX(-dp(60));
         // three slots wide, centred along the bottom edge; the playback progress bar sits right underneath (inside FeedPage)
         // v6.9: 条宽固定 224dp：中间 = 当前源图标，左侧 = 「视频源」按钮（点开菜单选 B站/快手/小红书/微博/X）
         FrameLayout.LayoutParams bilp = new FrameLayout.LayoutParams(dp(BAR_W_DP), dp(BAR_H_DP), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
@@ -514,6 +511,35 @@ public class MainActivity extends Activity implements FeedPage.Host {
     }
 
     /** v2.5: landscape hides the bottom strip (platform icons); portrait shows it again. */
+    /** 横屏时清屏按钮放在最左侧、横竖屏切换按钮（rotateBtn，高 42dp 垂直居中、左距 14dp）正下方；竖屏保持原位。 */
+    private void positionClearCell(boolean land, int h) {
+        if (clearCell == null || rootView == null) return;
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) clearCell.getLayoutParams();
+        if (land) {
+            int wantLeft = leftInset + dp(14);
+            int baseH = h > 0 ? h : rootView.getHeight();
+            int wantTop = Math.round(baseH * 0.5f) + dp(21) + dp(10);
+            if (lp.gravity != (Gravity.TOP | Gravity.START) || lp.leftMargin != wantLeft || lp.topMargin != wantTop || lp.bottomMargin != 0) {
+                lp.gravity = Gravity.TOP | Gravity.START;
+                lp.leftMargin = wantLeft;
+                lp.topMargin = wantTop;
+                lp.bottomMargin = 0;
+                lp.rightMargin = 0;
+                clearCell.setLayoutParams(lp);
+            }
+        } else {
+            int wantML = dp(78), wantMB = dp(34);
+            if (lp.gravity != (Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL) || lp.leftMargin != wantML || lp.bottomMargin != wantMB) {
+                lp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+                lp.leftMargin = wantML;
+                lp.topMargin = 0;
+                lp.bottomMargin = wantMB;
+                clearCell.setLayoutParams(lp);
+            }
+        }
+        if (clearCell.getVisibility() != View.VISIBLE) clearCell.setVisibility(View.VISIBLE);
+    }
+
     private void updateBottomIcons() {
         int w = host != null ? host.getWidth() : 0, h = host != null ? host.getHeight() : 0;
         if (w <= 0 || h <= 0) {
@@ -523,6 +549,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
             w = p.x; h = p.y;
         }
         boolean land = w > h;
+        positionClearCell(land, h);
         if (land == sideways) return;
         sideways = land;
         if (bottomIcons != null) {
@@ -1000,12 +1027,13 @@ public class MainActivity extends Activity implements FeedPage.Host {
         return 0;
     }
 
-    // v9.2: 底栏右侧显示当前源图标（在星光页时右侧改显示抖音入口，避免和左侧星光图标重复）并居中到右半格。
+    // 底栏固定两个图标：抖音图标始终精确居中，星光4K图标固定在抖音左边（不再随当前源切换位置）
     private int xgTabIndex() { for (int i = 0; i < TAB_COUNT; i++) if ("xg4k".equals(PLATFORMS[i])) return i; return -1; }
-    private int rightBarTabIndex() { int x = xgTabIndex(); return (x >= 0 && cur == x) ? 0 : cur; }
-    private float targetTx(int i) { return i == rightBarTabIndex() ? -slotDx(slotOf(i)) : 0f; }
-    private float targetAlpha(int i) { return i == rightBarTabIndex() ? 1f : 0f; }
-    private float targetScale(int i) { return i == rightBarTabIndex() ? ICON_SEL_SCALE : ICON_IDLE_SCALE; }
+    private int dyTabIndex() { for (int i = 0; i < TAB_COUNT; i++) if ("dy".equals(PLATFORMS[i])) return i; return 0; }
+    private int rightBarTabIndex() { return dyTabIndex(); }
+    private float targetTx(int i) { return i == dyTabIndex() ? -slotDx(slotOf(i)) : 0f; }
+    private float targetAlpha(int i) { return i == dyTabIndex() ? 1f : 0f; }
+    private float targetScale(int i) { return 1f; }
 
     /** 槽位相对底栏中心的水平偏移（用于加载圈 / 暂停标记定位到「当前选中」那一格）。 */
     private float slotDx(int slot) { return (slot - (TAB_COUNT - 1) / 2f) * dp(CELL_DP); }
@@ -1146,6 +1174,114 @@ public class MainActivity extends Activity implements FeedPage.Host {
 
     /** v7.1: 收起动画（向下滑出 + 缩小 + 淡出），结束后移除并清掉背景模糊。
      *  v8.5: resumePlay=true 表示「取消」（点面板外 / 返回键）-> 把面板打开时暂停的视频接着播；false 表示确认切换 -> 丢掉暂停标记。 */
+    /** 点底栏星光图标弹出：选择片库接口（星光4K + 巨量/暴风/量子等），点某项跳转到该接口的双列片库列表。 */
+    private void showXgLibMenu() {
+        if (srcMenuOpen || rootView == null) return;
+        final com.sanhe.sv.net.XgApi.Source[] libs = com.sanhe.sv.net.XgApi.SOURCES;
+        final boolean blurOk = android.os.Build.VERSION.SDK_INT >= 31;
+
+        FrameLayout overlay = new FrameLayout(this);
+        FrameLayout.LayoutParams olp = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT);
+        overlay.setLayoutParams(olp);
+
+        View scrim = new View(this);
+        scrim.setBackgroundColor(blurOk ? 0x1A000000 : 0x99000000);
+        scrim.setClickable(true);
+        scrim.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { dismissSourceMenu(true); } });
+        overlay.addView(scrim, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setGravity(Gravity.CENTER_HORIZONTAL);
+        panel.setPadding(dp(10), dp(10), dp(10), dp(12));
+        panel.setClickable(true);
+        GradientDrawable pbg = new GradientDrawable();
+        pbg.setColor(0xE6191E2A);
+        pbg.setCornerRadius(dp(22));
+        pbg.setStroke(Math.max(1, dp(1)), 0x33FFFFFF);
+        panel.setBackground(pbg);
+
+        TextView title = new TextView(this);
+        title.setText("选择片库接口");
+        title.setTextColor(0xE6FFFFFF);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        title.setTypeface(null, android.graphics.Typeface.BOLD);
+        title.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        tlp.bottomMargin = dp(10);
+        panel.addView(title, tlp);
+
+        int screenW = rootView.getWidth() > 0 ? rootView.getWidth() : getResources().getDisplayMetrics().widthPixels;
+        int gap = dp(7);
+        int cellW = Math.min(dp(84), (screenW - dp(48) - gap * 3) / 4);
+        final int cellH = dp(46);
+
+        LinearLayout row = null;
+        for (int k = 0; k < libs.length; k++) {
+            if (k % 4 == 0) {
+                row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER);
+                LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                if (k > 0) rlp.topMargin = dp(8);
+                panel.addView(row, rlp);
+            }
+            final int pick = k;
+            LinearLayout box = new LinearLayout(this);
+            box.setOrientation(LinearLayout.VERTICAL);
+            box.setGravity(Gravity.CENTER);
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(k == 0 ? 0x33FFC93C : 0x14FFFFFF);
+            bg.setCornerRadius(dp(13));
+            bg.setStroke(Math.max(1, dp(1)), k == 0 ? 0x99FFC93C : 0x55FFFFFF);
+            box.setBackground(bg);
+            box.setClickable(true);
+            box.setContentDescription(libs[k].name);
+
+            TextView tv = new TextView(this);
+            tv.setText(libs[k].name);
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+            tv.setSingleLine(true);
+            tv.setTextColor(k == 0 ? 0xFFFFC93C : 0xFFFFFFFF);
+            tv.setGravity(Gravity.CENTER);
+            box.addView(tv, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+            box.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) {
+                dismissSourceMenu(false);   // 确认选择：关弹窗，不恢复旧页播放
+                int xi = xgTabIndex();
+                if (xi < 0) return;
+                if (cur != xi) select(xi);   // 切到 xg4k 页（内含片库 View）
+                FeedPage p = pages[xi];
+                if (p != null) p.openXgSource(libs[pick]);
+            } });
+
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(cellW, cellH);
+            if (k % 4 != 0) blp.leftMargin = gap;
+            row.addView(box, blp);
+        }
+
+        FrameLayout.LayoutParams plp = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        plp.bottomMargin = bottomInset + dp(ICON_BOTTOM_GAP_DP + BAR_H_DP + 4);
+        overlay.addView(panel, plp);
+
+        srcOverlay = overlay;
+        srcPanel = panel;
+        srcScrim = scrim;
+        srcMenuOpen = true;
+        rootView.addView(overlay);
+        applyMenuBlur();
+        FeedPage cp = pages[cur];
+        if (cp != null) cp.pauseForSourceMenu();
+
+        scrim.setAlpha(0f);
+        scrim.animate().alpha(1f).setDuration(180L).start();
+        panel.setTranslationY(dp(34));
+        panel.setAlpha(0f);
+        panel.setScaleX(0.9f); panel.setScaleY(0.9f);
+        panel.animate().translationY(0f).alpha(1f).scaleX(1f).scaleY(1f).setDuration(220L)
+                .setInterpolator(new android.view.animation.DecelerateInterpolator(1.8f)).start();
+    }
+
     private void dismissSourceMenu(boolean resumePlay) {
         if (!srcMenuOpen) return;
         srcMenuOpen = false;
@@ -1186,25 +1322,35 @@ public class MainActivity extends Activity implements FeedPage.Host {
     }
 
     private void animateIcons() {
-        if (iconViews[0] == null || bottomIcons == null) return;
-        // v9.2: 底栏只露当前源图标（切换后新源到正中，旧源进文件夹）
-        int rb = rightBarTabIndex();
-        for (int i = 0; i < TAB_COUNT; i++) if (iconViews[i] != null)
-            iconViews[i].setVisibility(i == rb ? View.VISIBLE : View.GONE);
-        // v9.5: 图标不再做左右平移动画，状态直接到位；源切换只保留页面上下滑动动画
+        if (iconViews == null || bottomIcons == null) return;
+        int di = dyTabIndex();
         for (int i = 0; i < TAB_COUNT; i++) {
-            iconTx[i] = targetTx(i); iconAlpha[i] = targetAlpha(i); iconScale[i] = targetScale(i); iconRingA[i] = i == rb ? 1f : 0f;
-            if (iconViews[i] != null) {
-                iconViews[i].setTranslationX(iconTx[i]);
-                iconViews[i].setAlpha(iconAlpha[i]);
-                iconViews[i].setScaleX(iconScale[i]); iconViews[i].setScaleY(iconScale[i]);
+            ImageView iv = iconViews[i];
+            if (iv == null) continue;
+            if (i == di) {
+                float tx = -slotDx(slotOf(di));   // 抵消槽位偏移 -> 抖音图标精确居中在底栏中心
+                iconTx[i] = tx; iconAlpha[i] = 1f; iconScale[i] = 1f; iconRingA[i] = 0f;
+                iv.setVisibility(View.VISIBLE);
+                iv.setTranslationX(tx);
+                iv.setAlpha(1f);
+                iv.setScaleX(1f); iv.setScaleY(1f);
+            } else {
+                iconTx[i] = 0f; iconAlpha[i] = 0f; iconScale[i] = 1f; iconRingA[i] = 0f;
+                iv.setVisibility(View.GONE);
+                iv.setAlpha(0f);
+                iv.setScaleX(1f); iv.setScaleY(1f);
             }
         }
-        if (iconViews[rb] != null) { iconViews[rb].setVisibility(View.VISIBLE); iconViews[rb].setAlpha(1f); iconViews[rb].bringToFront(); }
+        if (xgBarIcon != null) {
+            xgBarIcon.setVisibility(View.VISIBLE);
+            xgBarIcon.setAlpha(1f);
+            xgBarIcon.setScaleX(1f); xgBarIcon.setScaleY(1f);
+            xgBarIcon.setTranslationX(-dp(60));   // 固定在抖音图标左侧 60dp
+        }
         if (splashGone) { if (bottomIcons != null) bottomIcons.bringToFront(); if (clearCell != null) clearCell.bringToFront(); }
-        try { com.sanhe.sv.diag.Diag.log("Main", "icons cur=" + cur + " pf=" + PLATFORMS[cur] + " vis=" + (iconViews[cur] == null ? -1 : iconViews[cur].getVisibility()) + " alpha=" + (iconViews[cur] == null ? -1 : iconViews[cur].getAlpha()) + " tx=" + iconTx[cur]); } catch (Throwable ignored) {}
-        if (tabSpinner != null) { tabSpinner.setTranslationX(0f); tabSpinner.bringToFront(); } if (tabPaused != null) tabPaused.bringToFront();
-        if (tabPaused != null) tabPaused.setTranslationX(0f);
+        try { com.sanhe.sv.diag.Diag.log("Main", "icons fixed: center=dy, left=xg4k, cur=" + cur + " pf=" + PLATFORMS[cur]); } catch (Throwable ignored) {}
+        if (tabSpinner != null) { tabSpinner.setTranslationX(0f); tabSpinner.bringToFront(); }
+        if (tabPaused != null) { tabPaused.setTranslationX(0f); tabPaused.bringToFront(); }
     }
 
     private void applyIconFrame(float t, float[] fromTx, float[] fromA, float[] fromS, float[] fromR,

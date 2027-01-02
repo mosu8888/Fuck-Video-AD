@@ -37,8 +37,8 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 星光4K 片库浏览页：顶部搜索框 + 分类胶囊 + 双列封面网格，上滑滚动到底自动加载下一页。
- * 只负责浏览选片；点击某部片交给回调由 FeedPage 做深度验流并进入全屏播放。
+ * 星光4K 及各 MacCMS 接口的通用片库页：顶部搜索框 + 分类胶囊（仅星光显示）+ 双列封面网格，上滑滚动到底自动加载下一页。
+ * 切换接口用 setSource(XgApi.Source)，列表样式保持一致。
  */
 public final class XgCatalogView extends FrameLayout {
     public interface Callback {
@@ -56,8 +56,13 @@ public final class XgCatalogView extends FrameLayout {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final List<Item> items = new ArrayList<Item>();
     private final HashSet<String> seenIds = new HashSet<String>();
+    private final List<Item> history = new ArrayList<Item>();
+    private final HashSet<String> historyIds = new HashSet<String>();
     private final CatAdapter adapter;
 
+    private XgApi.Source source = XgApi.SOURCES[0];
+    private TextView titleTv;
+    private HorizontalScrollView catScroll;
     private TextView statusTv;
     private TextView continueBtn;
     private TextView checkingTv;
@@ -90,14 +95,13 @@ public final class XgCatalogView extends FrameLayout {
         header.setPadding(dp(12), dp(8), dp(12), dp(4));
         root.addView(header, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
 
-        // 标题行 + 「继续播放」按钮
         LinearLayout titleRow = new LinearLayout(context);
         titleRow.setOrientation(LinearLayout.HORIZONTAL);
         titleRow.setGravity(Gravity.CENTER_VERTICAL);
         header.addView(titleRow, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
 
-        TextView titleTv = new TextView(context);
-        titleTv.setText("星光4K");
+        titleTv = new TextView(context);
+        titleTv.setText(source.name);
         titleTv.setTextSize(19f);
         titleTv.setTextColor(0xFFFFC93C);
         titleTv.setTypeface(null, android.graphics.Typeface.BOLD);
@@ -123,7 +127,6 @@ public final class XgCatalogView extends FrameLayout {
         continueBtn.setOnClickListener(new OnClickListener() { @Override public void onClick(View v) { if (cb != null) cb.onResumeClip(); } });
         titleRow.addView(continueBtn, new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
 
-        // 搜索框行
         LinearLayout searchRow = new LinearLayout(context);
         searchRow.setOrientation(LinearLayout.HORIZONTAL);
         searchRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -161,17 +164,16 @@ public final class XgCatalogView extends FrameLayout {
         sblp.leftMargin = dp(8);
         searchRow.addView(searchBtn, sblp);
 
-        // 分类胶囊横向滑条
-        HorizontalScrollView hs = new HorizontalScrollView(context);
-        hs.setHorizontalScrollBarEnabled(false);
+        catScroll = new HorizontalScrollView(context);
+        catScroll.setHorizontalScrollBarEnabled(false);
         LinearLayout.LayoutParams hslp = new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
         hslp.topMargin = dp(8);
-        header.addView(hs, hslp);
+        header.addView(catScroll, hslp);
 
         LinearLayout catRow = new LinearLayout(context);
         catRow.setOrientation(LinearLayout.HORIZONTAL);
         catRow.setGravity(Gravity.CENTER_VERTICAL);
-        hs.addView(catRow, new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
+        catScroll.addView(catRow, new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
         for (int i = 0; i < CATS.length; i++) {
             final int t = Integer.parseInt(CATS[i][1]);
             TextView chip = new TextView(context);
@@ -202,7 +204,10 @@ public final class XgCatalogView extends FrameLayout {
         stlp.topMargin = dp(4);
         header.addView(statusTv, stlp);
         statusTv.setOnClickListener(new OnClickListener() { @Override public void onClick(View v) {
-            if (!loading) { if (endReached || items.isEmpty()) { page = 1; endReached = false; if (items.isEmpty()) startLoad(false); else loadMore(); } else loadMore(); }
+            if (loading) return;
+            if (items.isEmpty() && !keyword.isEmpty()) { startLoad(true); return; }
+            if (items.isEmpty() && lastFetchNetworkFail && page <= 1) { startLoad(false); return; }
+            loadMore();
         } });
 
         grid = new GridView(context);
@@ -210,7 +215,7 @@ public final class XgCatalogView extends FrameLayout {
         grid.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
         grid.setHorizontalSpacing(dp(10));
         grid.setVerticalSpacing(dp(10));
-        grid.setPadding(dp(12), dp(6), dp(12), dp(96));   // 底部留白 96dp 防底栏遮挡（GridView 无 addFooterView）
+        grid.setPadding(dp(12), dp(6), dp(12), dp(96));
         grid.setClipToPadding(false);
         grid.setSelector(new ColorDrawable(0x00000000));
         grid.setScrollingCacheEnabled(false);
@@ -234,7 +239,6 @@ public final class XgCatalogView extends FrameLayout {
         });
         root.addView(grid, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f));
 
-        // 检测线路居中提示（盖在网格上）
         checkingTv = new TextView(context);
         checkingTv.setText("正在检测可用线路…");
         checkingTv.setTextColor(0xFFFFFFFF);
@@ -258,6 +262,21 @@ public final class XgCatalogView extends FrameLayout {
 
     public void setTopInset(int topInsetPx) {
         setPadding(0, topInsetPx > 0 ? topInsetPx : dp(8), 0, 0);
+    }
+
+    /** 切换到指定片库接口（星光4K / 巨量 / 暴风 …），重置列表与搜索状态重新加载。 */
+    public void setSource(XgApi.Source src) {
+        if (src == null) return;
+        this.source = src;
+        titleTv.setText(src.name);
+        keyword = "";
+        selectedType = 0;
+        if (searchInput != null) searchInput.setText("");
+        if (catScroll != null) catScroll.setVisibility(src.nativeList ? VISIBLE : GONE);
+        refreshChips();
+        history.clear();
+        historyIds.clear();
+        startLoad(true);
     }
 
     public void setContinueVisible(boolean vis) {
@@ -304,7 +323,7 @@ public final class XgCatalogView extends FrameLayout {
     }
 
     private void startLoad(boolean clearFirst) {
-        final int gen = ++loadGen;   // 自增代次作废所有旧任务
+        final int gen = ++loadGen;
         loading = true;
         endReached = false;
         page = 1;
@@ -313,19 +332,22 @@ public final class XgCatalogView extends FrameLayout {
             seenIds.clear();
             adapter.notifyDataSetChanged();
         }
-        statusTv.setText(keyword.isEmpty() ? "正在加载片库…" : ("正在搜索「" + keyword + "」…"));
+        statusTv.setText(keyword.isEmpty() ? ("正在加载「" + source.name + "」…") : ("正在搜索「" + keyword + "」…"));
         final int t = selectedType;
         final String kw = keyword;
+        final XgApi.Source srcF = source;
         new Thread(new Runnable() { @Override public void run() {
-            final List<Item> batch = api.browse(1, t, kw);
+            final List<Item> batch = api.browse(srcF, 1, t, kw);
             main.post(new Runnable() { @Override public void run() {
                 if (gen != loadGen) return;
                 loading = false;
                 append(batch);
+                // 搜索时若接口搜索异常或无结果，用当前源已浏览过的历史条目兜底本地筛选
+                if (!kw.isEmpty() && (batch == null || items.isEmpty())) appendLocalMatches(kw);
                 adapter.notifyDataSetChanged();
-                updateStatus();
+                updateStatus(batch == null);
                 if (grid.getChildCount() > 0) grid.setSelection(0);
-                if (!endReached && page == 1) loadMore();   // 预取第 2 页让首屏更满
+                if (batch != null && !endReached && page == 1 && items.size() < 12 && kw.isEmpty()) loadMore();
             } });
         } }, "xg-cat-1").start();
     }
@@ -338,18 +360,33 @@ public final class XgCatalogView extends FrameLayout {
         statusTv.setText("加载下一页…");
         final int t = selectedType;
         final String kw = keyword;
+        final XgApi.Source srcF = source;
         new Thread(new Runnable() { @Override public void run() {
-            final List<Item> batch = api.browse(next, t, kw);
+            final List<Item> batch = api.browse(srcF, next, t, kw);
             main.post(new Runnable() { @Override public void run() {
                 if (gen != loadGen) return;
                 loading = false;
+                if (batch == null) {
+                    lastFetchNetworkFail = true;
+                    statusTv.setText("这一页加载失败，上滑或点这里重试");
+                    return;   // 不把 endReached 置 true，允许继续重试
+                }
                 int added = append(batch);
                 adapter.notifyDataSetChanged();
                 if (added > 0) page = next; else endReached = true;
-                if (batch == null || batch.isEmpty()) endReached = true;
-                updateStatus();
+                updateStatus(false);
             } });
         } }, "xg-cat-more").start();
+    }
+
+    private void appendLocalMatches(String kw) {
+        if (history.isEmpty()) return;
+        String low = kw.toLowerCase();
+        List<Item> hit = new ArrayList<Item>();
+        for (Item it : history) {
+            if (it != null && it.title != null && it.title.toLowerCase().contains(low)) hit.add(it);
+        }
+        if (!hit.isEmpty()) append(hit);
     }
 
     private int append(List<Item> batch) {
@@ -358,6 +395,11 @@ public final class XgCatalogView extends FrameLayout {
         for (Item it : batch) {
             if (it == null || it.id == null) continue;
             String k = it.key();
+            if (!historyIds.contains(k)) {
+                historyIds.add(k);
+                history.add(it);
+                if (history.size() > 500) { history.remove(0); }
+            }
             if (seenIds.contains(k)) continue;
             seenIds.add(k);
             items.add(it);
@@ -366,13 +408,18 @@ public final class XgCatalogView extends FrameLayout {
         return n;
     }
 
-    private void updateStatus() {
+    private boolean lastFetchNetworkFail = false;
+
+    private void updateStatus(boolean netFail) {
+        lastFetchNetworkFail = netFail;
         if (items.isEmpty()) {
-            statusTv.setText(keyword.isEmpty() ? "暂时没拿到片库，点这里重试" : ("没有找到「" + keyword + "」相关的直链影片，点这里重试"));
+            statusTv.setText(keyword.isEmpty()
+                    ? (netFail ? "片库加载失败，点这里重试" : "这一页没有可直链播放的影片，点这里翻下一页试试")
+                    : (netFail ? "搜索接口繁忙，点这里重试" : ("没有找到「" + keyword + "」相关的直链影片")));
         } else if (endReached) {
-            statusTv.setText("共 " + items.size() + " 部 · 已显示全部" + (keyword.isEmpty() ? "" : ("（搜索：" + keyword + "）")));
+            statusTv.setText(source.name + " · 共 " + items.size() + " 部 · 已显示全部" + (keyword.isEmpty() ? "" : ("（搜索：" + keyword + "）")));
         } else {
-            statusTv.setText("共 " + items.size() + " 部 · 上滑加载更多" + (keyword.isEmpty() ? "" : ("（搜索：" + keyword + "）")));
+            statusTv.setText(source.name + " · 共 " + items.size() + " 部 · 上滑加载更多" + (keyword.isEmpty() ? "" : ("（搜索：" + keyword + "）")));
         }
     }
 

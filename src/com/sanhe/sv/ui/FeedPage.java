@@ -249,6 +249,8 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     private int resumeMs = 0;                                  // position the next setSource should start from
     private com.sanhe.sv.ui.XgCatalogView xgCatalog;
     private TextView xgBackBtn;
+    private FrameLayout landBar;
+    private View landBarFill;
     private boolean xgCatalogShowing = true;
     private volatile boolean xgPicking = false;
     private int lastPosMs = 0;                                 // last playback position reported by the ticker
@@ -583,6 +585,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             if (showBack) xgBackBtn.bringToFront();
         }
         if (isXgCatalogShowing() && host != null) { host.onLoadingState(false); host.onPausedState(false); }
+        updateLandBar();
     }
 
     private void playXgFromCatalog(final Item it) {
@@ -656,6 +659,52 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         try { video.play(); } catch (Throwable ignored) {}
         updateLoadingBadge();
         armWatchdog();
+    }
+
+    public void openXgSource(com.sanhe.sv.net.XgApi.Source src) {
+        if (!"xg4k".equals(platform) || xgCatalog == null || src == null) return;
+        returnToCatalog(null);
+        xgCatalog.setSource(src);
+        updateXgUi();
+    }
+
+    /** 横屏专用顶部进度条：紧贴状态栏底部（topMargin = topInset），全宽细线，拖动进度时同步填充。 */
+    private void updateLandBar() {
+        boolean active = (landscapeNow || scrubActive) && !liveMode && !isXgCatalogShowing();
+        if (!active) {
+            if (landBar != null) landBar.setVisibility(GONE);
+            return;
+        }
+        if (landBar == null) {
+            landBar = new FrameLayout(getContext());
+            landBar.setClickable(false);
+            landBar.setFocusable(false);
+            landBar.setBackgroundColor(0x3DFFFFFF);
+            landBarFill = new View(getContext());
+            landBarFill.setBackgroundColor(0xF2FFFFFF);
+            landBar.addView(landBarFill, new FrameLayout.LayoutParams(0, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.START | Gravity.CENTER_VERTICAL));
+            addView(landBar, new LayoutParams(LayoutParams.MATCH_PARENT, dp(3), Gravity.TOP | Gravity.START));
+        }
+        boolean hasClip = mgr != null && mgr.current() != null;
+        boolean show = hasClip && (!uiHidden || scrubActive);
+        landBar.setVisibility(show ? VISIBLE : GONE);
+        if (!show) return;
+        landBar.bringToFront();
+        LayoutParams lp = (LayoutParams) landBar.getLayoutParams();
+        int wantTop = topInset;
+        int w = getWidth();
+        int wantW = w > 0 ? w : LayoutParams.MATCH_PARENT;
+        if (lp.topMargin != wantTop || (w > 0 && lp.width != wantW)) {
+            lp.topMargin = wantTop;
+            if (w > 0) lp.width = wantW;
+            landBar.setLayoutParams(lp);
+        }
+        int tw = w > 0 ? w : landBar.getWidth();
+        if (tw <= 0) return;
+        float pct = scrubActive ? (scrubPct / 1000f) : (progressPct / 1000f);
+        int fw = (int) (tw * pct + 0.5f);
+        android.view.ViewGroup.LayoutParams flp = landBarFill.getLayoutParams();
+        if (flp.width != fw) { flp.width = fw; landBarFill.setLayoutParams(flp); }
     }
 
     public boolean onHostBackPressed() {
@@ -1741,6 +1790,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
         int w = getWidth(), h = getHeight();
         boolean land = w > 0 && h > 0 && w > h;
         landscapeNow = land;
+        updateLandBar();
         updateReflection(land);
         int top = topInset, bottom = bottomInset, left = leftInset, right = rightInset;
 
@@ -2176,13 +2226,14 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     private void setProgress(int pct) {
         if (liveMode) return;
         // v12.5: 自动上滑用进度兜底（播完回调可能不触发）
-        if (autoSwipe && visible && pct >= 990 && showingKey != null && !showingKey.equals(lastAutoKey) && !animating && !dragging) {
+        if (autoSwipe && !"xg4k".equals(platform) && visible && pct >= 990 && showingKey != null && !showingKey.equals(lastAutoKey) && !animating && !dragging) {
             lastAutoKey = showingKey;
             main.post(new Runnable() { @Override public void run() { if (autoSwipe && visible && !liveMode) goNext(); } });
         }
         if (pct < 0) pct = 0;
         if (pct > 1000) pct = 1000;
         progressPct = pct;
+        if (landscapeNow || landBar != null) updateLandBar();
         if (progressTrack != null && progressShown && !landscapeNow) {
             syncProgressWidth();
             int trackW = progressTrack.getWidth();
@@ -4450,7 +4501,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
                 scrubDurMs = video.getDurationMs();
                 revealProgressBar(false);
             }
-            if (scrubActive) { updateScrub(dx); return true; }
+            if (scrubActive) { updateScrub(dx); updateLandBar(); return true; }
             if (!dragging && Math.abs(dy) > touchSlop && Math.abs(dy) > Math.abs(dx) * 1.2f) {
                 dragging = true;
                 peekPrepared = false;
@@ -4489,6 +4540,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
             }
             if (scrubActive) {                                 // v4.4: finger up = seek to the chosen position
                 scrubActive = false;
+                updateLandBar();
                 if (action == MotionEvent.ACTION_UP && scrubDurMs > 0) {
                     int target = (int) (scrubDurMs * (scrubPct / 1000f));
                     video.seekToMs(target);
@@ -4616,7 +4668,7 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
     }
 
     private boolean canScrub() {
-        return !liveMode && !landscapeNow && video != null && mgr != null && mgr.current() != null
+        return !liveMode && video != null && mgr != null && mgr.current() != null
                 && frameShown && video.getDurationMs() > 0;
     }
 

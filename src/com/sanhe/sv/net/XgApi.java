@@ -3,6 +3,7 @@ package com.sanhe.sv.net;
 import com.sanhe.sv.diag.Diag;
 import com.sanhe.sv.model.Item;
 
+import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
@@ -14,71 +15,118 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.zip.GZIPInputStream;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
- * 星光4K（xkykmovie.com 苹果 CMS JSON 接口，免签名、无需 Cookie）。
- * - 列表：GET /api/maccms?ac=list&pg=N（可加 &t=分类ID、&wd=关键词）。不要带 ac=detail&pg=（会被服务端挂起）。
- * - 服务端偶发截断分块响应：请求必须带 Connection: close + Accept-Encoding: identity，并校验 JSON 完整、失败重试。
- * - vod_play_url 里混有大量 push:// 网盘链接，只保留 http(s) 的 m3u8 直链；备选线路放进 it.extra（每行一个）。
- * - 播放前用 resolvePlayable() 做深度验流（外层 m3u8 -> 内层 variant -> 首段视频分片真实拉取字节，优先非加密流），
- *   全程只带 User-Agent、不带 Referer（部分 CDN 遇到 xkykmovie 的 Referer 会拒连）。
+ * 多源苹果 CMS / 星光4K 片库接口（免签名、无需 Cookie）。
+ * - 星光4K（nativeList=true）：ac=list 自带 vod_play_url，体积小、响应快，自带 class 分类。
+ * - 标准采集源（nativeList=false）：ac=list 不带 vod_play_url，必须用 ac=detail 才返回播放地址（约 70~120KB，偶发截断，需多次重试）。
+ * - vod_play_url 混有 push:// 网盘、.html 页面、/share/ 分享页：只取各线路第 1 集/正片里的 .m3u8 直链（/play/xxx 附补 /index.m3u8 候选）。
+ * - 点卡片播放前用 resolvePlayable() 深度验流（外层 m3u8 -> 内层 variant -> 首段视频分片真实字节，优先非加密流），全程只带 UA 不带 Referer。
  */
 public final class XgApi {
     public static final String PLATFORM = "xg4k";
     public static final String API = "https://xkykmovie.com/api/maccms";
     public static final String UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
 
-    /** 拉一页可展示条目（只含 m3u8 直链条目，封面/标题可直接上屏，不在此阶段做慢速验流）。 */
+    public static final class Source {
+        public final String name;
+        public final String api;
+        public final boolean nativeList;
+        public Source(String name, String api, boolean nativeList) {
+            this.name = name;
+            this.api = api;
+            this.nativeList = nativeList;
+        }
+    }
+
+    /** 点底栏星光图标弹出的片库接口列表（全部为实测 ac=detail 可达、有直链 m3u8 的接口；百度因详情超时未放入）。 */
+    public static final Source[] SOURCES = {
+            new Source("星光4K", "https://xkykmovie.com/api/maccms", true),
+            new Source("巨量", "https://api.juliang.live/api/provide/vod/", false),
+            new Source("暴风", "https://apibfzy.com/api.php/provide/vod/", false),
+            new Source("量子", "https://lzzyapi.com/api.php/provide/vod/", false),
+            new Source("非凡", "https://ffzy.tv/api.php/provide/vod/", false),
+            new Source("无尽", "https://api.wujinapi.com/api.php/provide/vod/", false),
+            new Source("红牛", "https://www.hongniuzy2.com/api.php/provide/vod/", false),
+            new Source("光速", "https://api.guangsuapi.com/api.php/provide/vod/", false),
+            new Source("360", "https://360zy.com/api.php/provide/vod/", false),
+            new Source("天涯", "https://tyyszy.com/api.php/provide/vod", false),
+            new Source("电影天堂", "https://api.dyttcj.com/api.php/provide/vod", false)
+    };
+
+    private static final Map<String, String> ITEM_API = new ConcurrentHashMap<String, String>();
+    private static final Map<String, String> ITEM_VODID = new ConcurrentHashMap<String, String>();
+
+    /** 默认星光4K列表（兼容调用）。 */
     public List<Item> browse(int pg, int typeId, String keyword) {
-        StringBuilder sb = new StringBuilder(API).append("?ac=list&pg=").append(Math.max(1, pg));
+        return browse(SOURCES[0], pg, typeId, keyword);
+    }
+
+    /**
+     * 拉一页列表。
+     * 返回值约定：网络/解析全部失败返回 null；服务端返回合法 list JSON（即使 0 条）返回非 null 的 List。
+     */
+    public List<Item> browse(Source src, int pg, int typeId, String keyword) {
+        if (src == null) src = SOURCES[0];
+        StringBuilder sb = new StringBuilder(withSep(src.api));
+        sb.append(src.nativeList ? "ac=list&pg=" : "ac=detail&pg=").append(Math.max(1, pg));
         if (typeId > 0) sb.append("&t=").append(typeId);
         if (keyword != null && !keyword.trim().isEmpty()) {
             try { sb.append("&wd=").append(URLEncoder.encode(keyword.trim(), "UTF-8").replace("+", "%20")); }
             catch (Throwable ignored) {}
         }
-        String body = fetchListJson(sb.toString());
+        String body = fetchListJson(sb.toString(), src.nativeList ? 3 : 5, src.nativeList ? 12000L : 26000L);
+        if (body == null) return null;
         List<Item> out = new ArrayList<Item>();
-        if (body == null) return out;
         try {
             JSONArray arr = new JSONObject(body).optJSONArray("list");
             if (arr == null) return out;
+            String prefix = src.nativeList ? "s0_" : (Integer.toHexString(src.api.hashCode()) + "_");
             for (int i = 0; i < arr.length(); i++) {
                 JSONObject o = arr.optJSONObject(i);
                 if (o == null) continue;
-                String id = o.optString("vod_id", "").trim();
-                if (id.isEmpty()) id = o.optString("id", "").trim();
+                String vid = o.optString("vod_id", "").trim();
+                if (vid.isEmpty()) vid = o.optString("id", "").trim();
                 String name = o.optString("vod_name", "").trim();
-                List<String> urls = extractM3u8(o.optString("vod_play_url", ""));
-                if (id.isEmpty() || name.isEmpty() || urls.isEmpty()) continue;
+                List<String> urls = extractFirstEpM3u8(o.optString("vod_play_url", ""));
+                if (vid.isEmpty() || name.isEmpty() || urls.isEmpty()) continue;
 
                 String tname = o.optString("type_name", "").trim();
                 String remarks = o.optString("vod_remarks", "").trim();
                 String sub = tname + (remarks.isEmpty() ? "" : (tname.isEmpty() ? "" : " · ") + remarks);
 
                 Item it = new Item();
-                it.platform = PLATFORM;
-                it.id = id;
+                it.platform = PLATFORM;   // 统一走 xg4k 片库播放规则（无 Referer、不预取、失败退回片库等）
+                it.id = prefix + vid;
                 it.title = name;
                 it.badge = sub;
-                it.author = "星光4K";
+                it.author = "星光4K · " + src.name;
                 it.authorId = "";
-                it.coverUrl = coverOf(o.optString("vod_pic", ""));
+                it.coverUrl = coverOf(o.optString("vod_pic", ""), src.api);
                 it.playUrl = urls.get(0);
                 StringBuilder ex = new StringBuilder();
-                for (int k = 0; k < urls.size() && k < 4; k++) {
+                for (int k = 0; k < urls.size() && k < 5; k++) {
                     if (k > 0) ex.append('\n');
                     ex.append(urls.get(k));
                 }
                 it.extra = ex.toString();
                 it.previewSec = 0;
+
+                if (ITEM_API.size() > 6000) ITEM_API.clear();
+                if (ITEM_VODID.size() > 6000) ITEM_VODID.clear();
+                ITEM_API.put(it.key(), src.api);
+                ITEM_VODID.put(it.key(), vid);
                 out.add(it);
             }
         } catch (Throwable t) {
-            try { Diag.dlog(PLATFORM, "feed", "browse parse err " + t.getMessage()); } catch (Throwable ignored) {}
+            try { Diag.dlog(PLATFORM, "feed", "browse parse err src=" + src.name + " " + t.getMessage()); } catch (Throwable ignored) {}
         }
         return out;
     }
@@ -87,24 +135,56 @@ public final class XgApi {
     public static String resolvePlayable(Item it) {
         if (it == null) return null;
         Set<String> set = new LinkedHashSet<String>();
-        if (it.playUrl != null && it.playUrl.startsWith("http")) set.add(it.playUrl.trim());
+        if (it.playUrl != null && it.playUrl.startsWith("http") && it.playUrl.toLowerCase().contains(".m3u8")) set.add(it.playUrl.trim());
         if (it.extra != null) for (String line : it.extra.split("\n")) {
             String u = line.trim();
-            if (u.startsWith("http")) set.add(u);
+            if (u.startsWith("http") && u.toLowerCase().contains(".m3u8")) set.add(u);
         }
         List<String> urls = new ArrayList<String>(set);
-        if (urls.isEmpty()) return null;
         long deadline = System.currentTimeMillis() + 20000L;
-        String ok = resolveInList(urls, false, deadline);   // 先找非加密流（兼容性最好）
-        if (ok == null && System.currentTimeMillis() < deadline) ok = resolveInList(urls, true, deadline);   // 再试 AES-128 流
-        try { Diag.dlog(PLATFORM, "play", "resolvePlayable key=" + it.key() + " ok=" + (ok != null) + " cands=" + urls.size()); } catch (Throwable ignored) {}
+        String ok = urls.isEmpty() ? null : resolveInList(urls, false, deadline);
+        if (ok == null && System.currentTimeMillis() < deadline) ok = resolveInList(urls, true, deadline);
+
+        // 缓存的候选都不通时，按 vod_id 重新拉一次详情换最新线路再试
+        if (ok == null) {
+            String api = ITEM_API.get(it.key());
+            String vid = ITEM_VODID.get(it.key());
+            if (api != null && vid != null) {
+                try {
+                    String u = withSep(api) + "ac=detail&ids=" + URLEncoder.encode(vid, "UTF-8");
+                    String body = fetchListJson(u, 2, 10000L);
+                    if (body != null) {
+                        JSONArray arr = new JSONObject(body).optJSONArray("list");
+                        if (arr != null && arr.length() > 0) {
+                            JSONObject o = arr.optJSONObject(0);
+                            if (o != null) {
+                                List<String> fresh = extractFirstEpM3u8(o.optString("vod_play_url", ""));
+                                List<String> fUrls = new ArrayList<String>(urls);
+                                for (String fu : fresh) if (!fUrls.contains(fu)) fUrls.add(fu);
+                                if (!fUrls.isEmpty()) {
+                                    StringBuilder ex = new StringBuilder();
+                                    for (int i = 0; i < fUrls.size() && i < 5; i++) { if (i > 0) ex.append('\n'); ex.append(fUrls.get(i)); }
+                                    it.playUrl = fUrls.get(0);
+                                    it.extra = ex.toString();
+                                    long dl2 = System.currentTimeMillis() + 15000L;
+                                    ok = resolveInList(fUrls, false, dl2);
+                                    if (ok == null && System.currentTimeMillis() < dl2) ok = resolveInList(fUrls, true, dl2);
+                                }
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) {}
+            }
+        }
+
+        try { Diag.dlog(PLATFORM, "play", "resolvePlayable key=" + it.key() + " ok=" + (ok != null)); } catch (Throwable ignored) {}
         return ok;
     }
 
     private static String resolveInList(List<String> urls, boolean allowAes, long deadline) {
         int tries = 0;
         for (String u : urls) {
-            if (System.currentTimeMillis() > deadline || tries++ >= 4) break;
+            if (System.currentTimeMillis() > deadline || tries++ >= 5) break;
             try {
                 if (deepCheckM3u8(u, allowAes, deadline)) return u;
             } catch (Throwable ignored) {}
@@ -157,10 +237,9 @@ public final class XgApi {
         }
 
         String segUrl = resolveUrl(playUrl, segRel);
-        // 只拉前几百字节确认能出流，读到即断 socket（不下载整段）
         byte[] sb = httpGetBytes(segUrl, 3200, 4000, true, 2048);
         if (sb == null || sb.length < 16) return false;
-        if (sb[0] == '<') return false;   // 防盗链返回 HTML 错误页
+        if (sb[0] == '<') return false;
         return true;
     }
 
@@ -187,16 +266,16 @@ public final class XgApi {
 
     private static String[] httpGetText(String url, int connMs, int readMs) {
         HttpURLConnection c = null;
-        InputStream is = null;
         try {
             c = open(url, connMs, readMs, false);
             int code = c.getResponseCode();
             if (code < 200 || code >= 300) return null;
-            is = c.getInputStream();
+            InputStream is = c.getInputStream();
             ByteArrayOutputStream bo = new ByteArrayOutputStream();
             byte[] buf = new byte[8192];
             int n;
             while (bo.size() < 512 * 1024 && (n = is.read(buf)) != -1) bo.write(buf, 0, n);
+            c.disconnect();
             return new String[]{String.valueOf(code), new String(bo.toByteArray(), StandardCharsets.UTF_8)};
         } catch (Throwable t) {
             return null;
@@ -205,7 +284,7 @@ public final class XgApi {
         }
     }
 
-    /** 拉小量字节立即 disconnect（不先 close 输入流，避免 HttpURLConnection 把剩余大分片排空导致卡顿）。 */
+    /** 拉小量字节立即 disconnect（不先 close 输入流，避免把剩余大分片排空）。 */
     private static byte[] httpGetBytes(String url, int connMs, int readMs, boolean range, int maxBytes) {
         HttpURLConnection c = null;
         try {
@@ -218,7 +297,7 @@ public final class XgApi {
             int n;
             while (bo.size() < maxBytes && (n = is.read(buf, 0, Math.min(buf.length, maxBytes - bo.size()))) != -1) {
                 bo.write(buf, 0, n);
-                if (bo.size() >= 512) break;   // 拿到前 512 字节就够确认是流数据，立即断开
+                if (bo.size() >= 512) break;
             }
             c.disconnect();
             return bo.toByteArray();
@@ -237,25 +316,25 @@ public final class XgApi {
         c.setReadTimeout(mob ? Math.min(readMs, 5000) : readMs);
         c.setUseCaches(false);
         c.setInstanceFollowRedirects(true);
-        c.setRequestProperty("User-Agent", UA);   // 不带 Referer！部分 CDN 对 xkykmovie Referer 拒连
+        c.setRequestProperty("User-Agent", UA);   // 不带 Referer
         c.setRequestProperty("Connection", "close");
         c.setRequestProperty("Accept-Encoding", "identity");
         if (range) c.setRequestProperty("Range", "bytes=0-1023");
         return c;
     }
 
-    /** 列表请求（带 Connection: close + JSON 完整性校验 + 重试，最多 3 次/总预算 12s）。 */
-    private static String fetchListJson(String url) {
+    /** 列表/详情请求：Connection: close、Content-Length 截断检测、gzip 兼容、JSON 完整性校验、多次重试。 */
+    private static String fetchListJson(String url, int maxTries, long budgetMs) {
         boolean mob = NetState.mobile();
         long t0 = System.currentTimeMillis();
-        for (int attempt = 0; attempt < 3; attempt++) {
-            if (attempt > 0 && System.currentTimeMillis() - t0 > 12000) return null;
+        for (int attempt = 0; attempt < maxTries; attempt++) {
+            if (attempt > 0 && System.currentTimeMillis() - t0 > budgetMs) return null;
             HttpURLConnection c = null;
             try {
                 c = (HttpURLConnection) new URL(url).openConnection();
                 c.setRequestMethod("GET");
                 c.setConnectTimeout(mob ? 5000 : 7000);
-                c.setReadTimeout(mob ? 9000 : 11000);
+                c.setReadTimeout(mob ? 11000 : 13000);
                 c.setUseCaches(false);
                 c.setRequestProperty("User-Agent", UA);
                 c.setRequestProperty("Connection", "close");
@@ -263,13 +342,21 @@ public final class XgApi {
                 c.setRequestProperty("Accept-Encoding", "identity");
                 int code = c.getResponseCode();
                 if (code == 200) {
-                    InputStream is = c.getInputStream();
+                    long len = c.getContentLength();
+                    InputStream raw = c.getInputStream();
+                    BufferedInputStream bis = new BufferedInputStream(raw);
+                    bis.mark(4);
+                    int b1 = bis.read(), b2 = bis.read();
+                    bis.reset();
+                    InputStream is = (b1 == 0x1f && b2 == 0x8b) ? new GZIPInputStream(bis) : bis;
                     ByteArrayOutputStream bo = new ByteArrayOutputStream();
-                    byte[] buf = new byte[8192];
+                    byte[] buf = new byte[16384];
                     int n;
                     while ((n = is.read(buf)) != -1) bo.write(buf, 0, n);
-                    is.close();
-                    String text = new String(bo.toByteArray(), StandardCharsets.UTF_8).trim();
+                    byte[] data = bo.toByteArray();
+                    c.disconnect();
+                    if (len > 0 && data.length < len) continue;   // Content-Length 不够 = 截断，直接重试
+                    String text = new String(data, StandardCharsets.UTF_8).trim();
                     if (text.startsWith("{")) {
                         JSONObject j = new JSONObject(text);
                         if (j.optJSONArray("list") != null) return text;
@@ -279,28 +366,66 @@ public final class XgApi {
             } finally {
                 if (c != null) try { c.disconnect(); } catch (Throwable ignored) {}
             }
-            try { Thread.sleep(350L * (attempt + 1)); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); return null; }
+            try { Thread.sleep(400L * (attempt + 1)); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); return null; }
         }
         return null;
     }
 
-    private static List<String> extractM3u8(String pu) {
-        List<String> out = new ArrayList<String>();
-        if (pu == null || pu.isEmpty()) return out;
+    private static String withSep(String api) {
+        return api.contains("?") ? (api.endsWith("?") || api.endsWith("&") ? api : api + "&") : api + "?";
+    }
+
+    /** 从 vod_play_url 各线路的第 1 集里提取 m3u8 候选（避免拿第 N 集当正片播）。 */
+    private static List<String> extractFirstEpM3u8(String pu) {
+        List<String> direct = new ArrayList<String>();
+        List<String> derived = new ArrayList<String>();
+        if (pu == null || pu.isEmpty()) return direct;
         for (String group : pu.split("\\$\\$\\$")) {
             int dollar = group.indexOf('$');
             String rest = dollar >= 0 ? group.substring(dollar + 1) : group;
-            for (String piece : rest.split("#")) {
-                String s = piece.trim();
-                if (s.startsWith("http://") || s.startsWith("https://")) {
-                    if (s.toLowerCase().contains("m3u8") && !out.contains(s)) out.add(s);
+            String firstEp = rest.split("#")[0].trim();
+            for (String u : httpTokens(firstEp)) {
+                String low = u.toLowerCase();
+                if (low.contains(".m3u8")) {
+                    if (!direct.contains(u)) direct.add(u);
+                } else if (low.contains("/play/") && !low.contains(".html")) {
+                    String clean = u.split("\\?")[0].replaceAll("/+$", "");
+                    String cand = clean + "/index.m3u8";
+                    if (!direct.contains(cand) && !derived.contains(cand)) derived.add(cand);
                 }
             }
+        }
+        List<String> out = new ArrayList<String>(direct);
+        out.addAll(derived);
+        return out;
+    }
+
+    private static List<String> httpTokens(String s) {
+        List<String> out = new ArrayList<String>();
+        if (s == null) return out;
+        int i = 0;
+        while (i < s.length()) {
+            int h1 = s.indexOf("http://", i);
+            int h2 = s.indexOf("https://", i);
+            int start;
+            if (h1 < 0 && h2 < 0) break;
+            else if (h1 < 0) start = h2;
+            else if (h2 < 0) start = h1;
+            else start = Math.min(h1, h2);
+            int end = start;
+            while (end < s.length()) {
+                char ch = s.charAt(end);
+                if (ch == ' ' || ch == '"' || ch == '\'' || ch == '<' || ch == '>' || ch == '\t' || ch == '\n') break;
+                end++;
+            }
+            String u = s.substring(start, end).trim();
+            if (!u.isEmpty()) out.add(u);
+            i = Math.max(end, start + 7);
         }
         return out;
     }
 
-    private static String coverOf(String pic) {
+    private static String coverOf(String pic, String api) {
         if (pic == null) return "";
         pic = pic.trim();
         int q = pic.indexOf("?url=");
@@ -308,8 +433,15 @@ public final class XgApi {
             String raw = pic.substring(q + 5);
             int amp = raw.indexOf('&');
             if (amp > 0) raw = raw.substring(0, amp);
-            try { return URLDecoder.decode(raw, "UTF-8"); } catch (Throwable ignored) {}
+            try { pic = URLDecoder.decode(raw, "UTF-8"); } catch (Throwable ignored) {}
         }
-        return pic.startsWith("http") ? pic : "";
+        if (pic.startsWith("http://") || pic.startsWith("https://")) return pic;
+        if (pic.startsWith("/")) {
+            try {
+                java.net.URL u = new java.net.URL(api);
+                return u.getProtocol() + "://" + u.getAuthority() + pic;
+            } catch (Throwable ignored) {}
+        }
+        return "";
     }
 }
