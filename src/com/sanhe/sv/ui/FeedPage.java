@@ -2436,30 +2436,10 @@ public class FeedPage extends FrameLayout implements FeedManager.Callback {
 
     /** v4.0: show the progress line — 250 ms fade-in when a clip paints its first frame. */
     private void revealProgressBar(boolean animate) {
+        // 头像下方短进度线已移除，播放进度统一走状态栏下方的 landBar
+        progressShown = false;
         if (progressTrack != null) progressTrack.setVisibility(GONE);
-        return;
-        if (progressTrack == null || landscapeNow || liveMode) return;
-        if (mgr == null || mgr.current() == null) return;
-        boolean was = progressShown && progressTrack.getVisibility() == VISIBLE;
-        progressShown = true;
-        if (was) return;
-        progressTrack.animate().cancel();
-        progressTrack.setAlpha(animate ? 0f : 1f);
-        progressTrack.setVisibility(VISIBLE);
-        syncProgressWidth();
-        // v4.9: fill width is set from progressPct (0 for a new clip) in the same frame the line is revealed,
-        // so no stale dragged position / full-width line is ever drawn
-        if (progressFill != null) {
-            int tw = progressTrack.getWidth();
-            if (tw <= 0) {
-                android.view.ViewGroup.LayoutParams tlp = progressTrack.getLayoutParams();
-                if (tlp != null) tw = tlp.width;
-            }
-            int fw = tw > 0 ? (int) (tw * (progressPct / 1000f) + 0.5f) : 0;
-            android.view.ViewGroup.LayoutParams flp = progressFill.getLayoutParams();
-            if (flp != null && flp.width != fw) { flp.width = fw; progressFill.setLayoutParams(flp); }
-        }
-        if (animate) progressTrack.animate().alpha(1f).setDuration(250).start();
+        updateLandBar();
     }
 
     private void setProgress(int pct) {
