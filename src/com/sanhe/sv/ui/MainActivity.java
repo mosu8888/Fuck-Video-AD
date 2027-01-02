@@ -171,7 +171,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
             ImageView iv = new ImageView(this);
             iv.setImageResource(iconRes[i]);
             iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
-            iv.setPadding(dp(3), dp(3), dp(3), dp(3));
+            iv.setPadding(0, 0, 0, 0);
             iv.setContentDescription(LABELS[i]);
             iv.setClickable(true);
             // v8.8: 底栏只留抖音图标，点它打开文件夹面板选源；其余源图标收进面板（底栏隐藏）
@@ -568,7 +568,7 @@ public class MainActivity extends Activity implements FeedPage.Host {
                 cxB = Math.round(((cxR + rl[0]) - bcxWin) / bsc + bottomIcons.getWidth() / 2f);
             }
             FrameLayout.LayoutParams xlp = (FrameLayout.LayoutParams) xgBarIcon.getLayoutParams();
-            int xwL = cxB - dp(60) - dp(23);
+            int xwL = Math.round(cxB - dp(60) / bsc - dp(23));
             if (xlp.gravity != (Gravity.TOP | Gravity.START) || xlp.width != dp(46) || xlp.height != dp(46) || xlp.leftMargin != xwL || xlp.topMargin != tyB || xgBarIcon.getTranslationX() != 0f || xgBarIcon.getTranslationY() != 0f) {
                 xlp.gravity = Gravity.TOP | Gravity.START;
                 xlp.width = dp(46);
